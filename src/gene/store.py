@@ -302,28 +302,25 @@ class Store:
         return db.execute('SELECT value FROM settings WHERE key=?', (key,)).fetchone()[0]
 
     def _providers(self, db):
-        """The provider Fri's model calls use: the owner's choice, but the plan once this install's Claude spend this
-        UTC month reached CLAUDE_SOFT_LIMIT (the guard, audited once a month when it engages)."""
+        """The owner's choice and whether this month's spend rules out any Claude attempt."""
         chosen = self._setting(db, 'model_provider')
-        provider = chosen
-        if chosen == 'claude':
-            month = time.strftime('%Y-%m', time.gmtime())
-            start = calendar.timegm(time.strptime(month, '%Y-%m'))
-            spent = sum(db.execute(
-                f'SELECT coalesce(sum(c.cost_micros),0) FROM {cost} c JOIN {table} u ON u.attempt_id=c.attempt_id '
-                f"WHERE c.provider='claude' AND u.{at}>=?", (start,)).fetchone()[0]
-                for cost, table, at in (('chat_usage_cost', 'chat_usage', 'at'), ('usage_cost', 'usage', 'created')))
-            if spent >= CLAUDE_SOFT_LIMIT:
-                provider = 'chatgpt'
-                # One statement, so two readers at once can't both write it.
-                db.execute('INSERT INTO audit(at,actor,action,target,detail) SELECT ?,?,?,?,? WHERE NOT EXISTS '
-                           '(SELECT 1 FROM audit WHERE action=? AND target=?)',
-                           (time.time(), 'controller', 'claude_spend_guard', month,
-                            f'Claude spend {spent} micro-dollars reached the {CLAUDE_SOFT_LIMIT} soft limit',
-                            'claude_spend_guard', month))
-        return {'provider': provider, 'model_provider': chosen,
+        month = time.strftime('%Y-%m', time.gmtime())
+        start = calendar.timegm(time.strptime(month, '%Y-%m'))
+        spent = sum(db.execute(
+            f'SELECT coalesce(sum(c.cost_micros),0) FROM {cost} c JOIN {table} u ON u.attempt_id=c.attempt_id '
+            f"WHERE c.provider='claude' AND u.{at}>=?", (start,)).fetchone()[0]
+            for cost, table, at in (('chat_usage_cost', 'chat_usage', 'at'), ('usage_cost', 'usage', 'created')))
+        guarded = spent >= CLAUDE_SOFT_LIMIT
+        if guarded:
+            # One statement, so two readers at once can't both write it.
+            db.execute('INSERT INTO audit(at,actor,action,target,detail) SELECT ?,?,?,?,? WHERE NOT EXISTS '
+                       '(SELECT 1 FROM audit WHERE action=? AND target=?)',
+                       (time.time(), 'controller', 'claude_spend_guard', month,
+                        f'Claude spend {spent} micro-dollars reached the {CLAUDE_SOFT_LIMIT} soft limit',
+                        'claude_spend_guard', month))
+        return {'provider': 'chatgpt' if guarded else chosen, 'model_provider': chosen,
                 'claude_chat_model': self._setting(db, 'claude_chat_model'),
-                'claude_spend_guard': provider != chosen}
+                'claude_spend_guard': guarded}
 
     def status(self):
         with self.connection() as db:
@@ -739,9 +736,13 @@ class Store:
             db.execute('INSERT OR IGNORE INTO chat_usage VALUES (?,?,?,?,?,?,?,?,?)',
                        (attempt_id, model, effort, status, time.time(), *(counters.get(k) for k in keys)))
             db.execute('INSERT OR IGNORE INTO agent_usage_roles VALUES (?,?)', (attempt_id, role))
-            if provider or cost_micros is not None or failover:
-                db.execute('INSERT OR IGNORE INTO chat_usage_cost VALUES (?,?,?,?)',
-                           (attempt_id, priced, cost_micros, failover and clean(failover, 40)))
+            if not (provider or cost_micros is not None or failover):
+                return None
+            metadata = (priced, cost_micros, failover and clean(failover, 40))
+            db.execute('INSERT OR IGNORE INTO chat_usage_cost VALUES (?,?,?,?)', (attempt_id, *metadata))
+            stored = db.execute('SELECT provider,cost_micros,failover FROM chat_usage_cost WHERE attempt_id=?',
+                                (attempt_id,)).fetchone()
+            return tuple(stored) == metadata
 
     def chat_usage(self):
         with self.connection() as db:

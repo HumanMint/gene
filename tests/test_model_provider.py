@@ -118,6 +118,22 @@ def test_usage_receipts_with_and_without_provider_and_cost(client):
             'rate_limited'
 
 
+def test_usage_metadata_acknowledges_only_the_matching_durable_receipt(client):
+    def report(body):
+        response = client.post('/chat/usage/report', headers=headers('fri'), json=body)
+        assert response.status_code == 200
+        return response.json()
+
+    plain = receipt('a')
+    enriched = {**plain, 'provider': 'claude', 'cost_micros': 123}
+    assert report(plain) == {'ok': True}
+    assert report(enriched) == {'ok': True, 'metadata_stored': True}
+    assert report(enriched) == {'ok': True, 'metadata_stored': True}
+    assert report({**enriched, 'cost_micros': 456}) == {'ok': True, 'metadata_stored': False}
+    rows = client.app.state.store.chat_usage()
+    assert [(row['attempts'], row['cost_micros']) for row in rows] == [(1, 123)]
+
+
 def test_worker_usage_takes_provider_and_cost(store):
     request(store)
     job = store.claim()
@@ -151,6 +167,16 @@ def test_the_spend_guard_falls_back_to_the_plan_at_the_limit_and_audits_once(sto
     context = store.chat_context('guild', 'private:1', 'person')
     assert context['provider'] == 'chatgpt' and context['claude_chat_model'] == ''
     assert store.chat_models()['provider'] == 'chatgpt'
+    assert guard_rows(store) == 1
+
+
+def test_the_spend_guard_also_blocks_claude_fallback_when_the_plan_is_primary(store):
+    store.add_chat_usage('a'*32, 'claude-opus-5-5', 'high', 'completed', {}, provider='claude',
+                         cost_micros=CLAUDE_SOFT_LIMIT)
+    context = store.chat_context('guild', 'private:1', 'person')
+    assert context['model_provider'] == 'chatgpt'
+    assert context['provider'] == 'chatgpt'
+    assert context['claude_spend_guard'] is True
     assert guard_rows(store) == 1
 
 

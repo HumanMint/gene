@@ -8,7 +8,7 @@ import pytest
 
 from gene.config import Settings
 from gene.fri_agent_store import AgentStore
-from gene.fri_member_summary import CLAIM, DAY, LENGTH, NEXT, TTL, claim, finish, main, purge
+from gene.fri_member_summary import CLAIM, DAY, LENGTH, NEXT, TTL, claim, finish, main, purge, ready
 from gene.fri_memory_store import edit as edit_note
 from gene.fri_memory_store import entries
 from gene.fri_protocol import compatible, contract
@@ -97,6 +97,17 @@ def test_mentions_links_and_ids_never_reach_the_model_or_the_summary(store, tmp_
         db.execute('DELETE FROM fri_member_summary_calls')
     build(agent, 'word '*400)
     assert 0 < len(shown(store)['text']) <= LENGTH
+
+
+def test_claim_readiness_checks_scope_and_fresh_privacy_without_consuming_it(store, tmp_path):
+    agent = background(store, tmp_path)
+    chat(store, 'first exchange', provenance=[ASH])
+    chat(store, 'second exchange')
+    offer = offered(agent)
+    assert ready(agent, offer['id'], ['public:1'], False)
+    assert not ready(agent, offer['id'], ['public:2'], False)
+    store.personal_control('30', 'disable')
+    assert not ready(agent, offer['id'], ['public:1'], False)
 
 
 def test_waits_for_two_settled_exchanges_and_builds_once_a_day(store, tmp_path):

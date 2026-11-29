@@ -299,6 +299,17 @@ def test_pending_batches_forget_erased_members_and_expire_without_fri(setup):
         assert db.execute('SELECT status FROM fri_reply_check_runs').fetchone()[0] == 'interrupted'
 
 
+def test_ready_rejects_a_batch_when_an_offered_reply_changes(setup):
+    store, _, checks, _ = setup
+    earlier = save(store, 'what day', verbatim=True, ago=60)
+    save(store, 'that day was wrong', verbatim=True)
+    claim = checks.claim()
+    assert checks.ready(claim['id'])
+    with store.connection() as db:
+        db.execute('UPDATE chat_turns SET reply=? WHERE id=?', ('withdrawn', earlier))
+    assert not checks.ready(claim['id'])
+
+
 def test_a_batch_only_keeps_what_current_settings_allow(setup):
     store, agent, checks, _ = setup
     exchange(store)
@@ -400,6 +411,8 @@ def test_api_is_service_authenticated_and_overview_is_owner_only(tmp_path):
     client = TestClient(create_app(settings))
     assert 'reply-checks' in client.get('/fri/contract', headers=headers('fri')).json()['capabilities']
     assert client.post('/agent/reply-checks/claim', headers=headers('runtime')).status_code == 401
+    assert client.post('/agent/reply-checks/'+'a'*32+'/ready', headers=headers('runtime')).status_code == 401
+    assert client.post('/agent/reply-checks/'+'a'*32+'/ready', headers=headers('fri')).json() == {'ready': False}
     assert client.post('/agent/reply-checks/claim', headers=headers('fri')).json() is None
     owner, member = {'guild_id': 'guild', 'user_id': 'owner'}, {'guild_id': 'guild', 'user_id': 'member'}
     assert client.post('/agent/reply-checks/overview', headers=headers('fri'), json=member).status_code == 403

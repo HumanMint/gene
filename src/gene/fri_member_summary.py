@@ -838,13 +838,34 @@ def claim(agent):
         return None
 
 
+def current_claim(db, record, conversations, earlier):
+    from .store import Store
+    provenance = {(user, revision) for c in conversations for user, revision in record['sources'][c]}
+    provenance |= {(s['user_id'], s['revision']) for s in (earlier or {}).get('provenance', [])}
+    subjects = provenance | {(record['user_id'], record['revision'])}
+    return all(Store._privacy_state(db, user) == (revision, True) for user, revision in subjects), provenance
+
+
+def ready(agent, claim_id, conversations, previous):
+    with agent.store.connection() as db:
+        db.execute('BEGIN')
+        record = agent.get(db, CLAIM)
+        config = agent.config(db)
+        if (not record or record['id'] != claim_id or time.time()-record['at'] >= CLAIM_TIMEOUT or
+                not config['enabled'] or not config['learning_enabled'] or
+                not conversations or not set(conversations) <= record['sources'].keys() or
+                (previous and not record['previous'])):
+            return False
+        return current_claim(db, record, conversations, record['previous'] if previous else None)[0]
+
+
 def finish(agent, claim_id, summary, status, conversations, previous, messages=None):
     """Keep a finished build, only if no one it draws on, the member included, changed anything since the claim.
 
     conversations: those Fri still found everyone could read and sent to the model; previous: whether it
     sent the earlier summary too. What it left out is left out of the provenance and origins as well.
     """
-    from .store import Conflict, Store
+    from .store import Conflict
     now = time.time()
     with agent.store.connection() as db:
         db.execute('BEGIN IMMEDIATE')
@@ -858,10 +879,8 @@ def finish(agent, claim_id, summary, status, conversations, previous, messages=N
         text = checked(summary) if status == 'completed' else None
         if text is None or not kept or not config['enabled'] or not config['learning_enabled']:
             return {'kept': False}
-        provenance = {(user, revision) for c in kept for user, revision in record['sources'][c]}
-        provenance |= {(s['user_id'], s['revision']) for s in (earlier or {}).get('provenance', [])}
-        if Store._privacy_state(db, record['user_id']) != (record['revision'], True) or any(
-                Store._privacy_state(db, user) != (revision, True) for user, revision in provenance):
+        current, provenance = current_claim(db, record, kept, earlier)
+        if not current:
             db.commit()  # The claim is spent either way.
             raise Conflict('Memory changed while Fri was summarizing. Nothing was kept.')
         origins = sorted(set(kept) | set((earlier or {}).get('origins', [])))
@@ -1069,11 +1088,14 @@ def purge(path):
         db.close()
 
 
-class Finish(BaseModel):
-    summary: str = Field(default='', max_length=4*LENGTH)
-    status: str = Field(pattern=r'^(completed|failed|incomplete|interrupted|invalid_output|skipped)$')
+class SummaryScope(BaseModel):
     conversations: list[str] = Field(default_factory=list, max_length=EXCHANGES)
     previous: bool = False
+
+
+class Finish(SummaryScope):
+    summary: str = Field(default='', max_length=4*LENGTH)
+    status: str = Field(pattern=r'^(completed|failed|incomplete|interrupted|invalid_output|skipped)$')
     # The messages Fri sent, of those the claim named (HumanMint/fri#333); None from a Fri that doesn't say.
     messages: list[str] | None = Field(default=None, max_length=EXCHANGES*10+DRAWN_MOST)
 
@@ -1090,6 +1112,10 @@ def register(app, agent, auth):
     @app.post('/agent/member-summary/claim', dependencies=[auth('fri')])
     def claim_summary():
         return claim(agent)
+
+    @app.post('/agent/member-summary/{claim_id}/ready', dependencies=[auth('fri')])
+    def summary_ready(claim_id: str, body: SummaryScope):
+        return {'ready': ready(agent, claim_id, body.conversations, body.previous)}
 
     @app.post('/agent/member-summary/recheck', dependencies=[auth('fri')])
     def recheck_summaries(body: Recheck):

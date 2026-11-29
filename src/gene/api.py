@@ -680,9 +680,9 @@ def create_app(settings: Settings | None = None):
 
     @app.post('/chat/usage/report', dependencies=[auth('fri')])
     def chat_usage_report(body: ChatUsage):
-        store.add_chat_usage(body.attempt_id, body.model, body.effort, body.status, body.counters,
-                             body.purpose or body.role, body.provider, body.cost_micros, body.failover)
-        return {'ok': True}
+        stored = store.add_chat_usage(body.attempt_id, body.model, body.effort, body.status, body.counters,
+                                      body.purpose or body.role, body.provider, body.cost_micros, body.failover)
+        return {'ok': True, 'metadata_stored': stored} if stored is not None else {'ok': True}
 
     @app.post('/chat/usage', dependencies=[auth('fri')])
     def chat_usage(body: Actor):

@@ -39,7 +39,8 @@ def authorized(job, record, proposal):
         evidence.get('base_sha') == record['base_sha'] and
         evidence.get('request_ref') == record['request_ref'] and
         evidence.get('regression_path') == regression_path(job['id']) and
-        re.fullmatch(r'[a-f0-9]{64}', str(evidence.get('regression_hash', ''))) and
+        isinstance(evidence.get('regression_hash'), str) and
+        re.fullmatch(r'[a-f0-9]{64}', evidence['regression_hash']) and
         all(evidence.get(k) is True for k in ('baseline_passed', 'base_failed', 'candidate_passed')) and
         all(isinstance(evidence.get(k), dict) and evidence[k].get('decision') == 'allow' and
             all(isinstance(evidence[k].get(field), str) for field in ('model', 'effort')) and

@@ -418,6 +418,12 @@ health after cleanup. These cache changes do not authorize deletion of existing 
 
 ### Maintainer work requested in Codex
 
+The optional Claude worker key is configured only when the owner enables the worker. Supply
+`GENE_CLAUDE_KEY_FILE` as a path using a systemd drop-in for `gene-worker.service`.
+Keep the rollback-managed `worker.env` byte-for-byte intact. The key file itself is separate
+and readable by the sandbox UID. While the worker and deployer remain masked, the release
+does not enable either service.
+
 The owner's direct request in this Codex chat authorizes implementation and deployment
 without a second approval, inside the production maintenance window: [03:30, 07:30)
 America/Los_Angeles, one production batch a day across the maintainer batch and automatic

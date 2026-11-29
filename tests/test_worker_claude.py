@@ -169,6 +169,7 @@ def test_claude_output_with_a_protected_credential_is_discarded(tmp_path, monkey
     assert worker.tick() is True
     finish = posts(worker, '/finish')[0]
     assert finish['outcome'] == 'needs_attention' and KEY not in finish['error']
+    assert posts(worker, '/usage')[0]['cost_micros'] == 100_000
     assert not (worker.root / 'job/events.jsonl').exists()
 
 
@@ -255,6 +256,17 @@ def test_api_failure_on_an_untouched_tree_reruns_that_stage_once_on_codex(tmp_pa
     usage = posts(worker, '/usage')
     assert [u.get('provider') for u in usage] == ['claude', None]
     assert 'proposal' in posts(worker, '/finish')[0]
+
+
+@pytest.mark.parametrize('error,status', [('billing_error', 400), ('authentication_failed', 401)])
+def test_claude_cli_assistant_api_error_can_trigger_fallback(tmp_path, monkeypatch, sandbox, error, status):
+    script, calls = sandbox
+    script({'events': [{'type': 'assistant', 'is_api_error_message': True, 'error': error},
+                       result(0, is_error=True, api_error_status=status)], 'exit': 1},
+           {'events': [CODEX]})
+    worker = make_worker(tmp_path)
+    worker.process(feature(tmp_path, monkeypatch, worker))
+    assert [call[call.index('test-image')+1] for call in calls[:2]] == ['claude', 'codex']
 
 
 @pytest.mark.parametrize('codex', [True, False])

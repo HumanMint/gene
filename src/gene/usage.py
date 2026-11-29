@@ -31,8 +31,20 @@ def _int(value):
 
 
 def claude_result(lines: Iterable[str]) -> dict:
-    """The final `result` event of a `claude -p --output-format stream-json` run, or {}."""
-    return next((e for e in reversed(list(_events(lines))) if e.get('type') == 'result'), {})
+    """The final result, including a recognized error tag from the preceding assistant event."""
+    events = list(_events(lines))
+    for index in range(len(events)-1, -1, -1):
+        result = events[index]
+        if result.get('type') == 'result':
+            if result.get('is_error') is True and not result.get('api_error'):
+                for event in reversed(events[:index]):
+                    if event.get('type') == 'assistant' and event.get('is_api_error_message') is True:
+                        error = event.get('error')
+                        if isinstance(error, str):
+                            return {**result, 'api_error': error}
+                        break
+            return result
+    return {}
 
 
 def cost_micros(result: dict) -> int | None:
@@ -50,7 +62,7 @@ def parse_usage(lines: Iterable[str]) -> Usage:
     for event in _events(lines):
         if event.get('type') == 'turn.completed':
             turns += 1
-            counters = event.get('usage') or {}
+            counters = event.get('usage') if isinstance(event.get('usage'), dict) else {}
         elif event.get('type') == 'result':
             # Claude reports one cumulative result per run; its input excludes cache reads and writes.
             raw = event.get('usage') if isinstance(event.get('usage'), dict) else {}

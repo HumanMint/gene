@@ -165,17 +165,19 @@ def run_agent(worker, job, name, root: Path, events: Path, prompt, *, model, eff
                     transient.seek(0)
                     raw = transient.read()
                     key = worker.claude_key.read_bytes().strip()
-                    if key and key in raw:
-                        raise NeedsAttention('Claude output contained a protected credential; owner review required.')
                     lines = raw.decode('utf-8', errors='replace').splitlines()
+                    credential_in_output = bool(key and key in raw)
                 else:
                     lines = events.read_text().splitlines() if events.exists() else []
+                    credential_in_output = False
                 report = {'lease': job['lease'], 'attempt_id': uuid.uuid4().hex,
                           'model': used or 'codex-default', 'counters': dataclasses.asdict(parse_usage(lines))}
                 result = claude_result(lines) if provider == 'claude' else {}
                 if provider == 'claude':
                     report.update(provider='claude', cost_micros=cost_micros(result))
                 worker.api.post(f'/worker/{job["id"]}/usage', report)
+                if credential_in_output:
+                    raise NeedsAttention('Claude output contained a protected credential; owner review required.')
         if provider != 'claude':
             if failure:
                 raise failure

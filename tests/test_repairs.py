@@ -61,7 +61,7 @@ def test_verified_repair_can_build_and_deploy_under_standing_policy(store):
 
 @pytest.mark.parametrize('field,value', [('base_failed',False),('base_failed','true'),('candidate_passed',False),
     ('baseline_passed',False),('sha','d'*40),('base_sha','d'*40),('policy','anything'),
-    ('request_ref','a'*64),('regression_hash',''),('regression_path','tests/test_api.py')])
+    ('request_ref','a'*64),('regression_hash',''),('regression_hash',10**63),('regression_path','tests/test_api.py')])
 def test_incomplete_or_mismatched_evidence_never_auto_releases(store,field,value):
     job=queued(store)
     candidate=proposal(job)

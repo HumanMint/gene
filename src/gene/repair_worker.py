@@ -55,7 +55,8 @@ class RepairWork:
                                           readonly=readonly, schema=schema, budget=STAGE_BUDGET,
                                           review_range=review_range)
             result = json.loads(summary or '{}')
-            if (set(result) != {'decision', 'reason'} or result['decision'] not in ('allow', 'manual') or
+            if (not isinstance(result, dict) or set(result) != {'decision', 'reason'} or
+                    result['decision'] not in ('allow', 'manual') or
                     not isinstance(result['reason'], str) or not 10 <= len(result['reason']) <= 2000):
                 raise ValueError('Repair verifier returned an invalid decision; owner review required')
             result['reason'] = clean(result['reason'], 2000)

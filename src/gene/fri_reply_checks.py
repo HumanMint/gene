@@ -5,6 +5,7 @@ unhappy ones from fixed lists; only those labels, fenced by every member's priva
 Export for maintainers: python -m gene.fri_reply_checks export <database> [days]
 """
 
+import hashlib
 import json
 import re
 import sqlite3
@@ -99,6 +100,16 @@ def neutral(text):
     for pattern, replacement in MARKUP:
         text = pattern.sub(replacement, text)
     return text[:TEXT]
+
+
+def pair_text(earlier, later):
+    """The exact neutral text carried out of the controller."""
+    return {'earlier': {'member': neutral(earlier['input']), 'fri': neutral(earlier['reply'])},
+            'later': {'member': neutral(later['input']), 'fri': neutral(later['reply']) if later['verbatim'] else ''}}
+
+
+def text_digest(text):
+    return hashlib.sha256(json.dumps(text, sort_keys=True).encode()).hexdigest()
 
 
 def settle(db, claim, status, now, flagged=0):
@@ -217,10 +228,8 @@ class ReplyChecks:
                     not earlier['verbatim'] or not earlier['attributed'] or
                     not 0 <= later['at']-earlier['at'] <= FOLLOW_UP):
                 continue
-            from .fri_member_summary import holding
-            from .store import summaries
-            if holding(db, later['guild_id'], [*summaries(earlier), *summaries(later)]):
-                continue  # Its replies are kept out of use while a summary they drew on is held (HumanMint/fri#355).
+            if not self._summaries_current(db, earlier, later):
+                continue
             revision = earlier['speaker_revision']
             provenance = {(p['user_id'], p['revision']) for turn in (earlier, later)
                           for p in json.loads(turn['provenance'] or '[]')}
@@ -232,10 +241,7 @@ class ReplyChecks:
                           'revision': revision, 'provenance': provenance, 'turn_at': later['at'],
                           'earlier_at': earlier['at'], 'conversation': later['channel_id'],
                           'space': later['channel_id'].split(':')[0],
-                          'gap_seconds': int(later['at']-earlier['at']),
-                          'earlier': {'member': neutral(earlier['input']), 'fri': neutral(earlier['reply'])},
-                          'later': {'member': neutral(later['input']),
-                                    'fri': neutral(later['reply']) if later['verbatim'] else ''}})
+                          'gap_seconds': int(later['at']-earlier['at']), **pair_text(earlier, later)})
         if until and len(pairs) < limit:
             through = max(through, until)  # Everything up to the failed batch's end was re-examined.
         return pairs, through, len(rows) < SCAN and len(pairs) < limit
@@ -278,12 +284,46 @@ class ReplyChecks:
             claim = {'id': uuid.uuid4().hex, 'at': now, 'through': through, 'offered': len(pairs),
                      'attempts': retry['attempts'] if retry else 0, 'until': retry and retry['through'],
                      'model': config['reply_check_model'], 'effort': config['reply_check_effort'],
-                     'pairs': [{key: pair[key] for key in ('id', 'earlier_id', 'user_id', 'revision', 'provenance',
-                                                           'turn_at', 'earlier_at', 'conversation', 'space')}
+                     'pairs': [{**{key: pair[key] for key in ('id', 'earlier_id', 'user_id', 'revision', 'provenance',
+                                                             'turn_at', 'earlier_at', 'conversation', 'space')},
+                                'text_digest': text_digest({key: pair[key] for key in ('earlier', 'later')})}
                                for pair in pairs]}
             put(db, 'reply_check_claim', claim)
             return {'id': claim['id'], 'model': claim['model'], 'effort': claim['effort'],
                     'pairs': [{key: pair[key] for key in ('id', 'gap_seconds', 'earlier', 'later')} for pair in pairs]}
+
+    def _current_pair(self, db, pair):
+        # A pruned or erased turn takes its finding with it. A reused id can't stand in for it.
+        turns = db.execute('SELECT * FROM chat_turns WHERE guild_id=? AND channel_id=? AND user_id=? '
+                           'AND ((id=? AND at=?) OR (id=? AND at=?)) ORDER BY at,id',
+                           (self.settings.guild_id, pair['conversation'], pair['user_id'], pair['earlier_id'],
+                            pair['earlier_at'], int(pair['id']), pair['turn_at'])).fetchall()
+        return turns if len(turns) == 2 and current(db, pair['user_id'], pair['revision'], pair['provenance']) else ()
+
+    def _summaries_current(self, db, earlier, later):
+        from .fri_member_summary import references_current
+        from .store import summaries
+        return references_current(db, self.settings.guild_id, [*summaries(earlier), *summaries(later)])
+
+    def _payload_current(self, db, pair, *, allow_legacy=False):
+        turns = self._current_pair(db, pair)
+        return bool(turns and turns[0]['verbatim'] and self._summaries_current(db, *turns) and
+                    ((allow_legacy and 'text_digest' not in pair) or
+                     text_digest(pair_text(*turns)) == pair.get('text_digest')))
+
+    def ready(self, claim_id):
+        """Check the original batch again before sending it to a model."""
+        with self.store.connection() as db:
+            db.execute('BEGIN')
+            claim = self.agent.get(db, 'reply_check_claim')
+            config, since = self.agent.config(db), self.agent.get(db, 'reply_check_since')
+            if (not claim or claim['id'] != claim_id or time.time()-claim['at'] >= CLAIM_TIMEOUT or
+                    not config['enabled'] or not config['reply_check_enabled'] or since is None or
+                    len(claim['pairs']) != claim['offered']):
+                return False
+            return all((pair['space'] == 'public' or config['reply_check_private']) and
+                       self._in_scope(pair['conversation']) and pair['earlier_at'] >= since and
+                       self._payload_current(db, pair) for pair in claim['pairs'])
 
     def finish(self, claim_id, findings, status):
         now = time.time()
@@ -304,13 +344,7 @@ class ReplyChecks:
                         any(finding[key] not in allowed for key, allowed in LABELS.items())):
                     continue
                 seen.add(finding['pair_id'])
-                # Re-read both turns: a pruned or erased turn takes its finding with it, and a reused id
-                # from someone else's later turn doesn't stand in for it.
-                turns = db.execute('SELECT count(*) FROM chat_turns WHERE guild_id=? AND channel_id=? AND user_id=? '
-                                   'AND ((id=? AND at=?) OR (id=? AND at=?))',
-                                   (self.settings.guild_id, pair['conversation'], pair['user_id'], pair['earlier_id'],
-                                    pair['earlier_at'], int(pair['id']), pair['turn_at'])).fetchone()[0]
-                if turns != 2 or not current(db, pair['user_id'], pair['revision'], pair['provenance']):
+                if not self._payload_current(db, pair, allow_legacy=True):
                     continue
                 db.execute('INSERT INTO fri_reply_findings(at,turn_at,user_id,revision,provenance,space,category,'
                            'severity,topic,fix) VALUES (?,?,?,?,?,?,?,?,?,?)',
@@ -368,6 +402,10 @@ def register(app, agent, auth, actor, Identity):
     def overview(body: Identity):
         actor(body, owner=True)
         return checks.overview()
+
+    @app.post('/agent/reply-checks/{claim_id}/ready', dependencies=[auth('fri')])
+    def ready(claim_id: str):
+        return {'ready': checks.ready(claim_id)}
 
     @app.post('/agent/reply-checks/{claim_id}/finish', dependencies=[auth('fri')])
     def finish(claim_id: str, body: Finish):

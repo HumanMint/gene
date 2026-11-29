@@ -698,9 +698,13 @@ def _current(db, row):
             and all(Store._privacy_state(db, s['user_id']) == (s['revision'], True) for s in json.loads(row['provenance'])))
 
 
+def summary_row(db, guild, user):
+    return db.execute('SELECT * FROM fri_member_summaries WHERE guild_id=? AND user_id=?', (guild, user)).fetchone()
+
+
 def kept(db, guild, user):
     """The member's summary row, held back or not, or None. An empty body is a build that found nothing worth keeping."""
-    row = db.execute('SELECT * FROM fri_member_summaries WHERE guild_id=? AND user_id=?', (guild, user)).fetchone()
+    row = summary_row(db, guild, user)
     if row and not _current(db, row):
         drop(db, guild, user)  # Expired, say, while a reply holding it was still being written.
         return None
@@ -725,6 +729,17 @@ def held(db, guild, user):
 def holding(db, guild, drew):
     """Whether any of these summaries (a saved reply's, see Store's summaries) is held back (see held)."""
     return any(held(db, guild, item['user_id']) for item in drew)
+
+
+def references_current(db, guild, references):
+    """Check summary-derived model input without retiring rows or modifying a pending claim."""
+    for item in references:
+        user = item['user_id']
+        row = summary_row(db, guild, user)
+        if (not row or not row['body'] or not _current(db, row) or
+                generation(db, guild, user) != item['generation'] or held(db, guild, user)):
+            return False
+    return True
 
 
 def held_writes(db, table, items, args=()):
@@ -765,6 +780,11 @@ def checked(text):
     if len(text) > LENGTH:
         text = text[:LENGTH].rsplit(' ', 1)[0]
     return None if UNSAFE.search(text) else text
+
+
+def summary_version(db, row):
+    from .fri_reply_checks import text_digest
+    return text_digest([dict(row), generation(db, row['guild_id'], row['user_id'])])
 
 
 def claim(agent):
@@ -828,6 +848,7 @@ def claim(agent):
                       'messages': messages}
             if record['previous'] is not None:
                 record['previous']['messages'] = earlier
+                record['previous']['version'] = summary_version(db, previous)
             agent.put(db, CLAIM, record)
             return {'id': record['id'], 'model': config['summary_model'], 'effort': config['summary_effort'],
                     'previous': {'text': shown['text'], 'origins': shown['origins'], 'messages': earlier}
@@ -838,13 +859,49 @@ def claim(agent):
         return None
 
 
+def current_claim(db, record, conversations, earlier, messages=None):
+    from .store import Store
+    provenance = {(user, revision) for c in conversations for user, revision in record['sources'][c]}
+    provenance |= {(s['user_id'], s['revision']) for s in (earlier or {}).get('provenance', [])}
+    subjects = provenance | {(record['user_id'], record['revision'])}
+    if not all(Store._privacy_state(db, user) == (revision, True) for user, revision in subjects):
+        return False, provenance
+    guild, member = record['guild_id'], record['user_id']
+    sent = set(messages) if messages is not None else None
+    sources = [item for item in record.get('messages') or () if item['conversation_id'] in conversations
+               and (sent is None or item['id'] in sent)]
+    if earlier:
+        # Fri rechecks Discord itself for a rebuild, so a current summary held for that recheck still qualifies.
+        row = summary_row(db, guild, member)
+        prior = earlier.get('messages')
+        if (not row or not row['body'] or not _current(db, row) or
+                earlier.get('version') != summary_version(db, row) or
+                prior is None or prior != drawn(db, guild, member, row)):
+            return False, provenance
+        sources.extend(prior)
+    return not taken_back(db, guild, sources), provenance
+
+
+def ready(agent, claim_id, conversations, previous):
+    with agent.store.connection() as db:
+        db.execute('BEGIN')
+        record = agent.get(db, CLAIM)
+        config = agent.config(db)
+        if (not record or record['id'] != claim_id or time.time()-record['at'] >= CLAIM_TIMEOUT or
+                not config['enabled'] or not config['learning_enabled'] or
+                not conversations or not set(conversations) <= record['sources'].keys() or
+                (previous and not record['previous'])):
+            return False
+        return current_claim(db, record, conversations, record['previous'] if previous else None)[0]
+
+
 def finish(agent, claim_id, summary, status, conversations, previous, messages=None):
     """Keep a finished build, only if no one it draws on, the member included, changed anything since the claim.
 
     conversations: those Fri still found everyone could read and sent to the model; previous: whether it
     sent the earlier summary too. What it left out is left out of the provenance and origins as well.
     """
-    from .store import Conflict, Store
+    from .store import Conflict
     now = time.time()
     with agent.store.connection() as db:
         db.execute('BEGIN IMMEDIATE')
@@ -858,10 +915,8 @@ def finish(agent, claim_id, summary, status, conversations, previous, messages=N
         text = checked(summary) if status == 'completed' else None
         if text is None or not kept or not config['enabled'] or not config['learning_enabled']:
             return {'kept': False}
-        provenance = {(user, revision) for c in kept for user, revision in record['sources'][c]}
-        provenance |= {(s['user_id'], s['revision']) for s in (earlier or {}).get('provenance', [])}
-        if Store._privacy_state(db, record['user_id']) != (record['revision'], True) or any(
-                Store._privacy_state(db, user) != (revision, True) for user, revision in provenance):
+        current, provenance = current_claim(db, record, kept, earlier, messages)
+        if not current:
             db.commit()  # The claim is spent either way.
             raise Conflict('Memory changed while Fri was summarizing. Nothing was kept.')
         origins = sorted(set(kept) | set((earlier or {}).get('origins', [])))
@@ -1069,11 +1124,14 @@ def purge(path):
         db.close()
 
 
-class Finish(BaseModel):
-    summary: str = Field(default='', max_length=4*LENGTH)
-    status: str = Field(pattern=r'^(completed|failed|incomplete|interrupted|invalid_output|skipped)$')
+class SummaryScope(BaseModel):
     conversations: list[str] = Field(default_factory=list, max_length=EXCHANGES)
     previous: bool = False
+
+
+class Finish(SummaryScope):
+    summary: str = Field(default='', max_length=4*LENGTH)
+    status: str = Field(pattern=r'^(completed|failed|incomplete|interrupted|invalid_output|skipped)$')
     # The messages Fri sent, of those the claim named (HumanMint/fri#333); None from a Fri that doesn't say.
     messages: list[str] | None = Field(default=None, max_length=EXCHANGES*10+DRAWN_MOST)
 
@@ -1090,6 +1148,10 @@ def register(app, agent, auth):
     @app.post('/agent/member-summary/claim', dependencies=[auth('fri')])
     def claim_summary():
         return claim(agent)
+
+    @app.post('/agent/member-summary/{claim_id}/ready', dependencies=[auth('fri')])
+    def summary_ready(claim_id: str, body: SummaryScope):
+        return {'ready': ready(agent, claim_id, body.conversations, body.previous)}
 
     @app.post('/agent/member-summary/recheck', dependencies=[auth('fri')])
     def recheck_summaries(body: Recheck):

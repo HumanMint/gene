@@ -12,6 +12,7 @@ from gene import fri_reply_checks
 from gene.api import create_app
 from gene.config import Settings
 from gene.fri_agent_store import AgentStore
+from gene.fri_member_summary import TTL
 from gene.store import Store
 from tests.test_api import headers
 from tests.test_fri_endings import source
@@ -299,6 +300,39 @@ def test_pending_batches_forget_erased_members_and_expire_without_fri(setup):
         assert db.execute('SELECT status FROM fri_reply_check_runs').fetchone()[0] == 'interrupted'
 
 
+def test_ready_rejects_a_batch_when_an_offered_reply_changes(setup):
+    store, _, checks, _ = setup
+    earlier = save(store, 'what day', verbatim=True, ago=60)
+    save(store, 'that day was wrong', verbatim=True)
+    claim = checks.claim()
+    assert checks.ready(claim['id'])
+    with store.connection() as db:
+        db.execute('UPDATE chat_turns SET reply=? WHERE id=?', ('withdrawn', earlier))
+    assert not checks.ready(claim['id'])
+
+
+@pytest.mark.parametrize('own', [True, False])
+def test_expired_summaries_make_claimed_reply_checks_unusable(setup, own):
+    store, _, checks, _ = setup
+    user = '20' if own else '30'
+    summary = {'summary_generation': 0} if own else {
+        'summary_dependencies': [{'user_id': user, 'generation': 0}], 'provenance': [ASH]}
+    now = time.time()
+    with store.connection() as db:
+        db.execute("INSERT INTO fri_member_summaries VALUES ('123',?,'synthetic summary',0,'[]','[]',?,?)",
+                   (user, now, now))
+    save(store, 'which date', verbatim=True, ago=60, **summary)
+    save(store, 'that was the wrong date', verbatim=True)
+    claim = checks.claim()
+    assert checks.ready(claim['id'])
+    with store.connection() as db:
+        db.execute('UPDATE fri_member_summaries SET refreshed=?', (now-TTL-1,))
+    assert not checks.ready(claim['id'])
+    with store.connection() as db:
+        assert db.execute('SELECT count(*) FROM fri_member_summaries').fetchone()[0] == 1
+    assert flag(checks, claim) == {'kept': 0, 'pairs': 1}
+
+
 def test_a_batch_only_keeps_what_current_settings_allow(setup):
     store, agent, checks, _ = setup
     exchange(store)
@@ -400,6 +434,8 @@ def test_api_is_service_authenticated_and_overview_is_owner_only(tmp_path):
     client = TestClient(create_app(settings))
     assert 'reply-checks' in client.get('/fri/contract', headers=headers('fri')).json()['capabilities']
     assert client.post('/agent/reply-checks/claim', headers=headers('runtime')).status_code == 401
+    assert client.post('/agent/reply-checks/'+'a'*32+'/ready', headers=headers('runtime')).status_code == 401
+    assert client.post('/agent/reply-checks/'+'a'*32+'/ready', headers=headers('fri')).json() == {'ready': False}
     assert client.post('/agent/reply-checks/claim', headers=headers('fri')).json() is None
     owner, member = {'guild_id': 'guild', 'user_id': 'owner'}, {'guild_id': 'guild', 'user_id': 'member'}
     assert client.post('/agent/reply-checks/overview', headers=headers('fri'), json=member).status_code == 403

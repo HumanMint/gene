@@ -8,7 +8,20 @@ import pytest
 
 from gene.config import Settings
 from gene.fri_agent_store import AgentStore
-from gene.fri_member_summary import CLAIM, DAY, LENGTH, NEXT, TTL, claim, finish, main, purge
+from gene.fri_member_summary import (
+    CLAIM,
+    DAY,
+    LENGTH,
+    NEXT,
+    TTL,
+    claim,
+    finish,
+    main,
+    purge,
+    ready,
+    recheck,
+    rechecked,
+)
 from gene.fri_memory_store import edit as edit_note
 from gene.fri_memory_store import entries
 from gene.fri_protocol import compatible, contract
@@ -97,6 +110,59 @@ def test_mentions_links_and_ids_never_reach_the_model_or_the_summary(store, tmp_
         db.execute('DELETE FROM fri_member_summary_calls')
     build(agent, 'word '*400)
     assert 0 < len(shown(store)['text']) <= LENGTH
+
+
+def test_claim_readiness_checks_scope_and_fresh_privacy_without_consuming_it(store, tmp_path):
+    agent = background(store, tmp_path)
+    chat(store, 'first exchange', provenance=[ASH])
+    chat(store, 'second exchange')
+    offer = offered(agent)
+    assert ready(agent, offer['id'], ['public:1'], False)
+    assert not ready(agent, offer['id'], ['public:2'], False)
+    with store.connection() as db:
+        assert agent.get(db, CLAIM)['id'] == offer['id']
+    store.personal_control('30', 'disable')
+    assert not ready(agent, offer['id'], ['public:1'], False)
+
+
+@pytest.mark.parametrize('change', ['recheck', 'expired', 'pruned', 'source', 'body', 'old claim'])
+def test_a_rebuild_cannot_carry_a_stale_previous_summary(store, tmp_path, change):
+    agent = background(store, tmp_path)
+    chat(store, 'first older exchange')
+    chat(store, 'second older exchange')
+    _, outcome = build(agent)
+    assert outcome == {'kept': True}
+    inspection, = recheck(agent, fresh=True)['summaries']
+    chat(store, 'first newer exchange', 'public:2', ago=5400)
+    chat(store, 'second newer exchange', 'public:2', ago=5400)
+    with store.connection() as db:
+        db.execute('DELETE FROM fri_member_summary_calls')
+    offer = offered(agent)
+    assert offer['previous']['messages']
+    assert ready(agent, offer['id'], ['public:2'], True)  # Fri can rebuild a held summary after rereading its sources.
+    with store.connection() as db:
+        if change in ('expired', 'pruned'):
+            db.execute('UPDATE fri_member_summaries SET refreshed=?', (time.time()-TTL-1,))
+        elif change == 'source':
+            message = offer['previous']['messages'][0]
+            db.execute("INSERT INTO chat_turn_withdrawals VALUES ('123','20',?,?)",
+                       (message['id'], message['saved_at']+1))
+        elif change == 'body':
+            db.execute("UPDATE fri_member_summaries SET body='different words'")
+        elif change == 'old claim':
+            record = agent.get(db, CLAIM)
+            record['previous'].pop('version', None)
+            agent.put(db, CLAIM, record)
+    if change == 'recheck':
+        rechecked(agent, inspection['id'], 'changed')
+    elif change == 'pruned':
+        store.status()
+    assert not ready(agent, offer['id'], ['public:2'], True)
+    assert ready(agent, offer['id'], ['public:2'], False)
+    with pytest.raises(Conflict):
+        finish(agent, offer['id'], 'a summary with withdrawn words', 'completed', ['public:2'], True)
+    with store.connection() as db:
+        assert agent.get(db, CLAIM) is None
 
 
 def test_waits_for_two_settled_exchanges_and_builds_once_a_day(store, tmp_path):
@@ -315,7 +381,14 @@ def test_claim_and_finish_over_the_api(controls_api):  # noqa: F811
     chat(store, 'and again')
     offer = client.post('/agent/member-summary/claim', headers=headers('fri')).json()
     assert client.post('/agent/member-summary/claim', headers=headers('runtime')).status_code == 401
+    check = f"/agent/member-summary/{offer['id']}/ready"
+    scope = {'conversations': ['public:1'], 'previous': False}
+    assert client.post(check, headers=headers('runtime'), json=scope).status_code == 401
+    assert client.post(check, headers=headers('fri'), json=scope).json() == {'ready': True}
+    assert client.post(check, headers=headers('fri'), json=scope).json() == {'ready': True}
+    assert 'model-claim-ready' in client.get('/fri/contract', headers=headers('fri')).json()['capabilities']
     store.clear_chats('20')  # Their change takes the claim (Sol round 2 of #210): refused as expired, nothing kept.
+    assert client.post(check, headers=headers('fri'), json=scope).json() == {'ready': False}
     stale = client.post(f"/agent/member-summary/{offer['id']}/finish", headers=headers('fri'), json={
         'summary': 'they said hello', 'status': 'completed', 'conversations': ['public:1']})
     assert stale.status_code == 400 and 'expired' in stale.json()['detail'] and rows(store) == 0
@@ -326,7 +399,8 @@ def test_claim_and_finish_over_the_api(controls_api):  # noqa: F811
 def test_contract_advertises_optional_member_summaries():
     advertised = contract()
     assert 'member-summaries' in advertised['capabilities']
-    assert compatible({**advertised, 'capabilities': [c for c in advertised['capabilities'] if c != 'member-summaries']})
+    assert compatible({**advertised, 'capabilities': [c for c in advertised['capabilities']
+                                                    if c not in {'member-summaries', 'model-claim-ready'}]})
 
 
 def test_the_downgrade_purges_summaries_for_an_older_controller(store, tmp_path, capsys):

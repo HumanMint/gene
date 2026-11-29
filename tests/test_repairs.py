@@ -61,7 +61,7 @@ def test_verified_repair_can_build_and_deploy_under_standing_policy(store):
 
 @pytest.mark.parametrize('field,value', [('base_failed',False),('base_failed','true'),('candidate_passed',False),
     ('baseline_passed',False),('sha','d'*40),('base_sha','d'*40),('policy','anything'),
-    ('request_ref','a'*64),('regression_hash',''),('regression_path','tests/test_api.py')])
+    ('request_ref','a'*64),('regression_hash',''),('regression_hash',10**63),('regression_path','tests/test_api.py')])
 def test_incomplete_or_mismatched_evidence_never_auto_releases(store,field,value):
     job=queued(store)
     candidate=proposal(job)
@@ -81,6 +81,19 @@ def test_independent_denial_routes_to_owner_exact_sha_review(store,phase):
     assert store.get(job['id'])['approved_sha'] is None
     store.approve(job['id'],'b'*40,'owner')
     assert store.claim_deploy()['approved_by']=='owner'
+
+
+@pytest.mark.parametrize('field', ['model', 'effort'])
+def test_malformed_reviewer_evidence_goes_to_owner_without_stranding_the_lease(store,field):
+    client=TestClient(create_app(Settings(store.path,'123','owner','r'*32,'w'*32,'d'*32)))
+    job=queued(store)
+    candidate=proposal(job)
+    candidate['repair_verification']['review'][field]=['invalid']
+    response=client.post(f"/worker/{job['id']}/finish",json={'lease':job['lease'],'proposal':candidate},
+        headers={'Authorization':'Bearer '+'w'*32})
+    assert response.status_code==200
+    saved=store.get(job['id'])
+    assert saved['state']=='review' and saved['lease'] is None
 
 
 def test_new_feature_cannot_self_label_its_way_to_automatic_release(store):

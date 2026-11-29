@@ -228,10 +228,8 @@ class ReplyChecks:
                     not earlier['verbatim'] or not earlier['attributed'] or
                     not 0 <= later['at']-earlier['at'] <= FOLLOW_UP):
                 continue
-            from .fri_member_summary import holding
-            from .store import summaries
-            if holding(db, later['guild_id'], [*summaries(earlier), *summaries(later)]):
-                continue  # Its replies are kept out of use while a summary they drew on is held (HumanMint/fri#355).
+            if not self._summaries_current(db, earlier, later):
+                continue
             revision = earlier['speaker_revision']
             provenance = {(p['user_id'], p['revision']) for turn in (earlier, later)
                           for p in json.loads(turn['provenance'] or '[]')}
@@ -302,13 +300,16 @@ class ReplyChecks:
                             pair['earlier_at'], int(pair['id']), pair['turn_at'])).fetchall()
         return turns if len(turns) == 2 and current(db, pair['user_id'], pair['revision'], pair['provenance']) else ()
 
-    def _payload_current(self, db, pair):
-        from .fri_member_summary import holding
+    def _summaries_current(self, db, earlier, later):
+        from .fri_member_summary import references_current
         from .store import summaries
+        return references_current(db, self.settings.guild_id, [*summaries(earlier), *summaries(later)])
+
+    def _payload_current(self, db, pair, *, allow_legacy=False):
         turns = self._current_pair(db, pair)
-        return bool(turns and turns[0]['verbatim'] and
-                    not holding(db, self.settings.guild_id, [*summaries(turns[0]), *summaries(turns[1])]) and
-                    text_digest(pair_text(*turns)) == pair.get('text_digest'))
+        return bool(turns and turns[0]['verbatim'] and self._summaries_current(db, *turns) and
+                    ((allow_legacy and 'text_digest' not in pair) or
+                     text_digest(pair_text(*turns)) == pair.get('text_digest')))
 
     def ready(self, claim_id):
         """Check the original batch again before sending it to a model."""
@@ -343,7 +344,7 @@ class ReplyChecks:
                         any(finding[key] not in allowed for key, allowed in LABELS.items())):
                     continue
                 seen.add(finding['pair_id'])
-                if not self._current_pair(db, pair):
+                if not self._payload_current(db, pair, allow_legacy=True):
                     continue
                 db.execute('INSERT INTO fri_reply_findings(at,turn_at,user_id,revision,provenance,space,category,'
                            'severity,topic,fix) VALUES (?,?,?,?,?,?,?,?,?,?)',

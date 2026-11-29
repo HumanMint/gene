@@ -12,6 +12,7 @@ from gene import fri_reply_checks
 from gene.api import create_app
 from gene.config import Settings
 from gene.fri_agent_store import AgentStore
+from gene.fri_member_summary import TTL
 from gene.store import Store
 from tests.test_api import headers
 from tests.test_fri_endings import source
@@ -308,6 +309,28 @@ def test_ready_rejects_a_batch_when_an_offered_reply_changes(setup):
     with store.connection() as db:
         db.execute('UPDATE chat_turns SET reply=? WHERE id=?', ('withdrawn', earlier))
     assert not checks.ready(claim['id'])
+
+
+@pytest.mark.parametrize('own', [True, False])
+def test_expired_summaries_make_claimed_reply_checks_unusable(setup, own):
+    store, _, checks, _ = setup
+    user = '20' if own else '30'
+    summary = {'summary_generation': 0} if own else {
+        'summary_dependencies': [{'user_id': user, 'generation': 0}], 'provenance': [ASH]}
+    now = time.time()
+    with store.connection() as db:
+        db.execute("INSERT INTO fri_member_summaries VALUES ('123',?,'synthetic summary',0,'[]','[]',?,?)",
+                   (user, now, now))
+    save(store, 'which date', verbatim=True, ago=60, **summary)
+    save(store, 'that was the wrong date', verbatim=True)
+    claim = checks.claim()
+    assert checks.ready(claim['id'])
+    with store.connection() as db:
+        db.execute('UPDATE fri_member_summaries SET refreshed=?', (now-TTL-1,))
+    assert not checks.ready(claim['id'])
+    with store.connection() as db:
+        assert db.execute('SELECT count(*) FROM fri_member_summaries').fetchone()[0] == 1
+    assert flag(checks, claim) == {'kept': 0, 'pairs': 1}
 
 
 def test_a_batch_only_keeps_what_current_settings_allow(setup):

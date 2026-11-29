@@ -234,7 +234,7 @@ def test_reply_checks_leave_out_a_pair_whose_reply_drew_on_a_held_summary(tmp_pa
     from tests.test_fri_reply_checks import setup as reply_checks
     store, _, checks, _ = reply_checks.__wrapped__(tmp_path)
     exchange(store, user='20', summary_generation=0)
-    other = exchange(store, user='21', summary_generation=0)
+    other = exchange(store, user='21')
     held(store, '20')
     assert [pair['id'] for pair in checks.claim()['pairs']] == [str(other)]
 

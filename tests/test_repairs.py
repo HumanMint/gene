@@ -83,6 +83,19 @@ def test_independent_denial_routes_to_owner_exact_sha_review(store,phase):
     assert store.claim_deploy()['approved_by']=='owner'
 
 
+@pytest.mark.parametrize('field', ['model', 'effort'])
+def test_malformed_reviewer_evidence_goes_to_owner_without_stranding_the_lease(store,field):
+    client=TestClient(create_app(Settings(store.path,'123','owner','r'*32,'w'*32,'d'*32)))
+    job=queued(store)
+    candidate=proposal(job)
+    candidate['repair_verification']['review'][field]=['invalid']
+    response=client.post(f"/worker/{job['id']}/finish",json={'lease':job['lease'],'proposal':candidate},
+        headers={'Authorization':'Bearer '+'w'*32})
+    assert response.status_code==200
+    saved=store.get(job['id'])
+    assert saved['state']=='review' and saved['lease'] is None
+
+
 def test_new_feature_cannot_self_label_its_way_to_automatic_release(store):
     enable(store)
     job=proposed(store)

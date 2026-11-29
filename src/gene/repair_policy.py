@@ -42,6 +42,7 @@ def authorized(job, record, proposal):
         re.fullmatch(r'[a-f0-9]{64}', str(evidence.get('regression_hash', ''))) and
         all(evidence.get(k) is True for k in ('baseline_passed', 'base_failed', 'candidate_passed')) and
         all(isinstance(evidence.get(k), dict) and evidence[k].get('decision') == 'allow' and
+            all(isinstance(evidence[k].get(field), str) for field in ('model', 'effort')) and
             (evidence[k].get('model'), evidence[k].get('effort')) in REVIEWERS and
             isinstance(evidence[k].get('reason'), str) and 10 <= len(evidence[k]['reason']) <= 2000
             for k in ('verification', 'review')))

@@ -43,17 +43,18 @@ class RepairWork:
     def progress(self, text):
         self.worker.api.post(f'/worker/{self.job["id"]}/heartbeat', {'lease': self.job['lease'], 'progress': text})
 
-    def infer(self, phase, prompt, *, readonly=True):
-        from .worker import STAGE_BUDGET, agent_summary, run_agent
+    def infer(self, phase, prompt, *, readonly=True, review_range=None):
+        from .worker import STAGE_BUDGET, run_agent
         events = self.directory/(phase+'.jsonl')
         schema = self.directory/'repair-schema.json'
         schema.write_text(json.dumps(SCHEMA))
         schema.chmod(0o644)
         try:
-            model = run_agent(self.worker, self.job, f'gene-{phase}-{self.job["id"]}', self.root, events,
-                              BOUNDARY+prompt, model=REVIEW_MODEL, effort=REVIEW_EFFORT, readonly=readonly,
-                              schema=schema, budget=STAGE_BUDGET)[0]
-            result = json.loads(agent_summary(events, '{}'))
+            model, _, summary = run_agent(self.worker, self.job, f'gene-{phase}-{self.job["id"]}', self.root, events,
+                                          BOUNDARY+prompt, model=REVIEW_MODEL, effort=REVIEW_EFFORT,
+                                          readonly=readonly, schema=schema, budget=STAGE_BUDGET,
+                                          review_range=review_range)
+            result = json.loads(summary or '{}')
             if (set(result) != {'decision', 'reason'} or result['decision'] not in ('allow', 'manual') or
                     not isinstance(result['reason'], str) or not 10 <= len(result['reason']) <= 2000):
                 raise ValueError('Repair verifier returned an invalid decision; owner review required')
@@ -117,6 +118,7 @@ class RepairWork:
             'Prioritize broken user workflows and reachable security risks. No execution or edits. The trusted '
             'wrapper observed baseline suite passing, the new test failing on base, then the unchanged test, full '
             'suite and lint passing on this candidate. Those results alone do not authorize deployment.\n'+
-            json.dumps({'report': self.job['body'], 'regression_path': self.test_path}))
+            json.dumps({'report': self.job['body'], 'regression_path': self.test_path}),
+            review_range=(self.job['base_sha'], sha))
         # Failed review still publishes a tested proposal for explicit owner review, never automatic release.
         self.evidence.update(sha=sha, candidate_passed=True, review=review)

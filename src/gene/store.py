@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from . import maintenance
-from .fri_agent_store import initialize
+from .fri_agent_store import AgentStore, initialize
 from .fri_context import ChatSource
 from .fri_memory import CONVERSATION_ONLY, TTL, personal_note
 from .privacy import clean
@@ -97,7 +97,7 @@ class Store:
                 INSERT OR IGNORE INTO settings VALUES ('models_requested_at', '1');
                 INSERT OR IGNORE INTO settings VALUES ('models_refreshed_at', '0');
                 INSERT OR IGNORE INTO settings VALUES ('models_error', '');
-                INSERT OR IGNORE INTO settings VALUES ('model_provider', 'chatgpt');
+                INSERT OR IGNORE INTO settings VALUES ('model_provider', 'claude');
                 INSERT OR IGNORE INTO settings VALUES ('claude_chat_model', '');
                 CREATE TABLE IF NOT EXISTS models (
                     id TEXT PRIMARY KEY, name TEXT NOT NULL, efforts TEXT NOT NULL,
@@ -271,6 +271,12 @@ class Store:
             # during migration; completed/running jobs and release approvals retain their history.
             db.execute('UPDATE jobs SET state="awaiting_owner" WHERE state="queued" '
                        'AND intake_approved_ref IS NULL AND kind!="repair"')
+            # The marker commits with the flip. A later owner choice survives every restart or re-upgrade.
+            if db.execute("INSERT OR IGNORE INTO settings VALUES ('model_provider_flipped', '1')").rowcount:
+                changed = db.execute("UPDATE settings SET value='claude' WHERE key='model_provider' AND value='chatgpt'")
+                if changed.rowcount:
+                    AgentStore.put(db, 'version', AgentStore.get(db, 'version', 0)+1)
+                    self._audit(db, 'migration', 'model_provider_default', detail='claude')
         path.chmod(0o600)
 
     @contextmanager

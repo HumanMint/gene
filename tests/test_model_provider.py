@@ -39,9 +39,9 @@ def test_the_capability_is_advertised_and_optional():
     assert 'model-provider' in contract()['capabilities']
 
 
-def test_provider_settings_default_to_the_plan_on_every_install(store):
+def test_provider_settings_default_to_claude_on_new_installs(store):
     status = store.status()
-    assert (status['provider'], status['model_provider'], status['claude_chat_model']) == ('chatgpt', 'chatgpt', '')
+    assert (status['provider'], status['model_provider'], status['claude_chat_model']) == ('claude', 'claude', '')
     assert status['claude_spend_guard'] is False
 
 
@@ -51,7 +51,7 @@ def test_provider_settings_are_owner_only_enums(setup_agent):  # noqa: F811
     version = agent.state()['version']
     change = {'version': version, 'changes': {'model_provider': 'claude'}}
     assert client.post('/agent/settings', headers=headers('fri'), json={**actor('member'), **change}).status_code == 403
-    assert store.status()['model_provider'] == 'chatgpt'
+    assert store.status()['model_provider'] == 'claude'
     for changes in ({'model_provider': 'openai'}, {'model_provider': True}, {'model_provider': ['claude']},
                     {'claude_chat_model': 'claude-haiku-5-5'}, {'claude_chat_model': 'gpt-6.2-sol'},
                     {'claude_chat_model': None}):
@@ -73,7 +73,7 @@ def test_claude_ids_stay_out_of_plan_settings_and_the_plan_catalog(setup_agent):
     # An older Fri or a rolled-back Gene sends chat_model and role models to the plan, so they stay plan ids.
     store, _, agent = setup_agent
     catalog = store.chat_models()
-    assert catalog['claude_models'] == list(CLAUDE_MODELS) and catalog['provider'] == 'chatgpt'
+    assert catalog['claude_models'] == list(CLAUDE_MODELS) and catalog['provider'] == 'claude'
     before = store.status()['chat_model']
     with pytest.raises(Conflict):
         store.select_chat_model('claude-opus-5-5', 'high', 'owner')
@@ -171,6 +171,8 @@ def test_the_spend_guard_falls_back_to_the_plan_at_the_limit_and_audits_once(sto
 
 
 def test_the_spend_guard_also_blocks_claude_fallback_when_the_plan_is_primary(store):
+    with store.connection() as db:
+        db.execute("UPDATE settings SET value='chatgpt' WHERE key='model_provider'")
     store.add_chat_usage('a'*32, 'claude-opus-5-5', 'high', 'completed', {}, provider='claude',
                          cost_micros=CLAUDE_SOFT_LIMIT)
     context = store.chat_context('guild', 'private:1', 'person')
@@ -183,11 +185,28 @@ def test_the_spend_guard_also_blocks_claude_fallback_when_the_plan_is_primary(st
 def test_context_status_and_state_carry_the_effective_provider(h):  # noqa: F811
     _, scope, _ = invited(h)
     context = post(h, '/chat/context', scope).json()
-    assert context['provider'] == 'chatgpt' and context['claude_chat_model'] == ''
+    assert context['provider'] == 'claude' and context['claude_chat_model'] == ''
     plain = {**actor('20'), 'guild_id': '123', 'channel_id': '456', 'conversation_id': 'private:20'}
-    assert post(h, '/chat/context', plain).json()['provider'] == 'chatgpt'
-    assert h.client.get('/status', headers=headers('fri')).json()['provider'] == 'chatgpt'
-    assert h.client.get('/agent/state', headers=headers('fri')).json()['provider'] == 'chatgpt'
+    assert post(h, '/chat/context', plain).json()['provider'] == 'claude'
+    assert h.client.get('/status', headers=headers('fri')).json()['provider'] == 'claude'
+    assert h.client.get('/agent/state', headers=headers('fri')).json()['provider'] == 'claude'
+
+
+def test_upgrade_switches_once_and_preserves_a_later_owner_choice(setup_agent):  # noqa: F811
+    store, settings, agent = setup_agent
+    version = agent.state()['version']
+    with store.connection() as db:
+        db.execute("DELETE FROM settings WHERE key='model_provider_flipped'")
+        db.execute("UPDATE settings SET value='chatgpt' WHERE key='model_provider'")
+    reopened = Store(store.path)
+    assert reopened.status()['model_provider'] == 'claude'
+    from gene.fri_agent_store import AgentStore
+    reopened_agent = AgentStore(reopened, settings)
+    assert reopened_agent.state()['version'] == version+1
+    reopened_agent.update({'model_provider': 'chatgpt'}, version+1, 'owner')
+    assert Store(store.path).status()['model_provider'] == 'chatgpt'
+    with reopened.connection() as db:
+        assert db.execute("SELECT count(*) FROM audit WHERE action='model_provider_default'").fetchone()[0] == 1
 
 
 def previous_gene(tmp_path):

@@ -282,13 +282,26 @@ def test_api_failure_after_edits_or_without_codex_never_reruns(tmp_path, monkeyp
     assert ('after editing files' in finish['error']) is codex
 
 
-def test_non_api_claude_failure_is_not_handed_to_codex(tmp_path, monkeypatch, sandbox):
+@pytest.mark.parametrize('intervening,subtype,error', [
+    ([], 'error_max_turns', {}),
+    ([], 'error_max_budget_usd', {}),
+    ([], 'error_max_structured_output_retries', {}),
+    ([], 'error_max_turns', {'api_error': 'rate_limit', 'api_error_status': 429}),
+    ([{'type': 'assistant'}], 'error_during_execution', {}),
+    ([{'type': 'user'}], 'error_during_execution', {}),
+    ([result()], 'error_during_execution', {}),
+])
+def test_non_api_claude_failure_is_not_handed_to_codex(tmp_path, monkeypatch, sandbox, intervening, subtype, error):
     script, calls = sandbox
-    script({'events': [result(0.1, subtype='error_max_turns', is_error=True)], 'exit': 1})
+    script({'events': [{'type': 'assistant', 'is_api_error_message': True, 'error': 'rate_limit'},
+                       *intervening, result(0.1, subtype=subtype, is_error=True, **error)], 'exit': 1},
+           {'events': [CODEX]})
     worker = make_worker(tmp_path)
     feature(tmp_path, monkeypatch, worker)
     worker.tick()
-    assert len(calls) == 1 and posts(worker, '/finish')[0].get('outcome') is None
+    assert len(calls) == 1
+    expected = 'needs_attention' if subtype == 'error_max_budget_usd' else None
+    assert posts(worker, '/finish')[0].get('outcome') == expected
 
 
 @pytest.mark.parametrize('phase,readonly', [('verify', True), ('repair-review', True), ('reproduce', False)])

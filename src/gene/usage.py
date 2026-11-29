@@ -6,6 +6,8 @@ import json
 from dataclasses import dataclass
 from typing import Iterable
 
+CLAUDE_LOCAL_LIMITS = ('error_max_turns', 'error_max_budget_usd', 'error_max_structured_output_retries')
+
 
 @dataclass(frozen=True)
 class Usage:
@@ -36,12 +38,16 @@ def claude_result(lines: Iterable[str]) -> dict:
     for index in range(len(events)-1, -1, -1):
         result = events[index]
         if result.get('type') == 'result':
-            if result.get('is_error') is True and not result.get('api_error'):
+            if (result.get('is_error') is True and not result.get('api_error')
+                    and result.get('subtype') not in CLAUDE_LOCAL_LIMITS):
                 for event in reversed(events[:index]):
-                    if event.get('type') == 'assistant' and event.get('is_api_error_message') is True:
+                    kind = event.get('type')
+                    if kind == 'assistant':
                         error = event.get('error')
-                        if isinstance(error, str):
+                        if event.get('is_api_error_message') is True and isinstance(error, str):
                             return {**result, 'api_error': error}
+                        break
+                    if kind in ('user', 'result'):
                         break
             return result
     return {}

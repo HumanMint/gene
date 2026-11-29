@@ -21,7 +21,7 @@ from .client import ControllerClient
 from .models import discover_models
 from .policy import NoFeatureChanges, git, validate_checkout
 from .privacy import clean
-from .usage import claude_result, cost_micros, parse_usage
+from .usage import CLAUDE_LOCAL_LIMITS, claude_result, cost_micros, parse_usage
 
 LOG = logging.getLogger('gene.worker')
 CLAUDE_TIERS = (('-sol', 'claude-opus-5-5'), ('-terra', 'claude-sonnet-5-5'), ('-luna', 'claude-haiku-5-5'))
@@ -123,7 +123,7 @@ def agent_command(provider, model, effort, *, readonly=False, schema: Path | Non
 def is_failover(result):
     status = result.get('api_error_status')
     error = result.get('api_error')
-    return result.get('is_error') is True and (
+    return result.get('is_error') is True and result.get('subtype') not in CLAUDE_LOCAL_LIMITS and (
         isinstance(error, str) and error in FAILOVER or status in (429, 529) or (type(status) is int and status >= 500))
 
 

@@ -87,6 +87,10 @@ class Store:
             db.executescript('''
                 PRAGMA journal_mode=WAL;
                 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                -- New installs default to Claude; an install from before the provider setting (its 'paused' row
+                -- already there) keeps the plan it ran on. One statement, before 'paused', so concurrent starts agree.
+                INSERT OR IGNORE INTO settings SELECT 'model_provider', CASE WHEN EXISTS (
+                    SELECT 1 FROM settings WHERE key='paused') THEN 'chatgpt' ELSE 'claude' END;
                 INSERT OR IGNORE INTO settings VALUES ('paused', 'true');
                 INSERT OR IGNORE INTO settings VALUES ('active_sha', '');
                 INSERT OR IGNORE INTO settings VALUES ('previous_sha', '');
@@ -97,7 +101,6 @@ class Store:
                 INSERT OR IGNORE INTO settings VALUES ('models_requested_at', '1');
                 INSERT OR IGNORE INTO settings VALUES ('models_refreshed_at', '0');
                 INSERT OR IGNORE INTO settings VALUES ('models_error', '');
-                INSERT OR IGNORE INTO settings VALUES ('model_provider', 'claude');
                 INSERT OR IGNORE INTO settings VALUES ('claude_chat_model', '');
                 CREATE TABLE IF NOT EXISTS models (
                     id TEXT PRIMARY KEY, name TEXT NOT NULL, efforts TEXT NOT NULL,

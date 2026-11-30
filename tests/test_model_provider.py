@@ -3,6 +3,7 @@ catalog, usage receipts with provider and cost in a side table an older Gene ign
 
 import io
 import os
+import sqlite3
 import subprocess
 import sys
 import tarfile
@@ -214,6 +215,54 @@ def previous_gene(tmp_path):
     with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
         tar.extractall(tmp_path, **({'filter': 'data'} if hasattr(tarfile, 'data_filter') else {}))
     return tmp_path/'src'
+
+
+
+def provider(path):
+    with Store(path).connection() as db:
+        return db.execute("SELECT value FROM settings WHERE key='model_provider'").fetchone()['value']
+
+
+def test_an_install_from_before_the_setting_keeps_chatgpt_and_new_ones_start_on_claude(tmp_path):
+    empty = tmp_path/'empty.sqlite3'
+    empty.touch()
+    assert provider(tmp_path/'fresh.sqlite3') == provider(empty) == 'claude'
+    older = tmp_path/'older.sqlite3'
+    Store(older)
+    with Store(older).connection() as db:  # As 2827e85 left it: initialized, no provider row.
+        db.execute("DELETE FROM settings WHERE key='model_provider'")
+    assert provider(older) == provider(older) == 'chatgpt'
+
+
+def test_concurrent_first_starts_agree_on_claude(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    path = tmp_path/'gene.sqlite3'
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(lambda _: Store(path), range(8)))
+    assert provider(path) == 'claude'
+
+
+def test_upgrade_rollback_and_reupgrade_from_the_real_pre_selector_gene(tmp_path):
+    code = previous_gene(tmp_path/'previous')
+    if code is None:
+        pytest.skip('needs Gene history (a full clone)')
+    path = tmp_path/'gene.sqlite3'
+
+    def older():  # The pre-selector Gene opens (creates or rolls back onto) the database.
+        done = subprocess.run([sys.executable, '-c', 'import sys\nfrom pathlib import Path\nfrom gene.store import Store\n'
+                               'Store(Path(sys.argv[1]))\n', str(path)], cwd=code, capture_output=True, text=True,
+                              env={**os.environ, 'PYTHONPATH': str(code)})
+        assert done.returncode == 0, done.stderr[-2000:]
+    older()
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT value FROM settings WHERE key='model_provider'").fetchone() is None
+    assert provider(path) == 'chatgpt'
+    older()
+    assert provider(path) == 'chatgpt'
+    with Store(path).connection() as db:  # The owner's later choice survives a rollback and another upgrade.
+        db.execute("UPDATE settings SET value='claude' WHERE key='model_provider'")
+    older()
+    assert provider(path) == 'claude'
 
 
 def test_an_older_gene_still_records_usage_in_a_database_this_one_wrote(tmp_path):

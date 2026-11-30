@@ -94,7 +94,8 @@ def said_earlier(store, db, guild, conversation, user, revision, query):
         except ValueError:
             continue
         if (public_query(query, row['input'])
-                and not store.taken_back(db, guild, user, [earlier.id]) and not before_erasure(db, user, earlier)):
+                and not store.taken_back(db, guild, user, [earlier.id])
+                and not store.deleted_anywhere(db, guild, [earlier.id]) and not before_erasure(db, user, earlier)):
             return True
     return False
 

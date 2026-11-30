@@ -143,7 +143,8 @@ def test_research_may_reuse_the_members_own_earlier_question_and_save_its_receip
 
 
 @pytest.mark.parametrize('case', ['another_member', 'fri_reply', 'edited', 'deleted', 'memory_off', 'memory_still_off',
-                                  'expired', 'older_revision', 'mention', 'nowhere'])
+                                  'deleted_elsewhere', 'expired', 'older_revision', 'mention',
+                                  'nowhere'])
 def test_research_never_reuses_anything_but_the_members_own_current_saved_words(store, case):
     if case == 'another_member':
         said(store, user='30')
@@ -166,6 +167,10 @@ def test_research_never_reuses_anything_but_the_members_own_current_saved_words(
             row['speaker_revision'] = store._privacy_state(db, '20')[0]
             db.execute('DELETE FROM chat_turns')
             db.execute(f'INSERT INTO chat_turns({",".join(row)}) VALUES ({",".join("?"*len(row))})', tuple(row.values()))
+    elif case == 'deleted_elsewhere':  # A deletion fence alone, with no withdrawal of theirs recorded (yet).
+        with store.connection() as db:
+            db.execute('INSERT INTO chat_message_fences(guild_id,message_id,at,deleted) VALUES (?,?,?,1)',
+                       ('123', source['id'], time.time()))
     elif case == 'expired':
         with store.connection() as db:
             db.execute('UPDATE chat_turns SET at=?', (time.time()-7*86400-1,))

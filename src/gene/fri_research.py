@@ -5,7 +5,7 @@ import time
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .web_policy import public_url
+from .web_policy import public_query, public_url
 
 REQUEST_TTL = 600
 
@@ -61,8 +61,11 @@ def start(store, guild, conversation, user, revision, source, text, query, *, me
         valid = research_query(query, text, pending) == query
         if pending and pending.get('goal') == 'web' and '; clarification: ' in query:
             valid = research_query(query.split('; clarification: ', 1)[1], text, pending) == query
+        # Or their own earlier message here, a "look again" (never with a mention's invitation).
+        valid = valid or (not mention and said_earlier(store, db, guild, conversation, user, revision, query))
         if not valid:
-            raise ValueError('Research needs the current public question or its pending clarification')
+            raise ValueError('Research needs the current public question, its pending clarification, '
+                             'or the member\'s own earlier message here')
         db.execute('DELETE FROM web_requests WHERE created<?', (time.time()-REQUEST_TTL,))
         old = db.execute('SELECT query,revision FROM web_requests WHERE guild_id=? AND channel_id=? '
                          'AND user_id=? AND source_id=?', (guild, conversation, user, event.id)).fetchone()
@@ -73,6 +76,27 @@ def start(store, guild, conversation, user, revision, source, text, query, *, me
         db.execute('INSERT INTO web_requests VALUES (?,?,?,?,?,?,?)',
                    (guild, conversation, user, event.id, revision, time.time(), query))
     return {'ok': True}
+
+
+def said_earlier(store, db, guild, conversation, user, revision, query):
+    """An exact public excerpt of one of the member's own saved messages in this conversation, as Fri's context holds
+    them: never Fri's reply, another member's words, or a message withdrawn or sent before memory was last turned off."""
+    from .fri_context import ChatSource
+    from .fri_memory_store import before_erasure
+    if not store._privacy_state(db, user)[1]:  # Memory off: nothing of theirs is held to look again at.
+        return False
+    for row in db.execute("SELECT input,source,speaker_revision,at FROM chat_turns WHERE guild_id=? AND channel_id=? "
+                          'AND user_id=? ORDER BY id DESC LIMIT 6', (guild, conversation, user)):
+        if row['speaker_revision'] != revision or row['at'] < time.time()-7*86400 or not row['source']:
+            continue
+        try:
+            earlier = ChatSource.model_validate_json(row['source']).check(guild, conversation, user)
+        except ValueError:
+            continue
+        if (public_query(query, row['input'])
+                and not store.taken_back(db, guild, user, [earlier.id]) and not before_erasure(db, user, earlier)):
+            return True
+    return False
 
 
 def authorized_receipt(db, guild, conversation, user, revision, source, query):

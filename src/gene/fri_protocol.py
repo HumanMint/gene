@@ -18,7 +18,8 @@ OPTIONAL = ('saved-answer-ids', 'reply-checks', 'member-profiles', 'requester-no
             'summary-sources', 'summary-rechecks',
             'history-cutoffs',
             'channel-withdrawals',
-            'model-provider', 'model-claim-ready')  # Advertised; a controller without them is still compatible.
+            'model-provider', 'model-claim-ready',
+            'research-own-turns')  # Advertised; a controller without them is still compatible.
 
 
 def contract():

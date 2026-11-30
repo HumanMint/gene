@@ -1,4 +1,6 @@
+import json
 import time
+from unittest.mock import patch
 
 import pytest
 
@@ -110,3 +112,78 @@ assert store.chat_context('123','public:1','20')['web_research'] == [receipt]
     result = subprocess.run([sys.executable, '-c', code, str(tmp_path/'offline.sqlite3')], cwd=root,
         env={**os.environ, 'PYTHONPATH': str(root/'src')}, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
+
+
+ASKED = 'can you explain the lantern heist quest in skyforge 3'
+TOPIC = 'the lantern heist quest in skyforge 3'
+
+
+def said(store, text=ASKED, user='20', reply='nothing verified yet'):
+    """One saved exchange of `user`'s in public:1, and its source."""
+    source = control_body(user_id=user)['source'] | {'user_id': user}
+    store.save_chat('123', 'public:1', user, 0, text, reply, 'model', 'high', source=source, provenance=[])
+    return source
+
+
+def look_again(store, query=TOPIC, text='could you look that one up again', **options):
+    from gene.fri_research import start
+    current = control_body()['source']
+    with store.connection() as db:  # Not chat_context: its pruning would hide the fences under test.
+        revision = store._privacy_state(db, '20')[0]
+    start(store, '123', 'public:1', '20', revision, current, text, query, **options)
+    return current
+
+
+def test_research_may_reuse_the_members_own_earlier_question_and_save_its_receipt(store):
+    said(store)
+    current = look_again(store)
+    store.save_chat('123', 'public:1', '20', 0, 'could you look that one up again', 'checked', 'model', 'high',
+                    source=current, web_receipt={**RECEIPT, 'query': TOPIC}, provenance=[])
+    assert store.chat_context('123', 'public:1', '20')['web_research'][0]['query'] == TOPIC
+
+
+@pytest.mark.parametrize('case', ['another_member', 'fri_reply', 'edited', 'deleted', 'memory_off', 'memory_still_off',
+                                  'expired', 'older_revision', 'mention', 'nowhere'])
+def test_research_never_reuses_anything_but_the_members_own_current_saved_words(store, case):
+    if case == 'another_member':
+        said(store, user='30')
+    elif case == 'fri_reply':
+        said(store, text='what about that quest', reply='you mean '+TOPIC+'?')
+    else:
+        source = said(store)
+    with store.connection() as db:
+        row = dict(db.execute('SELECT * FROM chat_turns').fetchone())
+    if case in ('edited', 'deleted', 'memory_off', 'memory_still_off'):
+        if case.startswith('memory'):
+            store.personal_control('20', 'disable')
+            if case == 'memory_off':
+                store.personal_control('20', 'enable')
+            else:  # Said after the erasure, so only memory being off now fences it.
+                row['source'] = json.dumps(control_body()['source'])
+        else:
+            store.withdraw_turn('123', 'public:1', '20', source['id'], deleted=case == 'deleted')
+        with store.connection() as db:  # Still held, as a late save or an older controller could leave it: each fence holds.
+            row['speaker_revision'] = store._privacy_state(db, '20')[0]
+            db.execute('DELETE FROM chat_turns')
+            db.execute(f'INSERT INTO chat_turns({",".join(row)}) VALUES ({",".join("?"*len(row))})', tuple(row.values()))
+    elif case == 'expired':
+        with store.connection() as db:
+            db.execute('UPDATE chat_turns SET at=?', (time.time()-7*86400-1,))
+    elif case == 'older_revision':  # Saved under privacy settings they've since changed.
+        with store.connection() as db:
+            db.execute('UPDATE chat_turns SET speaker_revision=-1')
+    mention = {'mention': object()} if case == 'mention' else {}  # Its own check passes; only the source is at issue.
+    with patch('gene.fri_mentions.check'), pytest.raises(ValueError, match='Research needs'):
+        look_again(store, query='a topic nobody mentioned' if case == 'nowhere' else TOPIC, **mention)
+    with store.connection() as db:
+        assert not db.execute('SELECT 1 FROM web_requests').fetchone()
+
+
+def test_current_message_and_older_fri_requests_are_unchanged(store):
+    said(store)
+    look_again(store, query='the harbor race in skyforge 3', text='look up the harbor race in skyforge 3')
+
+
+def test_controller_advertises_research_from_own_turns():
+    from gene.fri_protocol import compatible, contract
+    assert 'research-own-turns' in contract()['capabilities'] and compatible(contract())

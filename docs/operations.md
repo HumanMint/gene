@@ -946,10 +946,14 @@ Set `FRI_WEB_SEARCH_ENABLED=true` in controller.env to offer live public web loo
 It uses the same official subscription OAuth and the selected conversation model
 and effort, with `web_search` and `external_web_access: true`; no API key is needed.
 Fri chooses a lookup when current or uncertain public facts warrant it. A lookup
-receives only a short exact excerpt from the current message naming the public
-topic, plus the current UTC date. It receives no Discord history, owner reports,
-saved facts, personal notes, or credentials. If only prior/private context identifies
-the topic, Fri asks the member to name it. Private identifiers and local addresses
+receives only a short exact excerpt naming the public topic, plus the current UTC
+date. The excerpt comes from the current message, a pending web question, or, when
+the member asks to look again, one of their own earlier messages in that conversation
+that the controller still keeps as a saved exchange (not withdrawn, edited, or from
+before they last turned memory off; never in a mention's one-off invitation). The
+controller checks that source before the search. It receives no other Discord history,
+Fri's replies, other members' words, owner reports, saved facts, personal notes, or
+credentials. If none of those names the topic, Fri asks which one they mean. Private identifiers and local addresses
 are rejected. There is one lookup per reply, a 90-second deadline, and the stream
 stops after observing a fourth search/open operation. This bounds the local attempt,
 not a guaranteed provider billing limit; the subscription route has no supported

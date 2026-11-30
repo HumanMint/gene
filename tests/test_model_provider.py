@@ -192,21 +192,18 @@ def test_context_status_and_state_carry_the_effective_provider(h):  # noqa: F811
     assert h.client.get('/agent/state', headers=headers('fri')).json()['provider'] == 'claude'
 
 
-def test_upgrade_switches_once_and_preserves_a_later_owner_choice(setup_agent):  # noqa: F811
+def test_an_existing_install_keeps_its_stored_provider(setup_agent):  # noqa: F811
+    # Only new installs default to Claude: an upgrade never overrides the owner's stored choice.
     store, settings, agent = setup_agent
     version = agent.state()['version']
-    with store.connection() as db:
-        db.execute("DELETE FROM settings WHERE key='model_provider_flipped'")
-        db.execute("UPDATE settings SET value='chatgpt' WHERE key='model_provider'")
-    reopened = Store(store.path)
-    assert reopened.status()['model_provider'] == 'claude'
-    from gene.fri_agent_store import AgentStore
-    reopened_agent = AgentStore(reopened, settings)
-    assert reopened_agent.state()['version'] == version+1
-    reopened_agent.update({'model_provider': 'chatgpt'}, version+1, 'owner')
-    assert Store(store.path).status()['model_provider'] == 'chatgpt'
-    with reopened.connection() as db:
-        assert db.execute("SELECT count(*) FROM audit WHERE action='model_provider_default'").fetchone()[0] == 1
+    for choice in ('chatgpt', 'claude'):
+        with store.connection() as db:  # As a database written before this Gene: e18b986's marker absent.
+            db.execute("DELETE FROM settings WHERE key='model_provider_flipped'")
+            db.execute("UPDATE settings SET value=? WHERE key='model_provider'", (choice,))
+        reopened = Store(store.path)
+        assert reopened.status()['model_provider'] == choice
+        from gene.fri_agent_store import AgentStore
+        assert AgentStore(reopened, settings).state()['version'] == version
 
 
 def previous_gene(tmp_path):

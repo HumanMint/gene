@@ -167,9 +167,9 @@ def save_turn(store, body):
                 before_erasure(db, body.user_id, body.source)):
             return {'ok': True, 'first_memory': False, 'kept': False}  # The grant is used; nothing stays.
         if body.web_receipt:
-            db.execute('INSERT INTO web_research(guild_id,user_id,channel_id,created,receipt) VALUES (?,?,?,?,?)',
-                       (body.guild_id, body.user_id, body.conversation_id, time.time(),
-                        body.web_receipt.model_dump_json()))
+            db.execute('INSERT INTO web_research(guild_id,user_id,channel_id,created,receipt,sources) '
+                       'VALUES (?,?,?,?,?,?)', (body.guild_id, body.user_id, body.conversation_id, time.time(),
+                                                body.web_receipt.model_dump_json(), json.dumps([str(body.source.id)])))
             db.execute('DELETE FROM web_research WHERE guild_id=? AND user_id=? AND channel_id=? '
                        'AND id NOT IN (SELECT id FROM web_research WHERE guild_id=? AND user_id=? '
                        'AND channel_id=? ORDER BY id DESC LIMIT 3)',

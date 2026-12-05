@@ -29,6 +29,10 @@ class ResearchReceipt(BaseModel):
 def initialize(db):
     db.execute('CREATE TABLE IF NOT EXISTS web_research (id INTEGER PRIMARY KEY, '
                'guild_id TEXT,user_id TEXT,channel_id TEXT,created REAL,receipt TEXT)')
+    if 'sources' not in {row[1] for row in db.execute('PRAGMA table_info(web_research)')}:
+        # The member's own messages the research came from, a JSON list of IDs, so it goes when one is withdrawn.
+        # NULL is unknown: saved before this, or by an older controller; such a receipt only expires.
+        db.execute('ALTER TABLE web_research ADD COLUMN sources TEXT')
     db.execute('CREATE TABLE IF NOT EXISTS web_requests (guild_id TEXT, channel_id TEXT, user_id TEXT, '
                'source_id TEXT, revision INTEGER, created REAL, query TEXT, '
                'PRIMARY KEY(guild_id,channel_id,user_id,source_id))')
@@ -62,7 +66,7 @@ def start(store, guild, conversation, user, revision, source, text, query, *, me
         if pending and pending.get('goal') == 'web' and '; clarification: ' in query:
             valid = research_query(query.split('; clarification: ', 1)[1], text, pending) == query
         # Or their own earlier message here, a "look again" (never with a mention's invitation).
-        valid = valid or (not mention and said_earlier(store, db, guild, conversation, user, revision, query))
+        valid = valid or (not mention and earlier_sources(store, db, guild, conversation, user, revision, query))
         if not valid:
             raise ValueError('Research needs the current public question, its pending clarification, '
                              'or the member\'s own earlier message here')
@@ -78,13 +82,15 @@ def start(store, guild, conversation, user, revision, source, text, query, *, me
     return {'ok': True}
 
 
-def said_earlier(store, db, guild, conversation, user, revision, query):
-    """An exact public excerpt of one of the member's own saved messages in this conversation, as Fri's context holds
-    them: never Fri's reply, another member's words, or a message withdrawn or sent before memory was last turned off."""
+def earlier_sources(store, db, guild, conversation, user, revision, query):
+    """The IDs of the member's own saved messages in this conversation that the query is an exact public excerpt of,
+    as Fri's context holds them: never Fri's reply, another member's words, or a message withdrawn or sent before
+    memory was last turned off."""
     from .fri_context import ChatSource
     from .fri_memory_store import before_erasure
+    found = []
     if not store._privacy_state(db, user)[1]:  # Memory off: nothing of theirs is held to look again at.
-        return False
+        return found
     for row in db.execute("SELECT input,source,speaker_revision,at FROM chat_turns WHERE guild_id=? AND channel_id=? "
                           'AND user_id=? ORDER BY id DESC LIMIT 6', (guild, conversation, user)):
         if row['speaker_revision'] != revision or row['at'] < time.time()-7*86400 or not row['source']:
@@ -96,8 +102,8 @@ def said_earlier(store, db, guild, conversation, user, revision, query):
         if (public_query(query, row['input'])
                 and not store.taken_back(db, guild, user, [earlier.id])
                 and not store.deleted_anywhere(db, guild, [earlier.id]) and not before_erasure(db, user, earlier)):
-            return True
-    return False
+            found.append(earlier.id)
+    return found
 
 
 def authorized_receipt(db, guild, conversation, user, revision, source, query):

@@ -1396,8 +1396,14 @@ class Store:
             if not profile['enabled'] or stale or erased:
                 return {'ok': True, 'first_memory': False, 'kept': False}
             if web_receipt:
-                db.execute('INSERT INTO web_research(guild_id,user_id,channel_id,created,receipt) VALUES (?,?,?,?,?)',
-                           (guild_id, user_id, channel_id, time.time(), json.dumps(web_receipt)))
+                # Every message of theirs it came from, so it goes when one is withdrawn: this turn's, and an earlier
+                # one it looked again at or whose pending question it answered (a clarification's topic).
+                from .fri_research import earlier_sources
+                topic = web_receipt['query'].split('; clarification: ', 1)[0]
+                came_from = [*own, *earlier_sources(self, db, guild_id, channel_id, user_id, revision, topic)]
+                db.execute('INSERT INTO web_research(guild_id,user_id,channel_id,created,receipt,sources) '
+                           'VALUES (?,?,?,?,?,?)', (guild_id, user_id, channel_id, time.time(),
+                                                    json.dumps(web_receipt), json.dumps([str(m) for m in came_from])))
                 db.execute('DELETE FROM web_research WHERE guild_id=? AND user_id=? AND channel_id=? '
                            'AND id NOT IN (SELECT id FROM web_research WHERE guild_id=? AND user_id=? AND channel_id=? ORDER BY id DESC LIMIT 3)',
                            (guild_id, user_id, channel_id, guild_id, user_id, channel_id))
@@ -1614,6 +1620,12 @@ class Store:
                    f'AND source_id IN ({marks})', (guild_id, conversation_id, user_id, *sources))
         db.execute(f'DELETE FROM web_requests WHERE guild_id=? AND channel_id=? AND user_id=? '
                    f'AND source_id IN ({marks})', (guild_id, conversation_id, user_id, *sources))
+        # Research that came from it: a receipt saved with it (by its recorded messages; one from an older controller
+        # records none and only expires), and a permit still open to look again at its words.
+        db.executemany('DELETE FROM web_research WHERE guild_id=? AND user_id=? AND instr(sources,?)>0',
+                       [(guild_id, user_id, json.dumps(str(source))) for source in sources])
+        db.executemany('DELETE FROM web_requests WHERE guild_id=? AND channel_id=? AND user_id=? AND instr(?,query)>0',
+                       [(guild_id, conversation_id, user_id, turn['input']) for turn in turns])
         Store._withdraw_notes(db, guild_id, user_id, conversation_id, message_id)
         from .fri_learning_sources import withdraw as withdraw_learning
         # A learning report, channel summary or archive observation that read it (gene #244), said in this

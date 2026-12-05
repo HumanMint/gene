@@ -276,6 +276,11 @@ def test_public_research_uses_exact_event_and_cannot_continue_after_turn(h):
     assert post(h, '/chat/turn', turn(scope, input='weather in Seoul', web_receipt=receipt)).status_code == 200
     assert post(h, '/chat/context', scope).json()['web_research'] == [receipt]
     assert post(h, '/chat/research/start', research).status_code == 409
+    # Its mention deleted, the receipt goes with it.
+    h.store.withdraw_turn(scope['guild_id'], scope['conversation_id'], scope['user_id'], scope['source']['id'],
+                          deleted=True)
+    with h.store.connection() as db:
+        assert db.execute('SELECT count(*) FROM web_research').fetchone()[0] == 0
 
 
 @pytest.mark.parametrize('prior_permit', [False, True])

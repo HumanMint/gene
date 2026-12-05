@@ -148,6 +148,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0 # The rollback tests run historical Gene commits; a shallow clone skips them.
       - run: python -m pip install uv==0.11.30
       - uses: actions/cache@v4
         with:

@@ -148,11 +148,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0 # The rollback tests run historical Gene commits; a shallow clone skips them.
       - run: python -m pip install uv==0.11.30
       - uses: actions/cache@v4
         with:
           path: ~/.cache/uv
           key: sqlite-uv-${{ runner.os }}-${{ hashFiles('uv.lock') }}
           restore-keys: sqlite-uv-${{ runner.os }}-
+      # Root in the container doesn't own the runner's checkout, so git refuses it without this,
+      # and the rollback tests' history lookups would skip.
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - run: uv sync --frozen --extra red
       - run: uv run pytest -q

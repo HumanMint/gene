@@ -155,5 +155,8 @@ jobs:
           path: ~/.cache/uv
           key: sqlite-uv-${{ runner.os }}-${{ hashFiles('uv.lock') }}
           restore-keys: sqlite-uv-${{ runner.os }}-
+      # Root in the container doesn't own the runner's checkout, so git refuses it without this,
+      # and the rollback tests' history lookups would skip.
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - run: uv sync --frozen --extra red
       - run: uv run pytest -q

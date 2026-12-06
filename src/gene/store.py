@@ -1734,7 +1734,9 @@ class Store:
             db.execute(f'DELETE FROM personal_notes WHERE guild_id=? AND user_id=? AND {CURRENT} AND instr(sources,?)>0',
                        (guild, user, json.dumps(str(message))))
             withdraw_research(db, guild, [message], user)  # Research that came from it too: it kept that as well.
-        for guild, message in db.execute('SELECT guild_id,message_id FROM chat_turn_deletions').fetchall():
+        # A deletion it couldn't place (its exchange trimmed) left only a fence by ID.
+        for guild, message in db.execute('SELECT guild_id,message_id FROM chat_turn_deletions UNION '
+                                         'SELECT guild_id,message_id FROM chat_message_fences WHERE deleted=1').fetchall():
             withdraw_research(db, guild, [message])
 
     def withdraw_saved(self, guild_id, message_ids, *, deleted=False):

@@ -196,6 +196,16 @@ def test_settling_an_older_controllers_withdrawal_takes_the_receipt(store):
     assert research(restarted) == []
 
 
+def test_settling_an_older_controllers_deletion_of_a_trimmed_turn_takes_the_receipt(store):
+    message = asked(store)
+    with store.connection() as db:  # An older controller can't place it (trimmed), so it keeps only a deletion fence.
+        db.execute('DELETE FROM chat_turns')
+        db.execute('INSERT INTO chat_message_fences(guild_id,message_id,at,deleted) VALUES (?,?,?,1)',
+                   ('123', message, time.time()))
+    restarted = Store(store.path)
+    assert research(restarted) == []
+
+
 def test_a_receipts_sources_name_each_message_once(store):
     first, last = source(age=4, channel='1'), source(age=2, channel='1')
     burst = [{'source': first, 'text': 'hey fri'}, {'source': last, 'text': 'fri lookup Python release'}]

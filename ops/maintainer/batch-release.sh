@@ -1377,6 +1377,53 @@ lock_fri() {  # gene.fri_release's own lock, held until this process exits, so n
   flock -n 9 || die 'a Fri release holds its lock; let it finish, then repeat rollback-gene'
 }
 
+w5_development_stopped() {
+  local unit observed
+  for unit in gene-worker gene-deployer; do
+    observed=$(systemctl show -p ActiveState -p UnitFileState "$unit") || return 1
+    [[ $observed == $'ActiveState=inactive\nUnitFileState=masked' ||
+       $observed == $'UnitFileState=masked\nActiveState=inactive' ]] || return 1
+  done
+}
+
+prepare_embedded_original() {  # Call directly under the batch lock; retain the Fri lock for the switch.
+  lock_fri
+  need drained; check_manifest
+  [[ $G == "$OLD_G" ]] || die 'embedded preparation requires the same Gene release'
+  verify old || die 'old release verification failed'
+  w5_development_stopped || die 'development units must be masked and inactive'
+  local bundle=$STAGE/w5-original.json digest image prepared=0
+  image=$(jget "$MANIFEST" old.runtime.id) || die 'old controller image is missing'
+  if has intent:w5_prepare; then
+    [[ $(tail -n 1 "$JOURNAL") == intent:w5_prepare ]] || die 'invalid preparation journal'
+    prepared=1
+  fi
+  digest=$(PYTHONPATH="$ROOT/source/src" "$ROOT/venv/bin/python" - "$FRI_ROOT" "$ROOT" "$bundle" "$CONTROLLER" "$image" "$OLD_F" "$MANIFEST" "$prepared" <<'PY'
+import json, sys
+from gene.fri_release import FriRelease
+fri, root, bundle, name, image, old_fri, manifest, prepared = sys.argv[1:]
+with open(manifest) as src:
+    pins = json.load(src)
+expected = pins.get('w5_original')
+if (prepared == '1' or 'w5_original' in pins) and not isinstance(expected, str):
+    raise SystemExit('Missing or malformed original bundle digest')
+print(FriRelease(fri, root).prepare_original(bundle, name, image, old_fri, expected))
+PY
+  ) || die 'original bundle or writer validation failed'
+  w5_development_stopped || die 'development state changed during preparation'
+  if (( ! prepared )); then
+    mset w5_original "$digest" || die 'could not record the original bundle'
+  fi
+  sync "$MANIFEST" "$STAGE" || die 'could not sync the original bundle reference'
+  if (( prepared )); then
+    sync "$JOURNAL" || die 'could not sync the existing preparation intent'
+  else
+    mark intent:w5_prepare || die 'could not record the preparation intent'
+  fi
+  [[ $(jget "$MANIFEST" w5_original) == "$digest" && $(tail -n 1 "$JOURNAL") == intent:w5_prepare ]] ||
+    die 'original bundle reference or preparation intent changed'
+}
+
 restore_old_fri() {
   # Called with the Fri lock held. Before any Gene downgrade, the Fri that ran against the old
   # controller must be back. This puts the pre-switch pins and record back byte for byte, so it

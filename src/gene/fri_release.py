@@ -5,8 +5,10 @@ receipts and subscription identity are never restored from an older snapshot.
 """
 
 import argparse
+import base64
 import contextlib
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -85,10 +87,47 @@ class FriRelease:
                 or type(state[4]) is not bool or type(state[5]) is not bool):
             raise ValueError('Invalid or changed writer identity')
         if state[3:] == ['running', True, False]:
-            return 'running'
+            return 'running', ident
         if state[3:] == ['exited', False, False]:
-            return 'stopped'
+            return 'stopped', ident
         raise ValueError('Writer state is not safe to classify')
+
+    def prepare_original(self, path, name, image_id, old_fri, expected_digest=None):
+        """Capture or revalidate the original inputs while both release locks are held."""
+        path = Path(path)
+        inputs = {'gene_compose': self.gene/'source/ops/compose.yml',
+                  'fri_compose': self.compose_file, 'gene_env': self.gene/'release.env',
+                  'fri_env': self.env, 'fri_record': self.record, 'fri_install': self.root/'install.json'}
+        content = {key: file.read_bytes() for key, file in inputs.items()}
+        if (content['fri_env'] != self.environment(old_fri)
+                or json.loads(content['fri_install']) != self.config):
+            raise ValueError('Original Fri configuration changed')
+        state, ident = self.writer_state(name, image_id)
+        if state != 'running':
+            raise ValueError('Original writer is not running')
+        bundle = {'files': {key: base64.b64encode(value).decode() for key, value in content.items()},
+                  'writer': {'name': name, 'image': image_id, 'id': ident}}
+        if path.is_symlink():
+            raise ValueError('Original bundle is not a regular file')
+        try:
+            original = path.read_bytes()
+        except FileNotFoundError:
+            if expected_digest is not None:
+                raise ValueError('Recorded original bundle is missing') from None
+            private_json(path, bundle)  # The caller holds both locks; never replace an existing bundle.
+            original = path.read_bytes()
+        else:
+            if json.loads(original) != bundle:
+                raise ValueError('Original bundle or live state changed')
+        digest = hashlib.sha256(original).hexdigest()
+        if expected_digest is not None and digest != expected_digest:
+            raise ValueError('Recorded original bundle changed')
+        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+        return digest
 
     def environment(self, sha):
         values = {'FRI_RELEASE_SHA': sha, 'FRI_RUNTIME_IMAGE': 'fri-runtime:'+sha,

@@ -353,7 +353,8 @@ class FriRelease:
             ident = names.get(name)
             if ident is None:
                 if not ((name == 'fri-runtime-1' and allow_new)
-                        or (name == 'gene-red-1' and (allow_red or (old_start and restore_red)) and not restored_id)):
+                        or (name == 'gene-red-1' and not restored_id
+                            and ((allow_red and red_id is None) or (old_start and restore_red)))):
                     raise ValueError('Original container is absent or renamed')
                 result[name] = ('absent', None, None)
                 continue
@@ -537,13 +538,17 @@ class FriRelease:
             raise ValueError('Old Fri health failed')
         if step == 'fri':
             return
-        names, _ = self.inventory()
-        if 'gene-red-1' in names:
-            state, red, url = self.red_state(pins, {'http://controller:8787', 'http://embedded-controller:8787'}, restored_id)
-        else:
-            state, red, url = 'absent', None, None
+        observed = self.recovery_classify(bundle, pins, allow_new, new_id, old_start=True, allow_red=allow_red,
+                                          red_id=red_id, restore_red=restore_red, restored_id=restored_id)
+        state, red, _ = observed['gene-red-1']
+        url = None
+        if state != 'absent':
+            checked_state, checked_red, url = self.red_state(
+                pins, {'http://controller:8787', 'http://embedded-controller:8787'}, red)
+            if (checked_state, checked_red) != (state, red):
+                raise ValueError('Red changed during recovery')
         if state == 'absent' or url == 'http://embedded-controller:8787':
-            if not allow_red or (state != 'absent' and state != 'stopped'):
+            if not allow_red or restored_id or (state != 'absent' and state != 'stopped'):
                 raise ValueError('Rebound Red is not stopped')
             if not restore_red:
                 with open(journal, 'a') as output:
@@ -556,6 +561,8 @@ class FriRelease:
             state, red, _ = self.red_state(pins, {'http://controller:8787'})
         if red != bundle['identities']['gene-red-1'] and journal:
             lines = Path(journal).read_text().splitlines()
+            if 'intent:w5_red_restore' not in lines:
+                raise ValueError('Red replacement lacks restore intent')
             marker = 'w5:red_restored:'+red
             previous = [line for line in lines if line.startswith('w5:red_restored:')]
             if previous and previous != [marker]:

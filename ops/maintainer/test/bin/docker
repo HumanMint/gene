@@ -350,6 +350,19 @@ elif args[0] == 'inspect':
         sys.exit(0)
     heartbeat()
     if fmt == '{{json .State}}':
+        late = os.environ.get('MOCK_W5_LATE_RED')
+        if late and actual == 'fri-runtime-1':
+            counter = M+'/w5-late-red-count'
+            count = int(open(counter).read())+1 if os.path.exists(counter) else 1
+            open(counter, 'w').write(str(count))
+            if count == 4:
+                if late == 'rename':
+                    st['containers']['late-red'] = st['containers'].pop('gene-red-1')
+                elif late == 'substitute':
+                    st['containers']['gene-red-1']['id'] = 'f'*64
+                else:
+                    refuse('unknown late Red scenario')
+                save()
         print(json.dumps({'Running': c['running'], 'Health': {'Status': c['health']}}))
     elif '.State.Running' in fmt:
         print('true' if c['running'] else 'false')

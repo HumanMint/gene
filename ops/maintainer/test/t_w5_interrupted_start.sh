@@ -114,9 +114,61 @@ restore_journal.write_text('intent:w5_old_start\n')
 restore_pins = {'gene': old_gene, 'fri': 'f'*40, 'old_fri': old_fri,
                 'old': {'runtime': {'id': image}, 'fri': {'id': fri_image}},
                 'new': {'fri': {'id': 'sha256:'+'f'*64}}}
+try:
+    release.recovery_classify(snapshot, restore_pins, True, old_start=True, allow_red=True, red_id='c'*64)
+except ValueError:
+    pass
+else:
+    raise AssertionError('missing recorded rebound Red accepted before restore intent')
+assert release.recovery_classify(snapshot, restore_pins, True, old_start=True, allow_red=True,
+                                 red_id='c'*64, restore_red=True)['gene-red-1'][0] == 'absent'
+log = mock/'docker.log'
+log_start = len(log.read_text().splitlines())
 release.recovery_restore(snapshot, restore_pins, 0, True, allow_red=True, journal=restore_journal)
 assert 'intent:w5_red_restore\n' in restore_journal.read_text()
 assert 'w5:red_restored:' in restore_journal.read_text()
+restored_id = next(line.split(':', 2)[2] for line in restore_journal.read_text().splitlines() if line.startswith('w5:red_restored:'))
+calls = log.read_text().splitlines()[log_start:]
+controller_health = next(i for i, line in enumerate(calls) if '.State.Health.Status' in line)
+fri_health = next(i for i, line in enumerate(calls) if '{{json .State}} fri-runtime-1' in line)
+red_compose = next(i for i, line in enumerate(calls) if line.startswith('compose ') and ' up ' in line and line.endswith(' red'))
+red_inspect = next(i for i, line in enumerate(calls[red_compose+1:], red_compose+1) if '.Config.Cmd' in line and restored_id in line)
+assert controller_health < fri_health < red_compose < red_inspect
+# A recorded Red renamed after the health waits cannot trigger another Compose action.
+os.environ['MOCK_W5_LATE_RED'] = 'rename'
+(mock/'w5-late-red-count').unlink(missing_ok=True)
+saved_journal = restore_journal.read_bytes()
+log_start = len(log.read_text().splitlines())
+try:
+    release.recovery_restore(snapshot, restore_pins, 0, True, allow_red=True, journal=restore_journal)
+except ValueError:
+    pass
+else:
+    raise AssertionError('late renamed Red accepted')
+calls = log.read_text().splitlines()[log_start:]
+assert not any(line.startswith(('start ', 'stop ', 'compose ')) for line in calls)
+assert restore_journal.read_bytes() == saved_journal
+data = json.loads(path.read_text())
+data['containers']['gene-red-1'] = data['containers'].pop('late-red')
+path.write_text(json.dumps(data))
+# An unrecorded replacement with the old URL is not accepted without restore intent.
+data['containers']['gene-red-1'] = red_before
+path.write_text(json.dumps(data))
+restore_journal.write_text('intent:w5_old_start\n')
+os.environ['MOCK_W5_LATE_RED'] = 'substitute'
+(mock/'w5-late-red-count').unlink(missing_ok=True)
+saved_journal = restore_journal.read_bytes()
+log_start = len(log.read_text().splitlines())
+try:
+    release.recovery_restore(snapshot, restore_pins, 0, True, allow_red=True, journal=restore_journal)
+except ValueError:
+    pass
+else:
+    raise AssertionError('late unjournaled Red substitution accepted')
+calls = log.read_text().splitlines()[log_start:]
+assert not any(line.startswith(('start ', 'stop ', 'compose ')) for line in calls)
+assert restore_journal.read_bytes() == saved_journal
+del os.environ['MOCK_W5_LATE_RED']
 data = json.loads(path.read_text())
 data['containers']['gene-red-1'] = red_before
 path.write_text(json.dumps(data))
@@ -354,6 +406,44 @@ PY
 MOCK_W5_OLD_START_FAIL=1 run 1 rollback-fri 0
 journal_has done:w5_purge
 journal_has intent:w5_old_start
+# Simulate interruption after the durable timestamp but before old-start intent.
+started_marker=$(grep '^w5:restore_started:' "$JOURNAL")
+before_purges=$(grep -c 'python - /controller-data/gene.sqlite3' "$MOCK/docker.log" || true)
+sed -i '/^intent:w5_old_start$/d' "$JOURNAL"
+MOCK_W5_OLD_START_FAIL=1 run 1 rollback-fri 0
+journal_has intent:w5_old_start
+[[ $(grep -c '^w5:restore_started:' "$JOURNAL") == 1 ]] || fail 'old-start retry duplicated the timestamp'
+[[ $(grep '^w5:restore_started:' "$JOURNAL") == "$started_marker" ]] || fail 'old-start retry changed the timestamp'
+[[ $(grep -c 'python - /controller-data/gene.sqlite3' "$MOCK/docker.log" || true) == "$before_purges" ]] || fail 'timestamp retry repeated purge'
+# Invalid or misplaced markers refuse before service, purge, pin, receipt, or DB effects.
+cp "$JOURNAL" "$MOCK/valid-start-journal"
+before_marker_effects=$(w5_effect_count)
+before_marker_pins=$(sha256sum "$BATCH_FRI_ROOT/release.env")
+before_marker_receipt=$(sha256sum "$BATCH_FRI_ROOT/release.json")
+before_marker_db=$(sha256sum "$BATCH_ROOT/data/controller/gene.sqlite3")
+for fault in malformed duplicate misplaced; do
+  python3 - "$JOURNAL" "$MOCK/valid-start-journal" "$fault" <<'PY'
+from pathlib import Path
+import sys
+path, saved, fault = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+lines = saved.read_text().splitlines()
+index = next(i for i, line in enumerate(lines) if line.startswith('w5:restore_started:'))
+if fault == 'malformed':
+    lines[index] = 'w5:restore_started:invalid'
+elif fault == 'duplicate':
+    lines.append(lines[index])
+else:
+    marker = lines.pop(index)
+    lines.insert(lines.index('done:w5_purge'), marker)
+path.write_text('\n'.join(lines)+'\n')
+PY
+  run 1 rollback-fri 0
+  [[ $(w5_effect_count) == "$before_marker_effects" ]] || fail "$fault timestamp caused a service or purge effect"
+  [[ $(sha256sum "$BATCH_FRI_ROOT/release.env") == "$before_marker_pins" ]] || fail "$fault timestamp changed Fri pins"
+  [[ $(sha256sum "$BATCH_FRI_ROOT/release.json") == "$before_marker_receipt" ]] || fail "$fault timestamp changed the receipt"
+  [[ $(sha256sum "$BATCH_ROOT/data/controller/gene.sqlite3") == "$before_marker_db" ]] || fail "$fault timestamp changed the database"
+done
+cp "$MOCK/valid-start-journal" "$JOURNAL"
 before_starts=$(grep -c '^start ' "$MOCK/docker.log" || true)
 before_db=$(sha256sum "$BATCH_ROOT/data/controller/gene.sqlite3")
 before_pins=$(sha256sum "$BATCH_FRI_ROOT/release.env")

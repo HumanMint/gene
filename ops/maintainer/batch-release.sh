@@ -1605,6 +1605,15 @@ for prefix, required in (('w5:red:', 'intent:w5_red_rebind'), ('w5:red_restored:
 if ('intent:w5_embedded_start' in lines and 'intent:w5_old_start' in lines
         and ('done:w5_purge' not in lines or lines.index('done:w5_purge') > lines.index('intent:w5_old_start'))):
     raise SystemExit('old start precedes purge')
+started = [line for line in lines if line.startswith('w5:restore_started')]
+if (len(started) > 1 or ('intent:w5_old_start' in lines and not started)
+        or (started and (not re.fullmatch(r'w5:restore_started:[1-9][0-9]*', started[0])
+            or 'intent:w5_first_stop' not in lines or lines.index(started[0]) < lines.index('intent:w5_first_stop')
+            or ('intent:w5_old_start' in lines and lines.index(started[0]) > lines.index('intent:w5_old_start'))
+            or ('intent:w5_embedded_start' in lines and ('done:w5_purge' not in lines
+                or lines.index(started[0]) < lines.index('done:w5_purge')))
+            or ('intent:w5_receipt' in lines and lines.index(started[0]) < lines.index('intent:w5_receipt'))))):
+    raise SystemExit('invalid old-start timestamp checkpoint')
 for earlier, later in (('intent:w5_receipt', 'intent:w5_old_start'),
                        ('intent:w5_red_restore', 'done:w5_old_healthy')):
     if earlier in lines and later in lines and lines.index(earlier) > lines.index(later):
@@ -1629,12 +1638,12 @@ w5_preflight() {  # independently check phase-qualified files and DB slot with a
   w5_authority || die 'topology owner changed'
   w5_development_stopped || die 'development masks changed'
   w5_db_owner
-  if has intent:w5_receipt && ! has intent:w5_old_start; then
+  if has intent:w5_receipt && ! has intent:w5_old_start && ! grep -q '^w5:restore_started:' "$JOURNAL"; then
     receipt=yes
     at=$(sed -n 's/^w5:receipt_at://p' "$JOURNAL")
     [[ $at =~ ^[0-9]+$ && $at != 0 ]] || die 'invalid Fri receipt timestamp'
   fi
-  if has done:w5_old_stopped && ! has intent:w5_old_start; then env=yes; fi
+  if has done:w5_old_stopped && ! has intent:w5_old_start && ! grep -q '^w5:restore_started:' "$JOURNAL"; then env=yes; fi
   slot=$(PYTHONPATH="$ROOT/source/src" "$ROOT/venv/bin/python" - "$FRI_ROOT" "$ROOT" "$STAGE" "$at" "$receipt" "$env" <<'PY'
 import json, sys
 from pathlib import Path
@@ -1751,9 +1760,12 @@ FriRelease(fri, root).w5_restore_env(json.loads((stage/'w5-original.json').read_
     json.loads((stage/'manifest.json').read_bytes()))
 PY
     w5_preflight
-    started=$(epoch)
-    [[ $started =~ ^[0-9]+$ && $started != 0 ]] || die 'old start time is unavailable'
-    mark "w5:restore_started:$started"
+    started=$(sed -n 's/^w5:restore_started://p' "$JOURNAL")
+    if [[ -z $started ]]; then
+      started=$(epoch)
+      [[ $started =~ ^[0-9]+$ && $started != 0 ]] || die 'old start time is unavailable'
+      mark "w5:restore_started:$started"
+    fi
     mark intent:w5_old_start
   else
     [[ $allow_new == no ]] || has done:w5_purge || die 'old start lacks the purge checkpoint'

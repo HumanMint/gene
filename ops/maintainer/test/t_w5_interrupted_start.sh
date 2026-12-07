@@ -91,4 +91,66 @@ path.write_text(json.dumps(data))
 refused()
 assert release.writer_state(name, image, ident, allow_absent=True) == 'absent'
 PY
+# A synthetic same-Gene attempt reaches the real forward phase and leaves ownership on start.
+"$H/setup.sh" > "$MOCK.setup.log" 2>&1 || fail 'mock host reset failed'
+cp "$REPO/ops/fri-embedded.yml" "$BATCH_ROOT/source/ops/fri-embedded.yml"
+BATCH_TARGET_TOPOLOGY=embedded run 0 baseline 0
+PYTHONPATH="$REPO/src" "$GENE_PY" - "$MOCK" "$BATCH_ROOT" "$BATCH_FRI_ROOT" "$ST" "$OLD_G" "$OLD_F" "$F" <<'PY' || fail 'embedded fixture failed'
+import json, os, sys
+from pathlib import Path
+mock, root, fri, stage = map(Path, sys.argv[1:5])
+old_g, old_f, target = sys.argv[5:8]
+state_file = mock/'docker.json'
+state = json.loads(state_file.read_text())
+runtime, old_image, new_image = ('sha256:'+ch*64 for ch in 'abc')
+state['images']['gene-runtime:'+old_g]['id'] = runtime
+state['images']['fri-runtime:'+old_f]['id'] = old_image
+state['images']['fri-runtime:'+target] = {'id': new_image, 'label': target, 'size': 1000}
+for index, (name, container) in enumerate(state['containers'].items(), 1):
+    container['id'] = f'{index:064x}'
+    if name in ('gene-controller-1', 'gene-red-1', 'fri-runtime-1'):
+        container.update(image=old_image if name == 'fri-runtime-1' else runtime,
+                         running=True, status='running', restarting=False)
+state_file.write_text(json.dumps(state))
+manifest = stage/'manifest.json'
+pins = json.loads(manifest.read_text())
+pins['old']['runtime']['id'], pins['old']['fri']['id'] = runtime, old_image
+pins['new'] = {'fri': {'tag': 'fri-runtime:'+target, 'id': new_image}}
+manifest.write_text(json.dumps(pins))
+with (stage/'journal').open('a') as out:
+    out.write('staged\nrehearsed\ndrained\ngene_recorded\n')
+(mock/'masked').touch()
+(mock/'units').write_text('')
+settings = dict(line.split('=', 1) for line in (root/'secrets/controller.env').read_text().splitlines())
+keys = ('GENE_RUNTIME_TOKEN', 'GENE_GUILD_ID', 'GENE_OWNER_ID', 'GENE_WORKSHOP_CHANNEL_ID',
+        'GENE_HISTORY_CHANNEL_ID', 'GENE_RUNTIME_GUILD_ID', 'FRI_CHANNEL_IDS', 'FRI_HISTORY_CHANNEL_IDS',
+        'FRI_LEARNING_ROLE_ID', 'FRI_TEST_GUILD_ID', 'FRI_TEST_CHANNEL_ID', 'GENE_COMMAND_CHANNEL_ID',
+        'FRI_MEME_CHANNEL_IDS', 'FRI_STATUS_CONTEXT_CHANNEL_IDS')
+(root/'secrets/runtime.env').write_text('GENE_RUNTIME_TOKEN='+settings['GENE_RUNTIME_TOKEN']+'\n')
+(root/'secrets/fri.env').write_text('GENE_GUILD_ID=444\nGENE_FRI_TOKEN='+settings['GENE_FRI_TOKEN']+'\n')
+(fri/'embedded.env').write_text(''.join(k+'='+settings.get(k, '')+'\n' for k in keys))
+os.chmod(fri/'embedded.env', 0o600)
+PY
+printf 'GENE_WORKER_TOKEN=synthetic-forbidden\n' >> "$BATCH_FRI_ROOT/embedded.env"
+run 1 fri 0
+[[ ! -e $BATCH_FRI_ROOT/w5-owner.json ]] || fail 'invalid private input claimed ownership'
+sed -i '$d' "$BATCH_FRI_ROOT/embedded.env"
+printf '{"stage":"foreign"}\n' > "$BATCH_FRI_ROOT/w5-owner.json"
+run 1 fri 0
+rm "$BATCH_FRI_ROOT/w5-owner.json"
+MOCK_WRITER_INSPECT_FAIL=1 run 1 fri 0
+[[ ! -e $BATCH_FRI_ROOT/w5-owner.json ]] || fail 'inspect failure claimed ownership'
+run 1 fri 0
+journal_has intent:w5_first_stop
+journal_has done:w5_old_stopped
+journal_has intent:w5_embedded_start
+[[ -f $BATCH_FRI_ROOT/w5-owner.json ]] || fail 'missing topology ownership'
+run 1 rollback-fri 0
+run 1 fri 0
+python3 - "$JOURNAL" "$MOCK/docker.log" <<'PY' || fail 'transition ordering failed'
+import sys
+journal, log = (open(path).read() for path in sys.argv[1:])
+assert journal.index('intent:w5_first_stop') < journal.index('done:w5_old_stopped') < journal.index('intent:w5_embedded_start')
+assert '-f ' in log and 'fri-embedded.yml up -d --no-deps --pull never --force-recreate runtime' in log
+PY
 finish

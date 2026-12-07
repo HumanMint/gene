@@ -13,6 +13,7 @@ import json
 import os
 import re
 import sqlite3
+import stat
 import subprocess
 import tarfile
 import time
@@ -129,6 +130,40 @@ class FriRelease:
             os.close(directory)
         return digest
 
+    def embedded_input(self):
+        allowed = {'GENE_RUNTIME_TOKEN', 'GENE_GUILD_ID', 'GENE_OWNER_ID', 'GENE_WORKSHOP_CHANNEL_ID',
+                   'GENE_HISTORY_CHANNEL_ID', 'GENE_RUNTIME_GUILD_ID', 'FRI_CHANNEL_IDS', 'FRI_HISTORY_CHANNEL_IDS',
+                   'FRI_LEARNING_ROLE_ID', 'FRI_TEST_GUILD_ID', 'FRI_TEST_CHANNEL_ID', 'GENE_COMMAND_CHANNEL_ID',
+                   'FRI_MEME_CHANNEL_IDS', 'FRI_STATUS_CONTEXT_CHANNEL_IDS'}
+        def read(path, keys, private=False):
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+            with os.fdopen(fd) as source:
+                info = os.fstat(source.fileno())
+                if not stat.S_ISREG(info.st_mode) or (private and (info.st_mode & 0o077 or info.st_uid != (self.root/'install.json').stat().st_uid)):
+                    raise ValueError('Invalid embedded input permissions')
+                values = {}
+                for line in source:
+                    line = line.rstrip('\n')
+                    if not line or line.startswith('#'):
+                        continue
+                    key, sep, value = line.partition('=')
+                    if key in keys:
+                        if not sep or key in values or not re.fullmatch(r'[A-Za-z0-9_.,:/@+\-]*', value):
+                            raise ValueError('Invalid embedded input')
+                        values[key] = value
+                    elif private:
+                        raise ValueError('Invalid embedded input key')
+                return values
+        candidate = read(self.root/'embedded.env', allowed, True)
+        controller = read(self.gene/'secrets/controller.env', allowed)
+        red = read(self.gene/'secrets/runtime.env', {'GENE_RUNTIME_TOKEN'})
+        fri = read(Path(self.config['env_file']), {'GENE_FRI_TOKEN'})
+        if (set(candidate) != allowed or any(candidate[k] != controller.get(k, '') for k in allowed)
+                or candidate['GENE_RUNTIME_TOKEN'] != red.get('GENE_RUNTIME_TOKEN')
+                or len(candidate['GENE_RUNTIME_TOKEN']) < 32 or len(fri.get('GENE_FRI_TOKEN', '')) < 32
+                or candidate['GENE_RUNTIME_TOKEN'] == fri['GENE_FRI_TOKEN']):
+            raise ValueError('Embedded input does not match approved settings')
+
     def environment(self, sha):
         values = {'FRI_RELEASE_SHA': sha, 'FRI_RUNTIME_IMAGE': 'fri-runtime:'+sha,
             'FRI_ENV_FILE': self.config['env_file'], 'FRI_DATA_DIR': self.config['data_dir'],
@@ -191,6 +226,8 @@ class FriRelease:
         with (self.root/'release.lock').open('a') as lock:
             os.fchmod(lock.fileno(), 0o600)
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if os.path.lexists(self.root/'w5-owner.json'):
+                raise ValueError('Fri topology requires journal-owned recovery')
             return self._deploy(sha)
 
     def _deploy(self, sha):

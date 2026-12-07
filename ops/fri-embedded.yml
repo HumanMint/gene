@@ -1,0 +1,12 @@
+services:
+  runtime:
+    env_file:
+      - ${FRI_EMBEDDED_ENV:?Set the approved embedded input}
+    environment:
+      GENE_DB: /controller-data/gene.sqlite3
+      FRI_CONTROLLER_LISTEN: 0.0.0.0:8787
+    volumes:
+      - ${FRI_CONTROLLER_DIR:?Set the controller directory}:/controller-data
+    ports:
+      - 127.0.0.1:8787:8787
+    networks: {controller: {aliases: [embedded-controller]}}

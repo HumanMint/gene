@@ -15,6 +15,12 @@ import sys
 import time
 
 ROOT, FRI = os.environ['BATCH_ROOT'], os.environ['BATCH_FRI_ROOT']
+if os.environ.get('MOCK_REAL_FRI_RELEASE') == '1' and sys.argv[1:2] == ['-']:
+    from pathlib import Path
+    mock = Path(os.environ['MOCK']).resolve()
+    assert Path(ROOT).resolve().is_relative_to(mock) and Path(FRI).resolve().is_relative_to(mock)
+    os.environ['PYTHONPATH'] = str(Path(os.environ['GENE_PY']).parent.parent.parent/'src')
+    os.execv(os.environ['GENE_PY'], [os.environ['GENE_PY'], *sys.argv[1:]])
 assert sys.argv[1:3] == ['-m', 'gene.fri_release'], sys.argv
 sha = sys.argv[3]
 if os.environ.get('MOCK_REAL_FRI_RELEASE') == '1':

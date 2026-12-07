@@ -179,12 +179,16 @@ def compose(rest):
     project = rest[rest.index('--project-name')+1]
     values = env_file(rest[rest.index('--env-file')+1])
     action_at = rest.index('-f')
+    embedded = False
     while action_at < len(rest) and rest[action_at] == '-f':
         compose_file = rest[action_at+1]
+        embedded |= compose_file.endswith('/fri-embedded.yml')
         if not os.path.isfile(compose_file):
             refuse('compose file missing '+compose_file)
         action_at += 2
     action, rest = rest[action_at], rest[action_at+1:]
+    if embedded and rest[:5] == ['-d', '--no-deps', '--pull', 'never', '--force-recreate']:
+        rest = ['-d', '--no-deps', '--force-recreate', *rest[5:]]
     services = [a for a in rest if not a.startswith('-')]
     allowed = {'gene': {'controller', 'red'}, 'fri': {'runtime'}}[project]
     if not services or set(services) - allowed:
@@ -203,7 +207,7 @@ def compose(rest):
     if action != 'up' or rest[:3] != ['-d', '--no-deps', '--force-recreate']:
         refuse('compose '+action+' '+' '.join(rest))
     if project == 'fri':
-        tag = values['FRI_RUNTIME_IMAGE']
+        tag = os.environ['FRI_RUNTIME_IMAGE'] if embedded else values['FRI_RUNTIME_IMAGE']
         st['containers']['fri-runtime-1'] = {'image': st['images'][resolve(tag)]['id'], 'running': True, 'health': 'healthy'}
         h = json.load(open(ROOT+'/data/fri/fri-health.json'))
         h.update(sha=values['FRI_RELEASE_SHA'], at=time.time())
@@ -239,7 +243,14 @@ def compose(rest):
     return 0
 
 
-if args == ['ps', '-a', '--no-trunc', '--format', '[{{json .ID}},{{json .Names}}]']:
+if args[0] == 'stop':
+    for ident in args[1:]:
+        matches = [c for c in st['containers'].values() if c.get('id') == ident]
+        if len(matches) != 1:
+            refuse('unknown container ID')
+        matches[0].update(running=False, status='exited', restarting=False)
+    save()
+elif args == ['ps', '-a', '--no-trunc', '--format', '[{{json .ID}},{{json .Names}}]']:
     for name, container in st['containers'].items():
         print(json.dumps([container['id'], name]))
 elif args[:2] == ['image', 'inspect']:

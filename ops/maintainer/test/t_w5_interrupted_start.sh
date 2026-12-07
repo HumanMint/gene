@@ -18,6 +18,10 @@ name = 'gene-controller-1'
 image = 'sha256:'+'a'*64
 data['images']['gene-runtime:'+old_gene]['id'] = image
 data['containers']['gene-red-1']['image'] = image
+fri_image = 'sha256:'+'c'*64
+data['containers']['fri-runtime-1']['image'] = fri_image
+for container in (data['containers']['gene-red-1'], data['containers']['fri-runtime-1']):
+    container.update(running=True, status='running', restarting=False)
 writer = data['containers'][name]
 writer.update(image=image, running=False, status='exited', restarting=False)
 path.write_text(json.dumps(data))
@@ -43,7 +47,7 @@ del os.environ['MOCK_WRITER_INSPECT_FAIL']
 bundle = mock/'w5-original.json'
 
 def prepare(expected=None):
-    return release.prepare_original(bundle, name, image, old_fri, expected)
+    return release.prepare_original(bundle, name, image, old_fri, expected, fri_image)
 
 def prepare_refused(expected=None):
     try:
@@ -105,6 +109,8 @@ state = json.loads(state_file.read_text())
 runtime, old_image, new_image = ('sha256:'+ch*64 for ch in 'abc')
 state['images']['gene-runtime:'+old_g]['id'] = runtime
 state['images']['fri-runtime:'+old_f]['id'] = old_image
+state['images']['fri-runtime:'+'3'*40]['id'] = 'sha256:'+'9'*64
+state['containers']['fri-legacy-1']['image'] = 'sha256:'+'9'*64
 state['images']['fri-runtime:'+target] = {'id': new_image, 'label': target, 'size': 1000}
 for index, (name, container) in enumerate(state['containers'].items(), 1):
     container['id'] = f'{index:064x}'
@@ -135,22 +141,153 @@ printf 'GENE_WORKER_TOKEN=synthetic-forbidden\n' >> "$BATCH_FRI_ROOT/embedded.en
 run 1 fri 0
 [[ ! -e $BATCH_FRI_ROOT/w5-owner.json ]] || fail 'invalid private input claimed ownership'
 sed -i '$d' "$BATCH_FRI_ROOT/embedded.env"
+python3 - "$BATCH_FRI_ROOT" "$ST" <<'PY' || fail 'owner fixture failed'
+import json, sys
+from pathlib import Path
+root, stage = map(Path, sys.argv[1:])
+stage = stage.resolve()
+manifest = stage/'manifest.json'
+pins = json.loads(manifest.read_text())
+owner = root/'w5-owner.json'
+owner.write_text(json.dumps({'stage': str(stage), 'manifest': str(manifest), 'bundle': pins['w5_original']}))
+owner.chmod(0o600)
+PY
+run 0 rollback-fri 0
+[[ ! -e $BATCH_FRI_ROOT/w5-owner.json ]] || fail 'no-effects rollback retained ownership'
+run 0 rollback-fri 0
+sed -i '/^intent:w5_prepare$/d; /^done:w5_no_effects$/d' "$JOURNAL"
 printf '{"stage":"foreign"}\n' > "$BATCH_FRI_ROOT/w5-owner.json"
 run 1 fri 0
 rm "$BATCH_FRI_ROOT/w5-owner.json"
 MOCK_WRITER_INSPECT_FAIL=1 run 1 fri 0
 [[ ! -e $BATCH_FRI_ROOT/w5-owner.json ]] || fail 'inspect failure claimed ownership'
-run 1 fri 0
+MOCK_W5_START_FAIL=1 run 1 fri 0
 journal_has intent:w5_first_stop
 journal_has done:w5_old_stopped
 journal_has intent:w5_embedded_start
 [[ -f $BATCH_FRI_ROOT/w5-owner.json ]] || fail 'missing topology ownership'
+# A renamed or additional plausible writer must refuse before any stop or purge.
+before_stops=$(grep -c '^stop ' "$MOCK/docker.log" || true)
+before_db=$(sha256sum "$BATCH_ROOT/data/controller/gene.sqlite3")
+python3 - "$MOCK/docker.json" <<'PY'
+import json, sys
+path = sys.argv[1]
+state = json.load(open(path))
+state['containers']['renamed-fri'] = state['containers'].pop('fri-runtime-1')
+json.dump(state, open(path, 'w'))
+PY
 run 1 rollback-fri 0
+[[ $(grep -c '^stop ' "$MOCK/docker.log" || true) == "$before_stops" ]] || fail 'renamed writer caused a stop'
+journal_lacks done:w5_purge
+[[ $(sha256sum "$BATCH_ROOT/data/controller/gene.sqlite3") == "$before_db" ]] || fail 'renamed writer changed the database'
+python3 - "$MOCK/docker.json" <<'PY'
+import json, sys
+path = sys.argv[1]
+state = json.load(open(path))
+state['containers']['fri-runtime-1'] = state['containers'].pop('renamed-fri')
+state['containers']['extra-fri'] = dict(state['containers']['fri-runtime-1'], id='f'*64)
+json.dump(state, open(path, 'w'))
+PY
+run 1 rollback-fri 0
+[[ $(grep -c '^stop ' "$MOCK/docker.log" || true) == "$before_stops" ]] || fail 'extra writer caused a stop'
+journal_lacks done:w5_purge
+[[ $(sha256sum "$BATCH_ROOT/data/controller/gene.sqlite3") == "$before_db" ]] || fail 'extra writer changed the database'
+python3 - "$MOCK/docker.json" <<'PY'
+import json, sys
+path = sys.argv[1]
+state = json.load(open(path))
+del state['containers']['extra-fri']
+json.dump(state, open(path, 'w'))
+PY
+as_owner "$GENE_PY" - "$BATCH_ROOT/data/controller/gene.sqlite3" <<'PY' || fail 'partial schema setup failed'
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    db.execute('CREATE TABLE followup_consent (id INTEGER)')
+    db.execute('CREATE TABLE w5_retained (value TEXT)')
+    db.execute("INSERT INTO w5_retained VALUES ('preserved')")
+PY
+run 1 rollback-fri 0
+journal_lacks done:w5_purge
+journal_lacks intent:w5_old_start
+# The old name cannot conceal a recorded new writer renamed elsewhere.
+before_stops=$(grep -c '^stop ' "$MOCK/docker.log" || true)
+python3 - "$MOCK/docker.json" "$JOURNAL" <<'PY'
+import json, sys
+path, journal = sys.argv[1:]
+state = json.load(open(path))
+old_id = next(line.strip().split(':')[-1] for line in open(journal) if line.startswith('w5:old:'))
+state['containers']['renamed-fri'] = state['containers'].pop('fri-runtime-1')
+state['containers']['fri-runtime-1'] = {'id': old_id, 'image': 'sha256:'+'b'*64,
+                                        'running': False, 'status': 'exited', 'restarting': False, 'health': 'healthy'}
+json.dump(state, open(path, 'w'))
+PY
+run 1 rollback-fri 0
+[[ $(grep -c '^stop ' "$MOCK/docker.log" || true) == "$before_stops" ]] || fail 'displaced writer caused a stop'
+journal_lacks done:w5_purge
+python3 - "$MOCK/docker.json" <<'PY'
+import json, sys
+path = sys.argv[1]
+state = json.load(open(path))
+del state['containers']['fri-runtime-1']
+state['containers']['fri-runtime-1'] = state['containers'].pop('renamed-fri')
+json.dump(state, open(path, 'w'))
+PY
+as_owner "$GENE_PY" - "$BATCH_ROOT/data/controller/gene.sqlite3" <<'PY' || fail 'absent schema setup failed'
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    db.execute('DROP TABLE followup_consent')
+PY
+MOCK_W5_OLD_START_FAIL=1 run 1 rollback-fri 0
+journal_has done:w5_purge
+journal_has intent:w5_old_start
+before_starts=$(grep -c '^start ' "$MOCK/docker.log" || true)
+before_db=$(sha256sum "$BATCH_ROOT/data/controller/gene.sqlite3")
+python3 - "$MOCK/docker.json" <<'PY'
+import json, sys
+path = sys.argv[1]
+state = json.load(open(path))
+state['containers']['fri-runtime-1']['id'] = 'f'*64
+json.dump(state, open(path, 'w'))
+PY
+run 1 rollback-fri 0
+[[ $(grep -c '^start ' "$MOCK/docker.log" || true) == "$before_starts" ]] || fail 'unknown writer caused an old start'
+[[ $(sha256sum "$BATCH_ROOT/data/controller/gene.sqlite3") == "$before_db" ]] || fail 'unknown writer changed the database'
+python3 - "$MOCK/docker.json" <<'PY'
+import json, sys
+path = sys.argv[1]
+state = json.load(open(path))
+state['containers']['fri-runtime-1']['id'] = 'd'*64
+state['containers']['fri-runtime-1'].update(running=True, status='running')
+json.dump(state, open(path, 'w'))
+PY
+run 1 rollback-fri 0
+[[ $(grep -c '^start ' "$MOCK/docker.log" || true) == "$before_starts" ]] || fail 'running new writer caused an old start'
+[[ $(sha256sum "$BATCH_ROOT/data/controller/gene.sqlite3") == "$before_db" ]] || fail 'running writer changed the database'
+python3 - "$MOCK/docker.json" <<'PY'
+import json, sys
+path = sys.argv[1]
+state = json.load(open(path))
+state['containers']['fri-runtime-1'].update(running=False, status='exited')
+json.dump(state, open(path, 'w'))
+PY
+run 0 rollback-fri 0
+journal_has done:w5_purge
+journal_has done:w5_old_healthy
+[[ ! -e $BATCH_FRI_ROOT/w5-owner.json ]] || fail 'old recovery retained ownership'
+run 0 rollback-fri 0
+as_owner "$GENE_PY" - "$BATCH_ROOT/data/controller/gene.sqlite3" <<'PY' || fail 'current database row changed'
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    assert db.execute('SELECT value FROM w5_retained').fetchall() == [('preserved',)]
+PY
 run 1 fri 0
 python3 - "$JOURNAL" "$MOCK/docker.log" <<'PY' || fail 'transition ordering failed'
 import sys
 journal, log = (open(path).read() for path in sys.argv[1:])
 assert journal.index('intent:w5_first_stop') < journal.index('done:w5_old_stopped') < journal.index('intent:w5_embedded_start')
+assert 'w5:embedded:'+'d'*64 in journal
 assert '-f ' in log and 'fri-embedded.yml up -d --no-deps --pull never --force-recreate runtime' in log
+controller, red, _ = next(line.split(':')[2:] for line in journal.splitlines() if line.startswith('w5:old:'))
+assert log.rindex('start '+controller) < log.index('Health.Log') < log.rindex('fri-compose.yml up') < log.rindex('start '+red)
 PY
 finish

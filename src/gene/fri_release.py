@@ -7,6 +7,7 @@ receipts and subscription identity are never restored from an older snapshot.
 import argparse
 import base64
 import contextlib
+import datetime
 import fcntl
 import hashlib
 import json
@@ -53,14 +54,7 @@ class FriRelease:
         return self.run(['docker', 'compose', '--project-name', 'fri', '--env-file', str(self.env),
                          '-f', str(self.compose_file), *args])
 
-    def writer_state(self, name, image_id, container_id=None, *, allow_absent=False):
-        """Check a journal-bound writer immediately before a destructive transition."""
-        if (not isinstance(name, str) or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]*', name)
-                or not isinstance(image_id, str) or not re.fullmatch(r'sha256:[a-f0-9]{64}', image_id)
-                or (container_id is not None and (not isinstance(container_id, str)
-                    or not re.fullmatch(r'[a-f0-9]{64}', container_id)))
-                or type(allow_absent) is not bool):
-            raise ValueError('Invalid writer identity')
+    def inventory(self):
         inventory = self.run(['docker', 'ps', '-a', '--no-trunc', '--format', '[{{json .ID}},{{json .Names}}]'])
         names, ids = {}, set()
         for line in inventory.splitlines():
@@ -75,6 +69,17 @@ class FriRelease:
                 raise ValueError('Invalid container inventory')
             names[recorded_name] = ident
             ids.add(ident)
+        return names, ids
+
+    def writer_state(self, name, image_id, container_id=None, *, allow_absent=False):
+        """Check a journal-bound writer immediately before a destructive transition."""
+        if (not isinstance(name, str) or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]*', name)
+                or not isinstance(image_id, str) or not re.fullmatch(r'sha256:[a-f0-9]{64}', image_id)
+                or (container_id is not None and (not isinstance(container_id, str)
+                    or not re.fullmatch(r'[a-f0-9]{64}', container_id)))
+                or type(allow_absent) is not bool):
+            raise ValueError('Invalid writer identity')
+        names, ids = self.inventory()
         ident = names.get(name)
         if ident is None:
             if allow_absent and container_id not in ids:
@@ -93,7 +98,7 @@ class FriRelease:
             return 'stopped', ident
         raise ValueError('Writer state is not safe to classify')
 
-    def prepare_original(self, path, name, image_id, old_fri, expected_digest=None):
+    def prepare_original(self, path, name, image_id, old_fri, expected_digest=None, fri_image=None):
         """Capture or revalidate the original inputs while both release locks are held."""
         path = Path(path)
         inputs = {'gene_compose': self.gene/'source/ops/compose.yml',
@@ -106,8 +111,15 @@ class FriRelease:
         state, ident = self.writer_state(name, image_id)
         if state != 'running':
             raise ValueError('Original writer is not running')
+        identities = {}
+        for container, image in (('gene-red-1', image_id), ('fri-runtime-1', fri_image)):
+            state, container_id = self.writer_state(container, image)
+            if state != 'running':
+                raise ValueError('Original container is not running')
+            identities[container] = container_id
         bundle = {'files': {key: base64.b64encode(value).decode() for key, value in content.items()},
-                  'writer': {'name': name, 'image': image_id, 'id': ident}}
+                  'writer': {'name': name, 'image': image_id, 'id': ident}, 'identities': identities,
+                  'fri_image': fri_image}
         if path.is_symlink():
             raise ValueError('Original bundle is not a regular file')
         try:
@@ -205,6 +217,218 @@ class FriRelease:
                 return True
             time.sleep(5)
         return False
+
+    def embedded_isolation(self, ident, *, running=True):
+        fmt = '[{{json .Mounts}},{{json .NetworkSettings.Networks}},{{json .NetworkSettings.Ports}}]'
+        mounts, networks, ports = json.loads(self.run(['docker', 'inspect', '-f', fmt, ident]))
+        expected = {'/data': str(self.data.resolve()), '/auth': str(Path(self.config['auth_dir']).resolve()),
+                    '/controller-data': str((self.gene/'data/controller').resolve())}
+        if (not isinstance(mounts, list) or len(mounts) != len(expected)
+                or {m.get('Destination'): m.get('Source') for m in mounts} != expected
+                or not all(m.get('RW') is True for m in mounts)
+                or not isinstance(networks, dict) or set(networks) != {self.config['network']}
+                or 'embedded-controller' not in (networks[self.config['network']].get('Aliases') or [])
+                or (running and ports.get('8787/tcp') != [{'HostIp': '127.0.0.1', 'HostPort': '8787'}])):
+            raise ValueError('Embedded Fri isolation changed')
+
+    def embedded_healthy(self, sha, image_id, after):
+        state, ident = self.writer_state('fri-runtime-1', image_id)
+        if state != 'running':
+            raise ValueError('Embedded Fri is not running')
+        self.embedded_isolation(ident)
+        if not self.healthy(sha, after):
+            raise ValueError('Embedded Fri health failed')
+        self.run(['curl', '-fsS', '-o', '/dev/null', '-m', '5', 'http://127.0.0.1:8787/health'])
+        if self.writer_state('fri-runtime-1', image_id, ident) != ('running', ident):
+            raise ValueError('Embedded Fri identity changed')
+        return ident
+
+    def recovery_classify(self, bundle, pins, allow_new, new_id=None, *, old_start=False):
+        names, ids = self.inventory()
+        original = {'gene-controller-1': bundle['writer']['id'], **bundle['identities']}
+        old_image, fri_image = pins['old']['runtime']['id'], pins['old']['fri']['id']
+        for name, ident in original.items():
+            if ident in ids and names.get(name) != ident:
+                raise ValueError('Original container was renamed')
+        if new_id and new_id in ids and names.get('fri-runtime-1') != new_id:
+            raise ValueError('Embedded writer was renamed')
+        fmt = '[{{json .Image}},{{json (index .Config.Labels "com.docker.compose.project")}},{{json (index .Config.Labels "com.docker.compose.service")}}]'
+        metadata = {}
+        for name, ident in names.items():
+            image, project, service = json.loads(self.run(['docker', 'inspect', '-f', fmt, ident]))
+            if (not isinstance(image, str) or not re.fullmatch(r'sha256:[a-f0-9]{64}', image)
+                    or not all(value is None or isinstance(value, str) for value in (project, service))):
+                raise ValueError('Invalid container metadata')
+            metadata[name] = (image, project, service)
+            if (image == pins['new']['fri']['id'] or (project, service) == ('fri', 'runtime')) and name != 'fri-runtime-1':
+                raise ValueError('Additional plausible Fri writer')
+        result = {}
+        for name in ('gene-controller-1', 'gene-red-1', 'fri-runtime-1'):
+            ident = names.get(name)
+            if ident is None:
+                if name != 'fri-runtime-1' or not allow_new:
+                    raise ValueError('Original container is absent or renamed')
+                result[name] = ('absent', None, None)
+                continue
+            if ident == original[name]:
+                image = fri_image if name == 'fri-runtime-1' else old_image
+            elif (name == 'fri-runtime-1' and allow_new and metadata[name][0] == pins['new']['fri']['id']
+                  and (new_id is None or ident == new_id)):
+                image = pins['new']['fri']['id']
+            elif name == 'fri-runtime-1' and old_start:
+                image = fri_image
+            else:
+                raise ValueError('Unexpected container identity')
+            state, checked = self.writer_state(name, image, ident)
+            if image == pins['new']['fri']['id']:
+                if metadata[name] != (image, 'fri', 'runtime'):
+                    raise ValueError('Embedded Fri service identity changed')
+                if old_start and new_id is None:
+                    raise ValueError('Unrecorded embedded writer after old-start intent')
+                self.embedded_isolation(checked, running=state == 'running')
+                if old_start and state != 'stopped':
+                    raise ValueError('Embedded writer is running after old-start intent')
+            elif name == 'fri-runtime-1' and checked != original[name]:
+                if metadata[name][1:] != ('fri', 'runtime'):
+                    raise ValueError('Old Fri service identity changed')
+                mounts = json.loads(self.run(['docker', 'inspect', '-f', '{{json .Mounts}}', checked]))
+                expected = {'/data': str(self.data.resolve()), '/auth': str(Path(self.config['auth_dir']).resolve())}
+                if not isinstance(mounts, list) or {m.get('Destination'): m.get('Source') for m in mounts} != expected:
+                    raise ValueError('Old Fri mounts changed')
+            result[name] = (state, checked, image)
+        return result
+
+    def recovery_quiesce(self, bundle, pins, allow_new, new_id=None, journal=None):
+        observed = self.recovery_classify(bundle, pins, allow_new, new_id)
+        state, ident, image = observed['fri-runtime-1']
+        if ident and image == pins['new']['fri']['id'] and not new_id:
+            with open(journal, 'a') as output:
+                output.write('w5:embedded:'+ident+'\n')
+                output.flush()
+                os.fsync(output.fileno())
+            new_id = ident
+        for name, (state, checked, image) in observed.items():
+            if state == 'absent':
+                continue
+            if state == 'running':
+                self.run(['docker', 'stop', checked])
+            if self.writer_state(name, image, checked) != ('stopped', checked):
+                raise ValueError('Container did not stop')
+        controller = bundle['writer']['id']
+        if self.writer_state('gene-controller-1', pins['old']['runtime']['id'], controller) != ('stopped', controller):
+            raise ValueError('Old writer is not stopped')
+        if any(value[0] not in ('stopped', 'absent') for value in
+               self.recovery_classify(bundle, pins, allow_new, new_id).values()):
+            raise ValueError('A writer is still running')
+
+    def recovery_controller_health(self, image, ident):
+        fmt = '[{{json .Mounts}},{{json .NetworkSettings.Ports}}]'
+        mounts, ports = json.loads(self.run(['docker', 'inspect', '-f', fmt, ident]))
+        expected = str((self.gene/'data/controller').resolve())
+        if (not isinstance(mounts, list) or len(mounts) != 1 or mounts[0].get('Destination') != '/data'
+                or mounts[0].get('Source') != expected or mounts[0].get('RW') is not True
+                or ports.get('8787/tcp') != [{'HostIp': '127.0.0.1', 'HostPort': '8787'}]):
+            raise ValueError('Old controller isolation changed')
+        observed, deadline = time.time(), time.monotonic()+120
+        while time.monotonic() < deadline:
+            if self.writer_state('gene-controller-1', image, ident) != ('running', ident):
+                raise ValueError('Old controller identity changed')
+            status = self.run(['docker', 'inspect', '-f', '{{.State.Health.Status}}', ident])
+            ends = self.run(['docker', 'inspect', '-f', '{{range .State.Health.Log}}{{println (.End.Format "2006-01-02T15:04:05.999999999Z07:00")}}{{end}}', ident])
+            try:
+                fresh = any(datetime.datetime.fromisoformat(end.replace('Z', '+00:00')).timestamp() > observed
+                            for end in ends.splitlines())
+            except ValueError:
+                raise ValueError('Invalid controller health sample') from None
+            if status == 'healthy' and fresh:
+                self.run(['curl', '-fsS', '-o', '/dev/null', '-m', '5', 'http://127.0.0.1:8787/health'])
+                if self.writer_state('gene-controller-1', image, ident) == ('running', ident):
+                    return
+            time.sleep(2)
+        raise ValueError('No fresh controller health sample')
+
+    def recovery_restore(self, bundle, pins, after, allow_new, new_id=None):
+        self.recovery_classify(bundle, pins, allow_new, new_id, old_start=True)
+        files = {key: base64.b64decode(value, validate=True) for key, value in bundle['files'].items()}
+        unchanged = {'gene_compose': self.gene/'source/ops/compose.yml', 'fri_compose': self.compose_file,
+                     'gene_env': self.gene/'release.env', 'fri_record': self.record, 'fri_install': self.root/'install.json'}
+        if any(path.read_bytes() != files[key] for key, path in unchanged.items()):
+            raise ValueError('Original configuration changed')
+        if self.env.read_bytes() not in (files['fri_env'], self.environment(pins['fri'])):
+            raise ValueError('Fri pins changed')
+        if self.env.read_bytes() != files['fri_env']:
+            self.write(self.env, files['fri_env'])
+            fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        for name, ident in (('gene-controller-1', bundle['writer']['id']),
+                            ('gene-red-1', bundle['identities']['gene-red-1'])):
+            state, _ = self.writer_state(name, pins['old']['runtime']['id'], ident)
+            if name == 'gene-red-1':
+                continue
+            if state == 'stopped':
+                self.run(['docker', 'start', ident])
+            if self.writer_state(name, pins['old']['runtime']['id'], ident) != ('running', ident):
+                raise ValueError('Old controller did not start')
+            self.recovery_controller_health(pins['old']['runtime']['id'], ident)
+        names, _ = self.inventory()
+        ident = names.get('fri-runtime-1')
+        if ident is not None:
+            old_id = bundle['identities']['fri-runtime-1']
+            if ident == old_id:
+                state, _ = self.writer_state('fri-runtime-1', pins['old']['fri']['id'], old_id)
+                if state == 'stopped':
+                    self.run(['docker', 'start', old_id])
+            else:
+                image = self.run(['docker', 'inspect', '-f', '{{.Image}}', ident])
+                if image == pins['new']['fri']['id']:
+                    state, _ = self.writer_state('fri-runtime-1', image, ident)
+                    if state != 'stopped':
+                        raise ValueError('New Fri is not stopped')
+                    self.embedded_isolation(ident, running=False)
+                    ident = None
+                elif image == pins['old']['fri']['id']:
+                    state, _ = self.writer_state('fri-runtime-1', image, ident)
+                    mounts = json.loads(self.run(['docker', 'inspect', '-f', '{{json .Mounts}}', ident]))
+                    expected = {'/data': str(self.data.resolve()), '/auth': str(Path(self.config['auth_dir']).resolve())}
+                    if (not isinstance(mounts, list) or {m.get('Destination'): m.get('Source') for m in mounts} != expected
+                            or not all(m.get('RW') is True for m in mounts)):
+                        raise ValueError('Old Fri mounts changed')
+                    if state == 'stopped':
+                        self.run(['docker', 'start', ident])
+                else:
+                    raise ValueError('Unexpected Fri image')
+        if ident is None:
+            self.compose('up', '-d', '--no-deps', '--pull', 'never', '--force-recreate', 'runtime')
+        state, ident = self.writer_state('fri-runtime-1', pins['old']['fri']['id'])
+        if state != 'running' or not self.healthy(pins['old_fri'], after):
+            raise ValueError('Old Fri health failed')
+        red = bundle['identities']['gene-red-1']
+        state, _ = self.writer_state('gene-red-1', pins['old']['runtime']['id'], red)
+        if state == 'stopped':
+            self.run(['docker', 'start', red])
+        if self.writer_state('gene-red-1', pins['old']['runtime']['id'], red) != ('running', red):
+            raise ValueError('Old Red did not start')
+        self.recovery_check(bundle, pins)
+
+    def recovery_check(self, bundle, pins):
+        self.recovery_classify(bundle, pins, True, old_start=True)
+        for name, image, ident in (('gene-controller-1', pins['old']['runtime']['id'], bundle['writer']['id']),
+                                   ('gene-red-1', pins['old']['runtime']['id'], bundle['identities']['gene-red-1']),
+                                   ('fri-runtime-1', pins['old']['fri']['id'], None)):
+            state, current = self.writer_state(name, image, ident)
+            if state != 'running':
+                raise ValueError('Old container is not running')
+            if name == 'fri-runtime-1' and current != bundle['identities'][name]:
+                mounts = json.loads(self.run(['docker', 'inspect', '-f', '{{json .Mounts}}', current]))
+                expected = {'/data': str(self.data.resolve()), '/auth': str(Path(self.config['auth_dir']).resolve())}
+                if not isinstance(mounts, list) or {m.get('Destination'): m.get('Source') for m in mounts} != expected:
+                    raise ValueError('Old Fri mounts changed')
+        self.recovery_controller_health(pins['old']['runtime']['id'], bundle['writer']['id'])
+        if not self.healthy(pins['old_fri'], 0):
+            raise ValueError('Old Fri health failed')
 
     def audit(self, sha, outcome, *, rollback_to=None):
         with sqlite3.connect(self.db, timeout=30) as db:

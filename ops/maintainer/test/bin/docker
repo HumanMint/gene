@@ -187,7 +187,7 @@ def compose(rest):
             refuse('compose file missing '+compose_file)
         action_at += 2
     action, rest = rest[action_at], rest[action_at+1:]
-    if embedded and rest[:5] == ['-d', '--no-deps', '--pull', 'never', '--force-recreate']:
+    if rest[:5] == ['-d', '--no-deps', '--pull', 'never', '--force-recreate']:
         rest = ['-d', '--no-deps', '--force-recreate', *rest[5:]]
     services = [a for a in rest if not a.startswith('-')]
     allowed = {'gene': {'controller', 'red'}, 'fri': {'runtime'}}[project]
@@ -208,11 +208,14 @@ def compose(rest):
         refuse('compose '+action+' '+' '.join(rest))
     if project == 'fri':
         tag = os.environ['FRI_RUNTIME_IMAGE'] if embedded else values['FRI_RUNTIME_IMAGE']
-        st['containers']['fri-runtime-1'] = {'image': st['images'][resolve(tag)]['id'], 'running': True, 'health': 'healthy'}
+        st['containers']['fri-runtime-1'] = {'image': st['images'][resolve(tag)]['id'], 'running': True, 'health': 'healthy',
+                                           'id': ('d' if embedded else 'e')*64, 'status': 'running', 'restarting': False, 'embedded': embedded}
         h = json.load(open(ROOT+'/data/fri/fri-health.json'))
         h.update(sha=values['FRI_RELEASE_SHA'], at=time.time())
         json.dump(h, open(ROOT+'/data/fri/fri-health.json', 'w'))
         save()
+        if embedded and os.environ.get('MOCK_W5_START_FAIL') == '1':
+            return 1
         return 0
     tag, sha = resolve(values['GENE_RUNTIME_IMAGE']), values['GENE_RELEASE_SHA']
     if os.environ.get('MOCK_SLOW_UP') and sha != OLD_G:  # A slow up that can outlive a killed batch shell.
@@ -243,12 +246,15 @@ def compose(rest):
     return 0
 
 
-if args[0] == 'stop':
+if args[0] in ('stop', 'start'):
+    if args[0] == 'start' and os.environ.get('MOCK_W5_OLD_START_FAIL') == '1':
+        sys.exit(1)
     for ident in args[1:]:
         matches = [c for c in st['containers'].values() if c.get('id') == ident]
         if len(matches) != 1:
             refuse('unknown container ID')
-        matches[0].update(running=False, status='exited', restarting=False)
+        running = args[0] == 'start'
+        matches[0].update(running=running, status='running' if running else 'exited', restarting=False)
     save()
 elif args == ['ps', '-a', '--no-trunc', '--format', '[{{json .ID}},{{json .Names}}]']:
     for name, container in st['containers'].items():
@@ -278,7 +284,7 @@ elif args[:2] == ['image', 'rm'] and len(args) == 3:
     print('Untagged: '+tag)
 elif args[0] == 'inspect':
     fmt, name = args[2], args[3]
-    c = st['containers'].get(name)
+    c = st['containers'].get(name) or next((v for v in st['containers'].values() if v.get('id') == name), None)
     if fmt.startswith('[{{json .Id}}'):
         if os.environ.get('MOCK_WRITER_INSPECT_FAIL') == '1':
             refuse('simulated writer inspect failure')
@@ -290,6 +296,27 @@ elif args[0] == 'inspect':
         sys.exit(0)
     if not c:
         sys.exit(1)
+    if fmt.startswith('[{{json .Image}}'):
+        actual = next(n for n, v in st['containers'].items() if v is c)
+        print(json.dumps([c['image'], 'fri' if actual.startswith('fri-') else 'gene',
+                          'runtime' if actual == 'fri-runtime-1' or c.get('embedded') else actual]))
+        sys.exit(0)
+    if fmt.startswith('{{range .State.Health.Log}}'):
+        from datetime import datetime, timedelta, timezone
+        print((datetime.now(timezone.utc)+timedelta(seconds=1)).isoformat())
+        sys.exit(0)
+    if fmt == '[{{json .Mounts}},{{json .NetworkSettings.Ports}}]':
+        print(json.dumps([[{'Destination': '/data', 'Source': ROOT+'/data/controller', 'RW': True}],
+                          {'8787/tcp': [{'HostIp': '127.0.0.1', 'HostPort': '8787'}]}]))
+        sys.exit(0)
+    if fmt in ('{{json .Mounts}}', '[{{json .Mounts}},{{json .NetworkSettings.Networks}},{{json .NetworkSettings.Ports}}]'):
+        mounts = [{'Destination': '/data', 'Source': ROOT+'/data/fri', 'RW': True},
+                  {'Destination': '/auth', 'Source': ROOT+'/data/fri-auth', 'RW': True}]
+        if c.get('embedded'):
+            mounts.append({'Destination': '/controller-data', 'Source': ROOT+'/data/controller', 'RW': True})
+        ports = {'8787/tcp': [{'HostIp': '127.0.0.1', 'HostPort': '8787'}]} if c['running'] else {}
+        print(json.dumps(mounts if fmt == '{{json .Mounts}}' else [mounts, {'gene': {'Aliases': ['embedded-controller']}}, ports]))
+        sys.exit(0)
     heartbeat()
     if fmt == '{{json .State}}':
         print(json.dumps({'Running': c['running'], 'Health': {'Status': c['health']}}))

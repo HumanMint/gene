@@ -208,6 +208,15 @@ def compose(rest):
     if action != 'up' or rest[:3] != ['-d', '--no-deps', '--force-recreate']:
         refuse('compose '+action+' '+' '.join(rest))
     if project == 'fri':
+        if embedded and os.environ.get('MOCK_W5_ROUNDTRIP') == '1':
+            owner = '%d:%d' % (os.stat(ROOT+'/data/controller').st_uid, os.stat(ROOT+'/data/controller').st_gid)
+            env = env_file(os.environ['FRI_EMBEDDED_ENV']) | {
+                'GENE_DB': ROOT+'/data/controller/gene.sqlite3', 'FRI_DATA': ROOT+'/data/fri',
+                'GENE_FRI_TOKEN': env_file(ROOT+'/secrets/fri.env')['GENE_FRI_TOKEN']}
+            initialized = as_user(owner, [FRI_PY, '-c',
+                'from fri.state.api import create_app; from fri.state.embed import settings_from_env; create_app(settings_from_env())'], env)
+            if initialized.returncode:
+                return initialized.returncode
         tag = os.environ['FRI_RUNTIME_IMAGE'] if embedded else values['FRI_RUNTIME_IMAGE']
         st['containers']['fri-runtime-1'] = {'image': st['images'][resolve(tag)]['id'], 'running': True, 'health': 'healthy',
                                            'id': ('d' if embedded else 'e')*64, 'status': 'running', 'restarting': False, 'embedded': embedded}
@@ -382,7 +391,7 @@ elif args[0] == 'build':
     for i, a in enumerate(args):
         if a in ('--label', '--build-arg'):
             label = args[i+1].split('=', 1)[1]
-    st['images'][tag] = {'id': 'sha256:'+uuid.uuid4().hex, 'label': label, 'size': 1000}
+    st['images'][tag] = {'id': 'sha256:'+uuid.uuid4().hex+(uuid.uuid4().hex if os.environ.get('MOCK_W5_ROUNDTRIP') == '1' else ''), 'label': label, 'size': 1000}
     save()
     print(st['images'][tag]['id'])
 elif args[0] == 'compose':

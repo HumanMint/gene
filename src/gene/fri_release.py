@@ -180,11 +180,11 @@ class FriRelease:
         old = base64.b64decode(bundle['files']['fri_record'], validate=True)
         new = json.dumps({'sha': pins['fri'], 'previous': pins['old_fri'], 'legacy_sha': None, 'backup': str(stage), 'at': at}).encode()
         current = self.record.read_bytes()
-        if (mode not in ('check', 'new', 'old') or type(allow_new) is not bool or (mode == 'new' and not allow_new)
-                or current not in ((old, new) if allow_new else (old,))):
+        if (mode not in ('check', 'new', 'old', 'require_new') or type(allow_new) is not bool or (mode == 'new' and not allow_new)
+                or current not in ((new,) if mode == 'require_new' else (old, new) if allow_new else (old,))):
             raise ValueError('Fri receipt changed')
         target = new if mode == 'new' else old
-        if mode != 'check' and current != target:
+        if mode not in ('check', 'require_new') and current != target:
             self.write(self.record, target)
             directory = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
             try:

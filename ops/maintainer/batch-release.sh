@@ -1634,7 +1634,7 @@ PY
 }
 
 w5_preflight() {  # independently check phase-qualified files and DB slot with a read-only mount
-  local receipt=no env=no at=0 slot
+  local receipt=no env=no at=0 slot strict=${1:-no}
   w5_authority || die 'topology owner changed'
   w5_development_stopped || die 'development masks changed'
   w5_db_owner
@@ -1644,21 +1644,31 @@ w5_preflight() {  # independently check phase-qualified files and DB slot with a
     [[ $at =~ ^[0-9]+$ && $at != 0 ]] || die 'invalid Fri receipt timestamp'
   fi
   if has done:w5_old_stopped && ! has intent:w5_old_start && ! grep -q '^w5:restore_started:' "$JOURNAL"; then env=yes; fi
-  slot=$(PYTHONPATH="$ROOT/source/src" "$ROOT/venv/bin/python" - "$FRI_ROOT" "$ROOT" "$STAGE" "$at" "$receipt" "$env" <<'PY'
+  if [[ $strict == new ]]; then
+    need done:w5_receipt done:w5_red_healthy fri_switched
+    ! has intent:rollback && ! has intent:w5_old_start && ! has intent:w5_red_restore && ! has done:w5_purge &&
+      ! grep -q '^w5:restore_started:' "$JOURNAL" || die 'W5 rollback has started'
+  fi
+  slot=$(PYTHONPATH="$ROOT/source/src" "$ROOT/venv/bin/python" - "$FRI_ROOT" "$ROOT" "$STAGE" "$at" "$receipt" "$env" "$strict" <<'PY'
 import json, sys
 from pathlib import Path
 from gene.fri_release import FriRelease
-fri, root, stage, at, receipt, env = sys.argv[1:]
+fri, root, stage, at, receipt, env, strict = sys.argv[1:]
 stage = Path(stage)
 bundle = json.loads((stage/'w5-original.json').read_bytes())
-FriRelease(fri, root).w5_inputs(bundle, json.loads((stage/'manifest.json').read_bytes()),
-    stage, int(at), receipt == 'yes', env == 'yes')
+pins = json.loads((stage/'manifest.json').read_bytes())
+release = FriRelease(fri, root)
+release.w5_inputs(bundle, pins, stage, int(at), receipt == 'yes', env == 'yes')
+if strict == 'new':
+    if receipt != 'yes' or env != 'yes' or release.env.read_bytes() != release.environment(pins['fri']):
+        raise ValueError('New Fri pins are not committed')
+    release.w5_record(bundle, pins, stage, int(at), 'require_new', True)
 print(json.dumps(bundle['active_slot']))
 PY
   ) || die 'original files or Fri receipt changed'
-  W5_READ_ONLY=1 db_py "$slot" "$F" "$receipt" <<'PY' || die 'Fri active slot changed'
+  W5_READ_ONLY=1 db_py "$slot" "$F" "$receipt" "$strict" <<'PY' || die 'Fri active slot changed'
 import json, sqlite3, sys
-slot, target, transition = json.loads(sys.argv[1]), sys.argv[2], sys.argv[3]
+slot, target, transition, strict = json.loads(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
 if (not isinstance(slot, dict) or set(slot) != {'present', 'value'} or type(slot['present']) is not bool
         or (slot['present'] and not isinstance(slot['value'], str))
         or (not slot['present'] and slot['value'] is not None)):
@@ -1669,7 +1679,7 @@ current = (row is not None, row[0] if row else None)
 allowed = [(slot['present'], slot['value'])]
 if transition == 'yes':
     allowed.append((True, target))
-if current not in allowed:
+if current not in allowed or (strict == 'new' and current != (True, target)):
     raise ValueError('Unexpected Fri active slot')
 PY
 }
@@ -1847,6 +1857,11 @@ def one(prefix):
         raise ValueError('Missing or ambiguous W5 checkpoint')
     return values[0]
 release = FriRelease(fri, root)
+classified = release.recovery_classify(bundle, pins, True, one('w5:embedded:'),
+                                       allow_red=True, red_id=one('w5:red:'))
+if (classified['gene-controller-1'][0] != 'stopped' or classified['fri-runtime-1'][0] != 'running'
+        or classified['gene-red-1'][0] != 'running'):
+    raise ValueError('Embedded topology changed')
 if release.writer_state('gene-controller-1', pins['old']['runtime']['id'], bundle['writer']['id']) != ('stopped', bundle['writer']['id']):
     raise ValueError('Standalone writer is not stopped')
 if release.embedded_healthy(pins['fri'], pins['new']['fri']['id'], float(one('w5:started:'))) != one('w5:embedded:'):
@@ -2118,15 +2133,43 @@ fri() {
   mark fri_switched
 }
 
+w5_ready() {
+  w5_preflight new
+  check_manifest
+  [[ $(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$(jget "$MANIFEST" new.fri.id)") == "$F" ]] || die 'new Fri revision changed'
+  W5_READ_ONLY=1 verify new || die 'embedded release is not healthy'
+}
+w5_verified_off() {
+  [[ -f $JOURNAL ]] && awk '
+    $0 == "evals_started" {decision = 0; verified = 0}
+    $0 == "evaluated" {decision = 1; verified = 0}
+    $0 == "verified_off" && decision {verified = 1}
+    END {exit !(decision && verified)}' "$JOURNAL"
+}
+
+w5_window_recover() {
+  w5_rollback
+  [[ ! -e $FRI_ROOT/w5-owner.json && ! -L $FRI_ROOT/w5-owner.json ]] || die 'W5 ownership remains'
+  W5_OWNED=0
+  resume_old
+  die 'the window closed before the evals finished; the release was rolled back and development resumed at the old release'
+}
+
 evals() {
   need fri_switched; check_manifest
   mark evals_started  # Whatever an earlier run passed or had accepted no longer counts.
   local suite failed=()
   for suite in requests sass controls; do
     if closed_during "the evals (before $suite)"; then
-      if gene_changes; then rollback_gene; else rollback_fri; fi
+      if [[ $W5_OWNED == 1 ]]; then
+        w5_window_recover
+      elif gene_changes; then rollback_gene; else rollback_fri; fi
       resume_old
       die 'the window closed before the evals finished; the release was rolled back and development resumed at the old release'
+    fi
+    if [[ $W5_OWNED == 1 ]]; then
+      w5_ready
+      if closed_during "the evals (before $suite)"; then w5_window_recover; fi
     fi
     log "eval suite $suite"
     if docker exec "$FRI" python -m fri.fri_eval --suite "$suite" > "$STAGE/eval-$suite.jsonl" 2>&1; then
@@ -2147,6 +2190,7 @@ for line in open(sys.argv[1]):
           (row.get('error') or '')[:200], '|', (row.get('reply') or '')[:160].replace('\n', ' '))
 PY
   done
+  if [[ $W5_OWNED == 1 ]] && closed_during 'the evals (after the last suite)'; then w5_window_recover; fi
   log 'fri health: heartbeat stages and rejected usage receipts'
   python3 - "$FRI_HEALTH" <<'PY'
 import json, sys
@@ -2162,8 +2206,11 @@ PY
 }
 
 verify_off() {
-  verify_off_check
-  if [[ -d $STAGE ]]; then has verified_off || mark verified_off; fi
+  if [[ $W5_OWNED == 1 ]]; then latest evaluated || die 'the last eval decision is missing'; fi
+  if [[ $W5_OWNED == 1 ]]; then W5_READ_ONLY=1 verify_off_check; else verify_off_check; fi
+  if [[ -d $STAGE ]]; then
+    if [[ $W5_OWNED == 1 ]]; then mark verified_off; else has verified_off || mark verified_off; fi
+  fi
 }
 
 accept_evals() {  # The eval rule kept a release whose suites had failures (known misses, a passing rerun).
@@ -2261,7 +2308,9 @@ resumed_as() {  # How development came back, for an exit message
 }
 
 write_result() {  # The deployer's receipt for this release; a repeat accepts the same receipt.
-  python3 - "$RESULT" "$G" "$OLD_G" "$F" "$OLD_F" "$(backup_dir)" <<'PY'
+  local backup
+  if [[ $W5_OWNED == 1 ]]; then backup=$STAGE; else backup=$(backup_dir); fi
+  python3 - "$RESULT" "$G" "$OLD_G" "$F" "$OLD_F" "$backup" <<'PY'
 import json, os, sys, tempfile, time
 path, sha, previous, fri, fri_previous, backup = sys.argv[1:7]
 result = {'sha': sha, 'previous': previous, 'success': True, 'recovered': False, 'backup': backup,
@@ -2301,6 +2350,10 @@ no_rollback() {
 resume() {
   need gene_recorded fri_switched; check_manifest
   no_rollback
+  if [[ $W5_OWNED == 1 ]]; then
+    w5_verified_off || die 'verify-off must follow the latest eval decision'
+    W5_READ_ONLY=1 verify_off_check
+  fi
   if has resumed; then
     verify new any-work
     development_ready || die 'resumed earlier, but development units do not match their mask state'
@@ -2655,7 +2708,8 @@ PY
 }
 touched() { has drained || has intent:pause || has intent:abort; }  # This batch has fenced development, or begun to.
 safe_path() {  # What this batch may do outside the window, from its journal.
-  if ! touched; then echo 'Production is untouched; start again in the next window.'
+  if [[ -e $FRI_ROOT/w5-owner.json || -L $FRI_ROOT/w5-owner.json ]] && ! latest evaluated; then echo 'Run rollback-fri for this exact owned batch, then resume-old.'
+  elif ! touched; then echo 'Production is untouched; start again in the next window.'
   elif aborting; then echo 'Run resume-old: it resumes development as it is, without the old-pair check.'
   elif has resumed || has resumed_old; then echo 'This batch has resumed; cleanup waits for the next window.'
   elif latest evaluated; then echo 'Its evals passed: verify-off, then resume, run at any hour (or roll back).'
@@ -2671,9 +2725,10 @@ refuse() { REFUSED=$1; echo "REFUSED: $1. $(safe_path)" >&2; exit 4; }
 gate() {
   case $PHASE in
     rollback-gene|rollback-fri|resume-old) return 0 ;;  # Recovery runs at any hour.
-    status|verify-off) touched && return 0 ;;  # Read checks within a batch that paused development.
+    status) touched && return 0 ;;
+    verify-off) if [[ -e $FRI_ROOT/w5-owner.json || -L $FRI_ROOT/w5-owner.json ]]; then latest evaluated && return 0; else touched && return 0; fi ;;  # Read checks within a batch that paused development.
     accept-evals) latest evals_ran && return 0 ;;  # The eval rule's decision on the last run; it changes no service.
-    resume) latest evaluated && has verified_off && return 0 ;;  # Service resumes on a release that passed its gates.
+    resume) if [[ -e $FRI_ROOT/w5-owner.json || -L $FRI_ROOT/w5-owner.json ]]; then w5_verified_off && return 0; else latest evaluated && has verified_off && return 0; fi ;;  # Service resumes on a release that passed its gates.
   esac
   if has resumed_old && [[ $PHASE =~ ^(drain|gene|fri|evals|resume)$ ]]; then
     refuse 'this batch already resumed the old release; a retry is a new batch (BATCH_ATTEMPT) in a later window'
@@ -2751,9 +2806,6 @@ batch_lock() {
   flock -n 8 || die "another batch-release command, or one a killed run left behind, still is running; find it with: fuser -v $ROOT/batch-release.lock"
 }
 
-if [[ $PHASE != rollback-fri && $PHASE != status && ( -e $FRI_ROOT/w5-owner.json || -L $FRI_ROOT/w5-owner.json ) ]]; then
-  die 'Fri topology requires journal-owned recovery'
-fi
 BEFORE_G=$(live_sha "$ROOT/release.env" GENE_RELEASE_SHA) BEFORE_F=$(live_sha "$FRI_ROOT/release.env" FRI_RELEASE_SHA)
 trap 'log_action $?' EXIT
 gate
@@ -2763,7 +2815,7 @@ if [[ $PHASE != status || -e $FRI_ROOT/w5-owner.json || -L $FRI_ROOT/w5-owner.js
   if [[ -e $FRI_ROOT/w5-owner.json || -L $FRI_ROOT/w5-owner.json ]]; then
     lock_fri
     w5_authority || die 'invalid topology ownership'
-    [[ $PHASE == rollback-fri || $PHASE == status ]] || die 'Fri topology requires journal-owned recovery'
+    [[ $PHASE =~ ^(rollback-fri|status|evals|accept-evals|verify-off|resume)$ ]] || die 'Fri topology requires journal-owned recovery'
     W5_OWNED=1
   fi
 fi
@@ -2776,6 +2828,13 @@ if [[ -f $MANIFEST ]]; then
 else  # Before baseline the old release is the live one; baseline checks that it is healthy and consistent.
   OLD_G=$(sed -n 's/^GENE_RELEASE_SHA=//p' "$ROOT/release.env" 2>/dev/null || true)
   OLD_F=$(sed -n 's/^FRI_RELEASE_SHA=//p' "$FRI_ROOT/release.env" 2>/dev/null || true)
+fi
+if [[ $PHASE =~ ^(evals|accept-evals|verify-off|resume)$ ]]; then
+  if [[ $W5_OWNED == 1 ]]; then
+    w5_ready
+  elif has intent:w5_prepare; then
+    die 'this W5 batch no longer owns the topology; start a new batch after recovery'
+  fi
 fi
 case $PHASE in
   baseline) baseline ;;

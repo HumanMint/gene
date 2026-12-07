@@ -1896,8 +1896,9 @@ PY
 
 w5_forward() {
   prepare_embedded_original  # retains both locks
-  local ids controller red fri expected
+  local ids controller red fri expected runtime_image
   expected=$(jget "$MANIFEST" new.fri.id)
+  runtime_image=$(jget "$MANIFEST" old.runtime.id)
   [[ $(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$expected") == "$F" ]] || die 'new Fri revision changed'
   PYTHONPATH="$ROOT/source/src" "$ROOT/venv/bin/python" - "$FRI_ROOT" "$ROOT" <<'PY' || die 'embedded private input refused'
 import sys
@@ -1969,8 +1970,8 @@ PY
   red_started=$(epoch); [[ $red_started =~ ^[0-9]+$ && $red_started != 0 ]] || die 'Red start time is unavailable'
   mark "w5:red_started:$red_started"
   mark intent:w5_red_rebind
-  docker compose --project-name gene --env-file "$ROOT/release.env" -f "$ROOT/source/ops/compose.yml" \
-    -f "$ROOT/source/ops/red-embedded.yml" up -d --no-deps --pull never --force-recreate red
+  GENE_RUNTIME_IMAGE="$runtime_image" docker compose --project-name gene --env-file "$ROOT/release.env" \
+    -f "$ROOT/source/ops/compose.yml" -f "$ROOT/source/ops/red-embedded.yml" up -d --no-deps --pull never --force-recreate red
   rebound=$(PYTHONPATH="$ROOT/source/src" "$ROOT/venv/bin/python" - "$FRI_ROOT" "$ROOT" "$MANIFEST" <<'PY'
 import json, sys
 from gene.fri_release import FriRelease

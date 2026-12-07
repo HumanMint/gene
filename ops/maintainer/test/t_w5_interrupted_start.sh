@@ -136,6 +136,7 @@ fri_health = next(i for i, line in enumerate(calls) if '{{json .State}} fri-runt
 red_compose = next(i for i, line in enumerate(calls) if line.startswith('compose ') and ' up ' in line and line.endswith(' red'))
 red_inspect = next(i for i, line in enumerate(calls[red_compose+1:], red_compose+1) if '.Config.Cmd' in line and restored_id in line)
 assert controller_health < fri_health < red_compose < red_inspect
+assert [line for line in calls if line.startswith('w5 compose image ')] == [f'w5 compose image gene/red {image}']
 # A recorded Red renamed after the health waits cannot trigger another Compose action.
 os.environ['MOCK_W5_LATE_RED'] = 'rename'
 (mock/'w5-late-red-count').unlink(missing_ok=True)

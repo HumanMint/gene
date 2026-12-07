@@ -39,6 +39,17 @@ forward_w5() {
   [[ -f $BATCH_FRI_ROOT/w5-owner.json ]] || fail 'missing W5 owner'
 }
 
+compose_images() {
+  python3 - "$ST/manifest.json" "$MOCK/docker.log" <<'PY_IMAGES' || fail 'W5 Compose did not use the manifest image IDs'
+import json, sys
+pins = json.load(open(sys.argv[1]))
+prefix = 'w5 compose image '
+selected = [line.strip().removeprefix(prefix) for line in open(sys.argv[2]) if line.startswith(prefix)]
+runtime, old_fri, new_fri = (pins['old']['runtime']['id'], pins['old']['fri']['id'], pins['new']['fri']['id'])
+assert selected == [f'fri/runtime {new_fri}', f'gene/red {runtime}', f'fri/runtime {old_fri}', f'gene/red {runtime}'], selected
+PY_IMAGES
+}
+
 prepare_w5
 before_db_id=$(stat -c '%d:%i' "$BATCH_ROOT/data/controller/gene.sqlite3")
 forward_w5
@@ -205,6 +216,7 @@ run 0 rollback-fri 0
 [[ $(grep -c '^done:w5_purge$' "$JOURNAL") == 1 ]] || fail 'repeat purged again'
 [[ $(grep -c 'python - /controller-data/gene.sqlite3 ' "$MOCK/docker.log" || true) == $((before_purges+1)) ]] || fail 'repeat invoked current DB purge'
 ! tail -n +$((before+1)) "$MOCK/docker.log" | grep -Eq '^(start |stop |compose .* up )' || fail 'repeat changed containers'
+compose_images
 at 2026-10-28T04:05:00-07:00
 before_effects=$(grep -Ec '^(stop |start |compose .* (up|stop) )|python -m fri.fri_eval' "$MOCK/docker.log" || true)
 run 1 evals 0
@@ -230,6 +242,7 @@ journal_lacks evals_ran
 [[ ! -e $BATCH_FRI_ROOT/w5-owner.json ]] || fail 'window recovery retained owner'
 [[ $(grep -c 'python -m fri.fri_eval' "$MOCK/docker.log") == 1 ]] || fail 'evals continued after window close'
 ! grep -q '^start ' "$MOCK/systemctl.log" || fail 'unit start during window recovery'
+compose_images
 cat "$MOCK/w5-image-boundary.log"
 units down
 finish

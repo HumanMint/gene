@@ -50,9 +50,12 @@ class FriRelease:
             raise RuntimeError('Fri release command failed: '+args[0])
         return result.stdout.strip()
 
-    def compose(self, *args):
-        return self.run(['docker', 'compose', '--project-name', 'fri', '--env-file', str(self.env),
-                         '-f', str(self.compose_file), *args])
+    def compose(self, *args, image=None):
+        command = ['docker', 'compose', '--project-name', 'fri', '--env-file', str(self.env),
+                   '-f', str(self.compose_file), *args]
+        if image is not None:
+            command = ['env', f'FRI_RUNTIME_IMAGE={image}', *command]
+        return self.run(command)
 
     def inventory(self):
         inventory = self.run(['docker', 'ps', '-a', '--no-trunc', '--format', '[{{json .ID}},{{json .Names}}]'])
@@ -534,7 +537,8 @@ class FriRelease:
                 raise ValueError('Old Fri needs recovery first')
             if self.run(['docker', 'image', 'inspect', '-f', '{{.Id}}', pins['old']['fri']['tag']]) != pins['old']['fri']['id']:
                 raise ValueError('Old Fri image tag changed')
-            self.compose('up', '-d', '--no-deps', '--pull', 'never', '--force-recreate', 'runtime')
+            self.compose('up', '-d', '--no-deps', '--pull', 'never', '--force-recreate', 'runtime',
+                         image=pins['old']['fri']['id'])
         state, ident = self.writer_state('fri-runtime-1', pins['old']['fri']['id'])
         if state != 'running' or not self.healthy(pins['old_fri'], after):
             raise ValueError('Old Fri health failed')
@@ -559,7 +563,8 @@ class FriRelease:
                     os.fsync(output.fileno())
             if self.run(['docker', 'image', 'inspect', '-f', '{{.Id}}', pins['old']['runtime']['tag']]) != pins['old']['runtime']['id']:
                 raise ValueError('Old Gene image tag changed')
-            self.run(['docker', 'compose', '--project-name', 'gene', '--env-file', str(self.gene/'release.env'),
+            self.run(['env', 'GENE_RUNTIME_IMAGE='+pins['old']['runtime']['id'],
+                      'docker', 'compose', '--project-name', 'gene', '--env-file', str(self.gene/'release.env'),
                       '-f', str(self.gene/'source/ops/compose.yml'), 'up', '-d', '--no-deps', '--pull', 'never',
                       '--force-recreate', 'red'])
             state, red, _ = self.red_state(pins, {'http://controller:8787'})

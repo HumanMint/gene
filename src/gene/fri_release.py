@@ -50,6 +50,46 @@ class FriRelease:
         return self.run(['docker', 'compose', '--project-name', 'fri', '--env-file', str(self.env),
                          '-f', str(self.compose_file), *args])
 
+    def writer_state(self, name, image_id, container_id=None, *, allow_absent=False):
+        """Check a journal-bound writer immediately before a destructive transition."""
+        if (not isinstance(name, str) or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]*', name)
+                or not isinstance(image_id, str) or not re.fullmatch(r'sha256:[a-f0-9]{64}', image_id)
+                or (container_id is not None and (not isinstance(container_id, str)
+                    or not re.fullmatch(r'[a-f0-9]{64}', container_id)))
+                or type(allow_absent) is not bool):
+            raise ValueError('Invalid writer identity')
+        inventory = self.run(['docker', 'ps', '-a', '--no-trunc', '--format', '[{{json .ID}},{{json .Names}}]'])
+        names, ids = {}, set()
+        for line in inventory.splitlines():
+            row = json.loads(line)
+            if not isinstance(row, list) or len(row) != 2:
+                raise ValueError('Invalid container inventory')
+            ident, recorded_name = row
+            if (not isinstance(ident, str) or not re.fullmatch(r'[a-f0-9]{64}', ident)
+                    or not isinstance(recorded_name, str)
+                    or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]*', recorded_name)
+                    or ident in ids or recorded_name in names):
+                raise ValueError('Invalid container inventory')
+            names[recorded_name] = ident
+            ids.add(ident)
+        ident = names.get(name)
+        if ident is None:
+            if allow_absent and container_id not in ids:
+                return 'absent'
+            raise ValueError('Writer absent or identity changed')
+        if container_id is not None and ident != container_id:
+            raise ValueError('Writer identity changed')
+        fmt = '[{{json .Id}},{{json .Name}},{{json .Image}},{{json .State.Status}},{{json .State.Running}},{{json .State.Restarting}}]'
+        state = json.loads(self.run(['docker', 'inspect', '-f', fmt, ident]))
+        if (not isinstance(state, list) or len(state) != 6 or state[:3] != [ident, '/'+name, image_id]
+                or type(state[4]) is not bool or type(state[5]) is not bool):
+            raise ValueError('Invalid or changed writer identity')
+        if state[3:] == ['running', True, False]:
+            return 'running'
+        if state[3:] == ['exited', False, False]:
+            return 'stopped'
+        raise ValueError('Writer state is not safe to classify')
+
     def environment(self, sha):
         values = {'FRI_RELEASE_SHA': sha, 'FRI_RUNTIME_IMAGE': 'fri-runtime:'+sha,
             'FRI_ENV_FILE': self.config['env_file'], 'FRI_DATA_DIR': self.config['data_dir'],

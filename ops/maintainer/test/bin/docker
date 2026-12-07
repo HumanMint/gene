@@ -239,7 +239,10 @@ def compose(rest):
     return 0
 
 
-if args[:2] == ['image', 'inspect']:
+if args == ['ps', '-a', '--no-trunc', '--format', '[{{json .ID}},{{json .Names}}]']:
+    for name, container in st['containers'].items():
+        print(json.dumps([container['id'], name]))
+elif args[:2] == ['image', 'inspect']:
     img = st['images'].get(args[4]) or st['images'][resolve(args[4])]
     fmt = args[3]
     print(img['id'] if '.Id' in fmt else img['label'] if 'revision' in fmt else img['size'] if '.Size' in fmt else refuse(fmt))
@@ -265,6 +268,15 @@ elif args[:2] == ['image', 'rm'] and len(args) == 3:
 elif args[0] == 'inspect':
     fmt, name = args[2], args[3]
     c = st['containers'].get(name)
+    if fmt.startswith('[{{json .Id}}'):
+        if os.environ.get('MOCK_WRITER_INSPECT_FAIL') == '1':
+            refuse('simulated writer inspect failure')
+        matches = [(n, v) for n, v in st['containers'].items() if v.get('id') == name]
+        if len(matches) != 1:
+            refuse('missing writer')
+        n, c = matches[0]
+        print(json.dumps([c['id'], '/'+n, c['image'], c['status'], c['running'], c['restarting']]))
+        sys.exit(0)
     if not c:
         sys.exit(1)
     heartbeat()

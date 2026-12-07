@@ -18,8 +18,8 @@ ROOT, FRI = os.environ['BATCH_ROOT'], os.environ['BATCH_FRI_ROOT']
 assert sys.argv[1:3] == ['-m', 'gene.fri_release'], sys.argv
 sha = sys.argv[3]
 if os.environ.get('MOCK_REAL_FRI_RELEASE') == '1':
-    from pathlib import Path
     import shutil
+    from pathlib import Path
 
     mock = Path(os.environ['MOCK']).resolve()
     root, fri = Path(ROOT).resolve(), Path(FRI).resolve()

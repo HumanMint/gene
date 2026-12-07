@@ -1735,6 +1735,7 @@ PY
 w5_rollback() {
   w5_authority || die 'topology owner changed'
   w5_development_stopped || die 'development units are not masked and inactive'
+  check_manifest
   w5_preflight
   if ! has intent:w5_first_stop; then
     w5_db_owner
@@ -1790,6 +1791,7 @@ PY
       [[ $started =~ ^[0-9]+$ && $started != 0 ]] || die 'old start time is unavailable'
       mark "w5:restore_started:$started"
     fi
+    check_manifest
     mark intent:w5_old_start
   else
     [[ $allow_new == no ]] || has done:w5_purge || die 'old start lacks the purge checkpoint'
@@ -1801,6 +1803,7 @@ PY
   red_id=$(sed -n 's/^w5:red://p' "$JOURNAL")
   local step
   for step in controller fri red; do
+    check_manifest
     w5_preflight
     PYTHONPATH="$ROOT/source/src" "$ROOT/venv/bin/python" - "$FRI_ROOT" "$ROOT" "$STAGE" "$started" "$allow_new" "$new_id" "$allow_red" "$red_id" "$JOURNAL" "$step" <<'PY' || die 'old services could not be restored'
 import json, sys

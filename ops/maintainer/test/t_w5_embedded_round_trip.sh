@@ -146,6 +146,35 @@ with sqlite3.connect(sys.argv[1]) as db:
 json.dump(data, sys.stdout, sort_keys=True)
 PY_SNAPSHOT
 chmod 644 "$MOCK/retained.json"
+# Retagging either old image must refuse before any quiesce, purge, pin change or old start.
+for kind in runtime fri; do
+  before_effects=$(grep -Ec '^(stop |start |compose .* (up|stop) )|python - /controller-data/gene\.sqlite3' "$MOCK/docker.log" || true)
+  before_env=$(sha256sum "$BATCH_FRI_ROOT/release.env")
+  before_record=$(sha256sum "$BATCH_FRI_ROOT/release.json")
+  before_db=$(sha256sum "$BATCH_ROOT/data/controller/gene.sqlite3")
+  cp "$JOURNAL" "$MOCK/journal-before-retag"
+  python3 - "$MOCK/docker.json" "$ST/manifest.json" "$kind" <<'PY_RETAG'
+import json, sys
+from pathlib import Path
+path, manifest, kind = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+state = json.loads(path.read_text()); pins = json.loads(manifest.read_text())
+state['images'][pins['old'][kind]['tag']]['id'] = 'sha256:'+'f'*64
+path.write_text(json.dumps(state))
+PY_RETAG
+  run 1 rollback-fri 0
+  [[ $(grep -Ec '^(stop |start |compose .* (up|stop) )|python - /controller-data/gene\.sqlite3' "$MOCK/docker.log" || true) == "$before_effects" ]] || fail "$kind retag caused effects"
+  [[ $(sha256sum "$BATCH_FRI_ROOT/release.env") == "$before_env" && $(sha256sum "$BATCH_FRI_ROOT/release.json") == "$before_record" ]] || fail "$kind retag changed Fri pins"
+  [[ $(sha256sum "$BATCH_ROOT/data/controller/gene.sqlite3") == "$before_db" ]] || fail "$kind retag changed the database"
+  cmp -s "$MOCK/journal-before-retag" "$JOURNAL" || fail "$kind retag changed the journal"
+  python3 - "$MOCK/docker.json" "$ST/manifest.json" "$kind" <<'PY_UNTAG'
+import json, sys
+from pathlib import Path
+path, manifest, kind = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+state = json.loads(path.read_text()); pins = json.loads(manifest.read_text())
+state['images'][pins['old'][kind]['tag']]['id'] = pins['old'][kind]['id']
+path.write_text(json.dumps(state))
+PY_UNTAG
+done
 before_purges=$(grep -c 'python - /controller-data/gene.sqlite3 ' "$MOCK/docker.log" || true)
 run 0 rollback-fri 0
 [[ $(grep -c 'python - /controller-data/gene.sqlite3 ' "$MOCK/docker.log" || true) == $((before_purges+1)) ]] || fail 'current DB was not purged exactly once'

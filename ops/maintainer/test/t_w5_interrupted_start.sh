@@ -21,6 +21,7 @@ data['containers']['gene-red-1']['image'] = image
 data['images']['fri-runtime:'+'3'*40]['id'] = 'sha256:'+'9'*64
 data['containers']['fri-legacy-1']['image'] = 'sha256:'+'9'*64
 fri_image = 'sha256:'+'c'*64
+data['images']['fri-runtime:'+old_fri]['id'] = fri_image
 data['containers']['fri-runtime-1']['image'] = fri_image
 for container in (data['containers']['gene-red-1'], data['containers']['fri-runtime-1']):
     container.update(running=True, status='running', restarting=False)
@@ -112,7 +113,8 @@ path.write_text(json.dumps(data))
 restore_journal = mock/'red-restore-journal'
 restore_journal.write_text('intent:w5_old_start\n')
 restore_pins = {'gene': old_gene, 'fri': 'f'*40, 'old_fri': old_fri,
-                'old': {'runtime': {'id': image}, 'fri': {'id': fri_image}},
+                'old': {'runtime': {'id': image, 'tag': 'gene-runtime:'+old_gene},
+                        'fri': {'id': fri_image, 'tag': 'fri-runtime:'+old_fri}},
                 'new': {'fri': {'id': 'sha256:'+'f'*64}}}
 try:
     release.recovery_classify(snapshot, restore_pins, True, old_start=True, allow_red=True, red_id='c'*64)

@@ -532,6 +532,8 @@ class FriRelease:
         if ident is None:
             if step != 'fri':
                 raise ValueError('Old Fri needs recovery first')
+            if self.run(['docker', 'image', 'inspect', '-f', '{{.Id}}', pins['old']['fri']['tag']]) != pins['old']['fri']['id']:
+                raise ValueError('Old Fri image tag changed')
             self.compose('up', '-d', '--no-deps', '--pull', 'never', '--force-recreate', 'runtime')
         state, ident = self.writer_state('fri-runtime-1', pins['old']['fri']['id'])
         if state != 'running' or not self.healthy(pins['old_fri'], after):
@@ -555,6 +557,8 @@ class FriRelease:
                     output.write('intent:w5_red_restore\n')
                     output.flush()
                     os.fsync(output.fileno())
+            if self.run(['docker', 'image', 'inspect', '-f', '{{.Id}}', pins['old']['runtime']['tag']]) != pins['old']['runtime']['id']:
+                raise ValueError('Old Gene image tag changed')
             self.run(['docker', 'compose', '--project-name', 'gene', '--env-file', str(self.gene/'release.env'),
                       '-f', str(self.gene/'source/ops/compose.yml'), 'up', '-d', '--no-deps', '--pull', 'never',
                       '--force-recreate', 'red'])

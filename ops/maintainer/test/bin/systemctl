@@ -2,6 +2,7 @@
 # Tests can arm $MOCK/start-fails: the next start fails and starts nothing.
 # And $MOCK/stop-fails: the next stop stops the units, then fails, as a stop that timed out and was killed does.
 f=$MOCK/units; touch "$f"
+if [[ ${MOCK_W5_CASE:-} == 1 ]]; then printf '%s\n' "$*" >> "$MOCK/systemctl.log"; fi
 case $1 in
   show)
     [[ $# == 6 && $2 == -p && $3 == ActiveState && $4 == -p && $5 == UnitFileState ]] || exit 1

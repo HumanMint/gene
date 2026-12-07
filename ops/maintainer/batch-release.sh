@@ -1129,6 +1129,19 @@ with sqlite3.connect('file:'+sys.argv[1]+'?mode=rw', uri=True, isolation_level=N
     if not found and sys.argv[2] == 'yes':
         db.commit()
     elif set(found) == names and all(kind == 'table' for kind in found.values()):
+        columns = {
+            'followup_consent': [('user_id', 'TEXT', 0, 1), ('started', 'REAL', 1, 0)],
+            'followup_pending': [('turn_id', 'INTEGER', 0, 1)] +
+                [(name, 'TEXT', 1, 0) for name in ('answer_key', 'guild_id', 'channel_id', 'user_id', 'source_id', 'source_version')] +
+                [('revision', 'INTEGER', 1, 0), ('event', 'TEXT', 1, 0), ('event_at', 'REAL', 1, 0),
+                 ('expires_at', 'REAL', 1, 0), ('claim', 'TEXT', 0, 0)],
+            'followup_spent': [('user_id', 'TEXT', 1, 1), ('event', 'TEXT', 1, 2), ('event_at', 'REAL', 1, 3),
+                               ('spent_at', 'REAL', 1, 0), ('source_id', 'TEXT', 1, 0)],
+            'followup_channels': [('channel_id', 'TEXT', 0, 1), ('spent_at', 'REAL', 1, 0)],
+        }
+        if any([(row[1], row[2], row[3], row[5]) for row in db.execute('PRAGMA table_info('+name+')')] != expected
+               for name, expected in columns.items()):
+            raise ValueError('Unexpected follow-up columns')
         purge(db)
         db.commit()
     else:
@@ -1744,6 +1757,7 @@ w5_rollback() {
     [[ $(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$(jget "$MANIFEST" new.fri.id)") == "$F" ]] || die 'new Fri revision changed'
   fi
   if ! has intent:w5_old_start; then
+    has intent:rollback || mark intent:rollback
     PYTHONPATH="$ROOT/source/src" "$ROOT/venv/bin/python" - "$FRI_ROOT" "$ROOT" "$STAGE" "$allow_new" "$new_id" "$JOURNAL" "$allow_red" "$red_id" <<'PY' || die 'cannot prove writers stopped'
 import json, sys
 from pathlib import Path
@@ -2151,7 +2165,7 @@ w5_window_recover() {
   w5_rollback
   [[ ! -e $FRI_ROOT/w5-owner.json && ! -L $FRI_ROOT/w5-owner.json ]] || die 'W5 ownership remains'
   W5_OWNED=0
-  resume_old
+  W5_READ_ONLY=1 resume_old w5
   die 'the window closed before the evals finished; the release was rolled back and development resumed at the old release'
 }
 
@@ -2308,9 +2322,7 @@ resumed_as() {  # How development came back, for an exit message
 }
 
 write_result() {  # The deployer's receipt for this release; a repeat accepts the same receipt.
-  local backup
-  if [[ $W5_OWNED == 1 ]]; then backup=$STAGE; else backup=$(backup_dir); fi
-  python3 - "$RESULT" "$G" "$OLD_G" "$F" "$OLD_F" "$backup" <<'PY'
+  python3 - "$RESULT" "$G" "$OLD_G" "$F" "$OLD_F" "$(if [[ $W5_OWNED == 1 ]]; then printf '%s' "$STAGE"; else backup_dir; fi)" <<'PY'
 import json, os, sys, tempfile, time
 path, sha, previous, fri, fri_previous, backup = sys.argv[1:7]
 result = {'sha': sha, 'previous': previous, 'success': True, 'recovered': False, 'backup': backup,
@@ -2356,7 +2368,8 @@ resume() {
   fi
   if has resumed; then
     verify new any-work
-    development_ready || die 'resumed earlier, but development units do not match their mask state'
+    if [[ $W5_OWNED == 1 ]]; then w5_development_stopped || die 'development masks changed';
+    else development_ready || die 'resumed earlier, but development units do not match their mask state'; fi
     log 'already resumed'
     return
   fi
@@ -2366,13 +2379,22 @@ resume() {
   else
     verify new any-work  # Resumed units may already be running jobs.
   fi
-  resume_services "$G"
+  if [[ $W5_OWNED == 1 ]]; then w5_development_stopped || die 'development masks changed';
+  else resume_services "$G"; fi
   write_result
+  if [[ $W5_OWNED == 1 ]]; then w5_development_stopped || die 'development masks changed'; fi
   mark resumed
-  state
+  if [[ $W5_OWNED == 1 ]]; then
+    W5_READ_ONLY=1 state
+    w5_development_stopped || die 'development masks changed'
+  else state; fi
 }
 
 resume_old() {
+  if [[ ${1:-} == w5 ]]; then
+    has done:w5_old_healthy && ! aborting && ! as_is || die 'W5 old recovery is not complete'
+    w5_development_stopped || die 'development masks changed'
+  fi
   check_manifest
   touched || die "phase needs 'drained' first"  # A drain that timed out after pausing still resumes here.
   # A stop after a fence whose restore didn't finish, or a batch that never drained and whose Gene a deployment
@@ -2392,8 +2414,10 @@ resume_old() {
   else
     verify old any-work
   fi
-  resume_services "$OLD_G"
+  if [[ ${1:-} == w5 ]]; then w5_development_stopped || die 'development masks changed';
+  else resume_services "$OLD_G"; fi
   mark resumed_old  # Every time: a later rollback's fence reads the latest resume (see fenced_by_rollback).
+  if [[ ${1:-} == w5 ]]; then w5_development_stopped || die 'development masks changed'; fi
 }
 
 fri_pair_check() {  # rollback-fri only reconciles a live Fri built from the recorded old and new releases.
@@ -2806,6 +2830,10 @@ batch_lock() {
   flock -n 8 || die "another batch-release command, or one a killed run left behind, still is running; find it with: fuser -v $ROOT/batch-release.lock"
 }
 
+if [[ ! $PHASE =~ ^(rollback-fri|status|evals|accept-evals|verify-off|resume)$ &&
+      ( -e $FRI_ROOT/w5-owner.json || -L $FRI_ROOT/w5-owner.json ) ]]; then
+  die 'Fri topology requires journal-owned recovery'
+fi
 BEFORE_G=$(live_sha "$ROOT/release.env" GENE_RELEASE_SHA) BEFORE_F=$(live_sha "$FRI_ROOT/release.env" FRI_RELEASE_SHA)
 trap 'log_action $?' EXIT
 gate
@@ -2846,7 +2874,7 @@ case $PHASE in
   evals) evals ;;
   verify-off) verify_off ;;
   accept-evals) accept_evals ;;
-  resume) resume ;;
+  resume) if [[ $W5_OWNED == 1 ]]; then W5_READ_ONLY=1 resume; else resume; fi ;;
   cleanup) cleanup ;;
   status) state; if [[ -f $JOURNAL ]]; then cat "$JOURNAL"; fi ;;
   rollback-gene) need gene_attempted; check_manifest; rollback_gene ;;
@@ -2856,7 +2884,7 @@ case $PHASE in
     elif has done:w5_no_effects; then w5_repeat_no_effects
     elif has intent:w5_prepare; then die 'W5 journal needs reconciliation'
     else rollback_fri; fi ;;
-  resume-old) resume_old ;;
+  resume-old) if has done:w5_old_healthy; then W5_READ_ONLY=1 resume_old w5; else resume_old; fi ;;
   *) die "unknown phase $PHASE" ;;
 esac
 if [[ -n $NOTE ]]; then log "$NOTE"; fi  # Development left as the owner set it: the last thing said.

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The real W5 CLI over a synthetic host; run with the Fri embedded contract checkout.
-export MOCK_OLD_G=G MOCK_REAL_FRI_RELEASE=1 MOCK_W5_ROUNDTRIP=1
+export MOCK_W5_CASE=1 MOCK_OLD_G=G MOCK_REAL_FRI_RELEASE=1 MOCK_W5_ROUNDTRIP=1
 . "$(dirname "$0")/common.sh"
 
 prepare_w5() {
@@ -40,11 +40,39 @@ forward_w5() {
 }
 
 prepare_w5
+before_db_id=$(stat -c '%d:%i' "$BATCH_ROOT/data/controller/gene.sqlite3")
 forward_w5
+python3 - "$MOCK/docker.log" "$MOCK/w5-image-boundary.log" <<'PY_REHEARSAL' || fail 'rehearsal sequence differs'
+import os, sys
+from pathlib import Path
+log = open(sys.argv[1]).read()
+launch = log.index('from fri.state.embed import settings_from_env')
+purge = log.index('python - /controller-data/forward.sqlite3 no', launch)
+reopen = log.index('old controller rehearsal health failed', purge)
+assert launch < purge < reopen
+lines = open(sys.argv[2]).read().splitlines()
+sources = Path(os.environ['FRI_REPO'])/'src/fri/state'
+missing = lambda *names: any(not (sources/name).is_file() for name in names)
+mode = lambda absent: 'fallback' if absent else 'real'
+assert lines[:3] == ['rehearsal '+mode(missing('embed.py', 'fri_followup_store.py')),
+                    'purge '+mode(missing('fri_followup_store.py')),
+                    'live '+mode(missing('embed.py', 'fri_followup_store.py', 'provider_budget.py'))]
+PY_REHEARSAL
 # A foreign stage and an uncommitted decision cannot use the owned release.
+before_effects=$(grep -Ec '^(stop |start |compose .* (up|stop) )|python -m fri.fri_eval' "$MOCK/docker.log" || true)
+before_queries=$(wc -l < "$MOCK/docker.log")
+BATCH_ATTEMPT=1 run 1 baseline 0
+[[ $(wc -l < "$MOCK/docker.log") == "$before_queries" ]] || fail 'foreign baseline queried Docker before owner refusal'
 BATCH_ATTEMPT=1 run 1 evals 0
 run 1 verify-off 0
+[[ $(grep -Ec '^(stop |start |compose .* (up|stop) )|python -m fri.fri_eval' "$MOCK/docker.log" || true) == "$before_effects" ]] || fail 'foreign or premature close caused effects'
 run 0 status 0
+# An interrupted rollback intent disqualifies close even before quiesce acts.
+printf 'intent:rollback\n' >> "$JOURNAL"
+before_effects=$(grep -Ec '^(stop |start |compose .* (up|stop) )|python -m fri.fri_eval' "$MOCK/docker.log" || true)
+run 1 evals 0
+[[ $(grep -Ec '^(stop |start |compose .* (up|stop) )|python -m fri.fri_eval' "$MOCK/docker.log" || true) == "$before_effects" ]] || fail 'rollback intent permitted effects'
+sed -i '/^intent:rollback$/d' "$JOURNAL"
 # A partial old receipt is legal for rollback only, never for an eval or close.
 cp "$BATCH_FRI_ROOT/release.json" "$MOCK/new-receipt"
 python3 - "$ST/w5-original.json" "$BATCH_FRI_ROOT/release.json" <<'PY_DRIFT'
@@ -82,42 +110,77 @@ assert state['containers']['fri-runtime-1']['id'] == embedded
 assert state['containers']['fri-runtime-1']['image'] == pins['new']['fri']['id']
 assert state['containers']['fri-runtime-1']['embedded'] and state['containers']['gene-red-1']['id'] == red
 assert state['containers']['gene-red-1']['red_embedded'] and not state['containers']['gene-controller-1']['running']
+import os, subprocess
+root = os.environ['BATCH_ROOT']
+fmt = '[{{json .Mounts}},{{json .NetworkSettings.Networks}},{{json .NetworkSettings.Ports}}]'
+mounts, networks, ports = json.loads(subprocess.check_output(['docker', 'inspect', '-f', fmt, embedded]))
+assert {m['Destination']: (m['Source'], m['RW']) for m in mounts} == {
+    '/data': (root+'/data/fri', True), '/auth': (root+'/data/fri-auth', True),
+    '/controller-data': (root+'/data/controller', True)}
+assert 'embedded-controller' in networks['gene']['Aliases']
+assert ports['8787/tcp'] == [{'HostIp': '127.0.0.1', 'HostPort': '8787'}]
+url_fmt = '{{range .Config.Env}}{{if eq (index (split . "=") 0) "GENE_CONTROLLER_URL"}}{{println .}}{{end}}{{end}}'
+assert subprocess.check_output(['docker', 'inspect', '-f', url_fmt, red], text=True).strip() == 'GENE_CONTROLLER_URL=http://embedded-controller:8787'
+embedded_env = dict(line.split('=', 1) for line in open(os.environ['BATCH_FRI_ROOT']+'/embedded.env'))
+assert 'GENE_RUNTIME_TOKEN' in embedded_env and not ({'GENE_FRI_TOKEN', 'GENE_WORKER_TOKEN', 'GENE_DEPLOY_TOKEN'} & embedded_env.keys())
 PY
 # Seed all four purpose tables and independent retained rows in the same current database.
-as_owner "$FRI_PY" - "$BATCH_ROOT/data/controller/gene.sqlite3" <<'PY' || fail 'synthetic rows setup'
+as_owner "$GENE_PY" - "$BATCH_ROOT/data/controller/gene.sqlite3" <<'PY' || fail 'synthetic rows setup'
 import sqlite3, sys
-from pathlib import Path
-from fri.state.store import Store
-from fri.state.provider_budget import ProviderBudget
-ProviderBudget(Store(Path(sys.argv[1])))
 with sqlite3.connect(sys.argv[1]) as db:
     db.execute("INSERT INTO chat_turns(id,guild_id,channel_id,user_id,input,reply,model,effort,at) VALUES (1,'g','c','u','input','reply','m','e',1)")
     db.execute("INSERT INTO chat_turn_withdrawals VALUES ('g','u','message',1)")
     db.execute("INSERT INTO provider_budget_opening VALUES ('scope','2026-10',5,1,0)")
     db.execute("INSERT INTO provider_budget_attempt VALUES ('attempt','scope','2026-10',1,'pending',NULL,NULL)")
+    db.execute("INSERT INTO provider_budget_attempt VALUES ('settled','scope','2026-10',2,'settled','1','2026-10')")
     db.execute("INSERT INTO followup_consent VALUES ('u',1)")
     db.execute("INSERT INTO followup_pending VALUES (1,'answer','g','c','u','source','v',1,'event',1,2,NULL)")
     db.execute("INSERT INTO followup_spent VALUES ('u','event',1,1,'source')")
     db.execute("INSERT INTO followup_channels VALUES ('c',1)")
 PY
+as_owner "$GENE_PY" - "$BATCH_ROOT/data/controller/gene.sqlite3" > "$MOCK/retained.json" <<'PY_SNAPSHOT'
+import json, sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    tables = ('chat_turns', 'chat_turn_withdrawals', 'provider_budget_opening', 'provider_budget_attempt')
+    data = {table: db.execute('SELECT * FROM '+table+' ORDER BY rowid').fetchall() for table in tables}
+json.dump(data, sys.stdout, sort_keys=True)
+PY_SNAPSHOT
+chmod 644 "$MOCK/retained.json"
+before_purges=$(grep -c 'python - /controller-data/gene.sqlite3 ' "$MOCK/docker.log" || true)
 run 0 rollback-fri 0
+[[ $(grep -c 'python - /controller-data/gene.sqlite3 ' "$MOCK/docker.log" || true) == $((before_purges+1)) ]] || fail 'current DB was not purged exactly once'
+[[ $(stat -c '%d:%i' "$BATCH_ROOT/data/controller/gene.sqlite3") == "$before_db_id" ]] || fail 'current DB file was replaced'
 journal_has done:w5_purge; journal_has done:w5_old_healthy
 [[ ! -e $BATCH_FRI_ROOT/w5-owner.json ]] || fail 'rollback retained W5 owner'
 expect old true down
-as_owner "$GENE_PY" - "$BATCH_ROOT/data/controller/gene.sqlite3" <<'PY' || fail 'purge changed unrelated rows'
-import sqlite3, sys
+python3 - "$ST/w5-original.json" "$BATCH_ROOT" "$BATCH_FRI_ROOT" <<'PY_ORIGINAL' || fail 'original files changed'
+import base64, json, sys
+from pathlib import Path
+bundle = json.load(open(sys.argv[1])); root, fri = map(Path, sys.argv[2:])
+files = {'gene_compose': root/'source/ops/compose.yml', 'fri_compose': root/'source/ops/fri-compose.yml',
+         'gene_env': root/'release.env', 'fri_env': fri/'release.env', 'fri_record': fri/'release.json',
+         'fri_install': fri/'install.json'}
+assert all(path.read_bytes() == base64.b64decode(bundle['files'][key]) for key, path in files.items())
+PY_ORIGINAL
+as_owner "$GENE_PY" - "$BATCH_ROOT/data/controller/gene.sqlite3" "$MOCK/retained.json" <<'PY' || fail 'purge changed unrelated rows'
+import json, sqlite3, sys
 with sqlite3.connect(sys.argv[1]) as db:
     for name in ('followup_consent', 'followup_pending', 'followup_spent', 'followup_channels'):
         assert db.execute('SELECT count(*) FROM '+name).fetchone()[0] == 0
-    for name in ('chat_turns', 'chat_turn_withdrawals', 'provider_budget_opening', 'provider_budget_attempt'):
-        assert db.execute('SELECT count(*) FROM '+name).fetchone()[0] == 1
+    expected = json.load(open(sys.argv[2]))
+    for name, rows in expected.items():
+        assert [list(row) for row in db.execute('SELECT * FROM '+name+' ORDER BY rowid')] == rows
 PY
 before=$(wc -l < "$MOCK/docker.log")
 run 0 rollback-fri 0
 [[ $(grep -c '^done:w5_purge$' "$JOURNAL") == 1 ]] || fail 'repeat purged again'
+[[ $(grep -c 'python - /controller-data/gene.sqlite3 ' "$MOCK/docker.log" || true) == $((before_purges+1)) ]] || fail 'repeat invoked current DB purge'
 ! tail -n +$((before+1)) "$MOCK/docker.log" | grep -Eq '^(start |stop |compose .* up )' || fail 'repeat changed containers'
 at 2026-10-28T04:05:00-07:00
+before_effects=$(grep -Ec '^(stop |start |compose .* (up|stop) )|python -m fri.fri_eval' "$MOCK/docker.log" || true)
 run 1 evals 0
+[[ $(grep -Ec '^(stop |start |compose .* (up|stop) )|python -m fri.fri_eval' "$MOCK/docker.log" || true) == "$before_effects" ]] || fail 'old W5 stage caused effects'
+! grep -q '^start ' "$MOCK/systemctl.log" || fail 'unit start during close or rollback'
 units down
 # A fresh owned attempt closes its window during the first real eval boundary.
 "$H/setup.sh" > "$MOCK.setup.log" 2>&1 || fail 'mock host reset failed'
@@ -137,5 +200,7 @@ journal_has done:w5_old_healthy; journal_has resumed_old
 journal_lacks evals_ran
 [[ ! -e $BATCH_FRI_ROOT/w5-owner.json ]] || fail 'window recovery retained owner'
 [[ $(grep -c 'python -m fri.fri_eval' "$MOCK/docker.log") == 1 ]] || fail 'evals continued after window close'
+! grep -q '^start ' "$MOCK/systemctl.log" || fail 'unit start during window recovery'
+cat "$MOCK/w5-image-boundary.log"
 units down
 finish

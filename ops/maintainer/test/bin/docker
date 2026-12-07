@@ -7,6 +7,7 @@ traversal a bind mount would give, so files it creates get the owner the real co
 give them. Anything this stub does not model is refused, not ignored.
 """
 import json, os, subprocess, sys, tempfile, time, uuid
+from pathlib import Path
 
 M, ROOT = os.environ['MOCK'], os.environ['BATCH_ROOT']
 GENE_PY, OLD_SRC, FRI_PY = os.environ['GENE_PY'], os.environ['OLD_SRC'], os.environ['FRI_PY']
@@ -81,6 +82,26 @@ def kill_batch_shell():
     for shell in reversed(shells):  # the batch shell first, so nothing it runs next survives it
         os.kill(shell, 9)
 
+
+def w5_missing(name):
+    return (os.environ.get('MOCK_W5_CASE') == '1'
+            and not (Path(os.environ['FRI_REPO'])/'src/fri/state'/name).is_file())
+
+
+def w5_boundary(kind, fallback):
+    with open(M+'/w5-image-boundary.log', 'a') as log:
+        log.write(kind+' '+('fallback' if fallback else 'real')+'\n')
+
+
+W5_INIT = """import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    db.execute('CREATE TABLE IF NOT EXISTS followup_consent (user_id TEXT PRIMARY KEY, started REAL NOT NULL)')
+    db.execute('CREATE TABLE IF NOT EXISTS followup_pending (turn_id INTEGER PRIMARY KEY REFERENCES chat_turns(id) ON DELETE CASCADE, answer_key TEXT NOT NULL, guild_id TEXT NOT NULL, channel_id TEXT NOT NULL, user_id TEXT NOT NULL, source_id TEXT NOT NULL, source_version TEXT NOT NULL, revision INTEGER NOT NULL, event TEXT NOT NULL, event_at REAL NOT NULL, expires_at REAL NOT NULL, claim TEXT)')
+    db.execute('CREATE TABLE IF NOT EXISTS followup_spent (user_id TEXT NOT NULL, event TEXT NOT NULL, event_at REAL NOT NULL, spent_at REAL NOT NULL, source_id TEXT NOT NULL, PRIMARY KEY(user_id,event,event_at), UNIQUE(source_id))')
+    db.execute('CREATE TABLE IF NOT EXISTS followup_channels (channel_id TEXT PRIMARY KEY, spent_at REAL NOT NULL)')
+    db.execute('CREATE TABLE IF NOT EXISTS provider_budget_opening (scope TEXT PRIMARY KEY, month TEXT NOT NULL, amount INTEGER NOT NULL, exclusive INTEGER NOT NULL, stopped INTEGER NOT NULL DEFAULT 0)')
+    db.execute('CREATE TABLE IF NOT EXISTS provider_budget_attempt (attempt_id TEXT PRIMARY KEY, scope TEXT NOT NULL, month TEXT NOT NULL, ceiling INTEGER NOT NULL, state TEXT NOT NULL, actual TEXT, billed_month TEXT)')
+"""
 
 def run(rest):
     flags, mounts, env, user, network, i = set(), {}, {}, None, None, 0
@@ -167,6 +188,19 @@ def run(rest):
     if live and command[1:4] == ['-m', 'gene.fri_reply_checks', 'purge']:
         with open(M+'/purges', 'a') as out:
             out.write(' '.join(command)+'\n')
+    if os.environ.get('MOCK_W5_CASE') == '1' and tag.startswith('fri-runtime:'):
+        if command[1:2] == ['-c'] and 'from fri.state.embed import settings_from_env' in command[2]:
+            fallback = w5_missing('embed.py') or w5_missing('fri_followup_store.py')
+            w5_boundary('rehearsal', fallback)
+            if fallback:
+                argv = [GENE_PY, '-c', W5_INIT, env['GENE_DB']]
+        elif script and 'from fri.state.fri_followup_store import purge' in script:
+            fallback = w5_missing('fri_followup_store.py')
+            w5_boundary('purge', fallback)
+            if fallback:
+                script = script.replace('from fri.state.fri_followup_store import purge',
+                    "def purge(db):\n    for name in ('followup_pending', 'followup_consent', 'followup_spent', 'followup_channels'):\n        db.execute('DELETE FROM '+name)")
+                argv[0] = GENE_PY
     result = as_user(user, argv, env, stdin=script.encode() if script is not None else None)
     if (os.environ.get('MOCK_KILL_AFTER_PAUSE') and script and "SET value='true' WHERE key='paused'" in script
             and not os.path.exists(M+'/killed-after-pause')):
@@ -213,8 +247,13 @@ def compose(rest):
             env = env_file(os.environ['FRI_EMBEDDED_ENV']) | {
                 'GENE_DB': ROOT+'/data/controller/gene.sqlite3', 'FRI_DATA': ROOT+'/data/fri',
                 'GENE_FRI_TOKEN': env_file(ROOT+'/secrets/fri.env')['GENE_FRI_TOKEN']}
-            initialized = as_user(owner, [FRI_PY, '-c',
-                'from fri.state.api import create_app; from fri.state.embed import settings_from_env; create_app(settings_from_env())'], env)
+            fallback = w5_missing('embed.py') or w5_missing('provider_budget.py') or w5_missing('fri_followup_store.py')
+            w5_boundary('live', fallback)
+            if fallback:
+                initialized = as_user(owner, [GENE_PY, '-c', W5_INIT, env['GENE_DB']], env)
+            else:
+                initialized = as_user(owner, [FRI_PY, '-c',
+                    'from pathlib import Path; from fri.state.api import create_app; from fri.state.embed import settings_from_env; from fri.state.store import Store; from fri.state.provider_budget import ProviderBudget; s = settings_from_env(); create_app(s); ProviderBudget(Store(Path(s.db)))'], env)
             if initialized.returncode:
                 return initialized.returncode
         tag = os.environ['FRI_RUNTIME_IMAGE'] if embedded else values['FRI_RUNTIME_IMAGE']

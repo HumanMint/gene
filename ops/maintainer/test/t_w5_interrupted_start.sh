@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Interrupted start: classify the old DB writer and preserve the original bundle.
-export MOCK_OLD_G=G MOCK_REAL_FRI_RELEASE=1
+export MOCK_W5_CASE=1 MOCK_OLD_G=G MOCK_REAL_FRI_RELEASE=1
 . "$(dirname "$0")/common.sh"
 PYTHONPATH="$REPO/src" "$GENE_PY" - "$MOCK" "$BATCH_ROOT" "$BATCH_FRI_ROOT" "$OLD_G" "$OLD_F" <<'PY' || fail 'writer-state witness failed'
 import base64, json, os, sys
@@ -375,6 +375,17 @@ PY
 run 1 rollback-fri 0
 journal_lacks done:w5_purge
 journal_lacks intent:w5_old_start
+journal_has intent:rollback
+# All names present with malformed columns still refuse, including on the fallback image.
+as_owner "$GENE_PY" - "$BATCH_ROOT/data/controller/gene.sqlite3" <<'PY_BAD_SCHEMA'
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    for name in ('followup_pending', 'followup_spent', 'followup_channels'):
+        db.execute('CREATE TABLE '+name+' (id INTEGER)')
+PY_BAD_SCHEMA
+run 1 rollback-fri 0
+journal_lacks done:w5_purge
+journal_lacks intent:w5_old_start
 # The old name cannot conceal a recorded new writer renamed elsewhere.
 before_stops=$(grep -c '^stop ' "$MOCK/docker.log" || true)
 python3 - "$MOCK/docker.json" "$JOURNAL" <<'PY'
@@ -401,7 +412,8 @@ PY
 as_owner "$GENE_PY" - "$BATCH_ROOT/data/controller/gene.sqlite3" <<'PY' || fail 'absent schema setup failed'
 import sqlite3, sys
 with sqlite3.connect(sys.argv[1]) as db:
-    db.execute('DROP TABLE followup_consent')
+    for name in ('followup_consent', 'followup_pending', 'followup_spent', 'followup_channels'):
+        db.execute('DROP TABLE '+name)
 PY
 MOCK_W5_OLD_START_FAIL=1 run 1 rollback-fri 0
 journal_has done:w5_purge
@@ -570,4 +582,5 @@ assert log.rindex('start '+controller) < log.index('w5 controller sample failed'
 assert log.index('w5 controller sample passed') < log.index('fri-compose.yml up') < log.index('start '+red)
 assert 'stop '+'8'*64 not in log
 PY
+cat "$MOCK/w5-image-boundary.log"
 finish

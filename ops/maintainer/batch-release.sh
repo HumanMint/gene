@@ -2544,17 +2544,22 @@ batch_lock() {
   flock -n 8 || die "another batch-release command, or one a killed run left behind, still is running; find it with: fuser -v $ROOT/batch-release.lock"
 }
 
-W5_OWNED=0
-if [[ $PHASE != status || -e $FRI_ROOT/w5-owner.json || -L $FRI_ROOT/w5-owner.json ]]; then batch_lock; fi
-if [[ -e $FRI_ROOT/w5-owner.json || -L $FRI_ROOT/w5-owner.json ]]; then
-  lock_fri
-  w5_authority || die 'invalid topology ownership'
-  [[ $PHASE == rollback-fri || $PHASE == status ]] || die 'Fri topology requires journal-owned recovery'
-  W5_OWNED=1
+if [[ $PHASE != rollback-fri && $PHASE != status && ( -e $FRI_ROOT/w5-owner.json || -L $FRI_ROOT/w5-owner.json ) ]]; then
+  die 'Fri topology requires journal-owned recovery'
 fi
 BEFORE_G=$(live_sha "$ROOT/release.env" GENE_RELEASE_SHA) BEFORE_F=$(live_sha "$FRI_ROOT/release.env" FRI_RELEASE_SHA)
 trap 'log_action $?' EXIT
 gate
+W5_OWNED=0
+if [[ $PHASE != status || -e $FRI_ROOT/w5-owner.json || -L $FRI_ROOT/w5-owner.json ]]; then
+  batch_lock
+  if [[ -e $FRI_ROOT/w5-owner.json || -L $FRI_ROOT/w5-owner.json ]]; then
+    lock_fri
+    w5_authority || die 'invalid topology ownership'
+    [[ $PHASE == rollback-fri || $PHASE == status ]] || die 'Fri topology requires journal-owned recovery'
+    W5_OWNED=1
+  fi
+fi
 if [[ $PHASE == status ]]; then
   [[ $W5_OWNED == 1 || ( ! -e $FRI_ROOT/w5-owner.json && ! -L $FRI_ROOT/w5-owner.json ) ]] || die 'Fri topology changed'
   W5_READ_ONLY=1

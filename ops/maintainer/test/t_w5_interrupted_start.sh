@@ -97,6 +97,7 @@ assert release.writer_state(name, image, ident, allow_absent=True) == 'absent'
 PY
 # A synthetic same-Gene attempt reaches the real forward phase and leaves ownership on start.
 "$H/setup.sh" > "$MOCK.setup.log" 2>&1 || fail 'mock host reset failed'
+at 2026-10-28T04:05:00-07:00  # The reset removed the synthetic clock.
 cp "$REPO/ops/fri-embedded.yml" "$BATCH_ROOT/source/ops/fri-embedded.yml"
 BATCH_TARGET_TOPOLOGY=embedded run 0 baseline 0
 PYTHONPATH="$REPO/src" "$GENE_PY" - "$MOCK" "$BATCH_ROOT" "$BATCH_FRI_ROOT" "$ST" "$OLD_G" "$OLD_F" "$F" <<'PY' || fail 'embedded fixture failed'

@@ -167,11 +167,17 @@ db_image() {  # The old runtime image exists before, during and after the switch
 }
 
 db_py() {  # args: Python on stdin, as the DB owner, with only the controller data dir mounted at /data
-  local owner image mode=''
-  if [[ ${W5_READ_ONLY:-0} == 1 ]]; then mode=:ro; else repair_sidecars; fi
+  local owner image
+  local mounts=(-v "$ROOT/data/controller:/data")
+  if [[ ${W5_READ_ONLY:-0} == 1 ]]; then
+    # WAL reads need a writable directory for shared bookkeeping after the last connection closes.
+    mounts+=(-v "$DB:/data/gene.sqlite3:ro")
+  else
+    repair_sidecars
+  fi
   owner=$(db_owner); image=$(db_image)
   docker run -i --rm --network none --user "$owner" --read-only --tmpfs /tmp --cap-drop ALL \
-    --security-opt no-new-privileges:true -v "$ROOT/data/controller:/data$mode" "$image" python - "$@"
+    --security-opt no-new-privileges:true "${mounts[@]}" "$image" python - "$@"
 }
 
 db_copy() {  # dir name: an online copy of the live DB at dir/name, made as the DB owner into a dir they own
@@ -1646,7 +1652,7 @@ FriRelease(fri, root).w5_record(json.loads((stage/'w5-original.json').read_bytes
 PY
 }
 
-w5_preflight() {  # independently check phase-qualified files and DB slot with a read-only mount
+w5_preflight() {  # independently check phase-qualified files and DB slot with a read-only database connection
   local receipt=no env=no at=0 slot strict=${1:-no}
   w5_authority || die 'topology owner changed'
   w5_development_stopped || die 'development masks changed'

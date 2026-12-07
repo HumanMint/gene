@@ -419,13 +419,21 @@ del state['containers']['fri-runtime-1']
 state['containers']['fri-runtime-1'] = state['containers'].pop('renamed-fri')
 json.dump(state, open(path, 'w'))
 PY
-as_owner "$GENE_PY" - "$BATCH_ROOT/data/controller/gene.sqlite3" <<'PY' || fail 'absent schema setup failed'
+controller_db=$BATCH_ROOT/data/controller/gene.sqlite3
+as_owner "$GENE_PY" - "$controller_db" <<'PY' || { fail 'absent schema WAL setup failed'; finish; }
 import sqlite3, sys
-with sqlite3.connect(sys.argv[1]) as db:
+from contextlib import closing
+with closing(sqlite3.connect(sys.argv[1])) as db, db:
+    assert db.execute('PRAGMA journal_mode=WAL').fetchone()[0] == 'wal'
     for name in ('followup_consent', 'followup_pending', 'followup_spent', 'followup_channels'):
         db.execute('DROP TABLE '+name)
 PY
+[[ ! -e $controller_db-wal && ! -e $controller_db-shm ]] || { fail 'WAL sidecars remain after the last writer closed'; finish; }
+before_wal_recovery=$(wc -l < "$MOCK/docker.log")
 MOCK_W5_OLD_START_FAIL=1 run 1 rollback-fri 0
+tail -n +$((before_wal_recovery+1)) "$MOCK/docker.log" |
+  grep -F -- " -v $BATCH_ROOT/data/controller:/data -v $controller_db:/data/gene.sqlite3:ro " >/dev/null ||
+  fail 'WAL recovery did not bind the read-only DB file inside the writable directory'
 journal_has done:w5_purge
 journal_has intent:w5_old_start
 # Simulate interruption after the durable timestamp but before old-start intent.

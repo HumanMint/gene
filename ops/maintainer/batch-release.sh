@@ -1894,17 +1894,21 @@ if (state != 'running' or ident != one('w5:red:') or value.get('sha') != pins['g
 PY
 }
 
+w5_embedded_input() {
+  PYTHONPATH="$ROOT/source/src" "$ROOT/venv/bin/python" - "$FRI_ROOT" "$ROOT" <<'PY'
+import sys
+from gene.fri_release import FriRelease
+FriRelease(sys.argv[1], sys.argv[2]).embedded_input()
+PY
+}
+
 w5_forward() {
   prepare_embedded_original  # retains both locks
   local ids controller red fri expected runtime_image
   expected=$(jget "$MANIFEST" new.fri.id)
   runtime_image=$(jget "$MANIFEST" old.runtime.id)
   [[ $(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$expected") == "$F" ]] || die 'new Fri revision changed'
-  PYTHONPATH="$ROOT/source/src" "$ROOT/venv/bin/python" - "$FRI_ROOT" "$ROOT" <<'PY' || die 'embedded private input refused'
-import sys
-from gene.fri_release import FriRelease
-FriRelease(sys.argv[1], sys.argv[2]).embedded_input()
-PY
+  w5_embedded_input || die 'embedded private input refused'
   ids=$(w5_observe running) || die 'old identities are not running'
   read -r controller red fri <<< "$ids"
   w5_development_stopped || die 'development state changed'
@@ -1928,7 +1932,7 @@ PY
   W5_OWNED=1
   [[ $(w5_observe running "$controller" "$red" "$fri") == "$ids" ]] || die 'old identities changed'
   w5_db_owner; w5_development_stopped || die 'development state changed'
-  PYTHONPATH="$ROOT/source/src" "$ROOT/venv/bin/python" -c 'import sys; from gene.fri_release import FriRelease; FriRelease(sys.argv[1], sys.argv[2]).embedded_input()' "$FRI_ROOT" "$ROOT" || die 'embedded input changed'
+  w5_embedded_input || die 'embedded input changed'
   open_for 'the first embedded stop'
   mark "w5:old:$controller:$red:$fri"
   mark intent:w5_first_stop
@@ -1937,11 +1941,7 @@ PY
   w5_observe stopped "$controller" "$red" "$fri" > /dev/null || die 'old containers not positively stopped'
   w5_db_owner
   mark done:w5_old_stopped
-  PYTHONPATH="$ROOT/source/src" "$ROOT/venv/bin/python" - "$FRI_ROOT" "$ROOT" <<'PY' || die 'embedded private input changed'
-import sys
-from gene.fri_release import FriRelease
-FriRelease(sys.argv[1], sys.argv[2]).embedded_input()
-PY
+  w5_embedded_input || die 'embedded private input changed'
   PYTHONPATH="$ROOT/source/src" "$ROOT/venv/bin/python" - "$FRI_ROOT" "$ROOT" "$F" <<'PY' || die 'cannot prepare Fri pins'
 import sys
 from gene.fri_release import FriRelease

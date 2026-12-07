@@ -2,7 +2,7 @@
 # Interrupted start: classify the old DB writer and preserve the original bundle.
 export MOCK_W5_CASE=1 MOCK_OLD_G=G MOCK_REAL_FRI_RELEASE=1
 . "$(dirname "$0")/common.sh"
-PYTHONPATH="$REPO/src" "$GENE_PY" - "$MOCK" "$BATCH_ROOT" "$BATCH_FRI_ROOT" "$OLD_G" "$OLD_F" <<'PY' || fail 'writer-state witness failed'
+PYTHONPATH="$REPO/src" "$GENE_PY" - "$MOCK" "$BATCH_ROOT" "$BATCH_FRI_ROOT" "$OLD_G" "$OLD_F" <<'PY' || { fail 'writer-state witness failed'; finish; }
 import base64, json, os, sys
 from pathlib import Path
 from gene.fri_release import FriRelease
@@ -206,16 +206,17 @@ refused()
 assert release.writer_state(name, image, ident, allow_absent=True) == 'absent'
 PY
 # A synthetic same-Gene attempt reaches the real forward phase and leaves ownership on start.
-"$H/setup.sh" > "$MOCK.setup.log" 2>&1 || fail 'mock host reset failed'
+"$H/setup.sh" > "$MOCK.setup.log" 2>&1 || { cat "$MOCK.setup.log"; fail 'mock host reset failed'; finish; }
 at 2026-10-28T04:05:00-07:00  # The reset removed the synthetic clock.
-cp "$REPO/ops/fri-embedded.yml" "$BATCH_ROOT/source/ops/fri-embedded.yml"
-as_owner "$GENE_PY" - "$BATCH_ROOT/data/controller/gene.sqlite3" <<'PY' || fail 'absent active-slot setup failed'
+cp "$REPO/ops/fri-embedded.yml" "$BATCH_ROOT/source/ops/fri-embedded.yml" || { fail 'W5 overlay setup'; finish; }
+as_owner "$GENE_PY" - "$BATCH_ROOT/data/controller/gene.sqlite3" <<'PY' || { fail 'absent active-slot setup failed'; finish; }
 import sqlite3, sys
 with sqlite3.connect(sys.argv[1]) as db:
     db.execute("DELETE FROM settings WHERE key='fri_active_sha'")
 PY
 BATCH_TARGET_TOPOLOGY=embedded run 0 baseline 0
-PYTHONPATH="$REPO/src" "$GENE_PY" - "$MOCK" "$BATCH_ROOT" "$BATCH_FRI_ROOT" "$ST" "$OLD_G" "$OLD_F" "$F" <<'PY' || fail 'embedded fixture failed'
+(( FAILED == 0 )) || finish
+PYTHONPATH="$REPO/src" "$GENE_PY" - "$MOCK" "$BATCH_ROOT" "$BATCH_FRI_ROOT" "$ST" "$OLD_G" "$OLD_F" "$F" <<'PY' || { fail 'embedded fixture failed'; finish; }
 import json, os, sys
 from pathlib import Path
 mock, root, fri, stage = map(Path, sys.argv[1:5])
@@ -257,7 +258,7 @@ printf 'GENE_WORKER_TOKEN=synthetic-forbidden\n' >> "$BATCH_FRI_ROOT/embedded.en
 run 1 fri 0
 [[ ! -e $BATCH_FRI_ROOT/w5-owner.json ]] || fail 'invalid private input claimed ownership'
 sed -i '$d' "$BATCH_FRI_ROOT/embedded.env"
-python3 - "$BATCH_FRI_ROOT" "$ST" <<'PY' || fail 'owner fixture failed'
+python3 - "$BATCH_FRI_ROOT" "$ST" <<'PY' || { fail 'owner fixture failed'; finish; }
 import json, sys
 from pathlib import Path
 root, stage = map(Path, sys.argv[1:])
@@ -277,11 +278,17 @@ run 1 fri 0
 rm "$BATCH_FRI_ROOT/w5-owner.json"
 MOCK_WRITER_INSPECT_FAIL=1 run 1 fri 0
 [[ ! -e $BATCH_FRI_ROOT/w5-owner.json ]] || fail 'inspect failure claimed ownership'
-MOCK_W5_START_FAIL=1 run 1 fri 0
-journal_has intent:w5_first_stop
-journal_has done:w5_old_stopped
-journal_has intent:w5_embedded_start
-[[ -f $BATCH_FRI_ROOT/w5-owner.json ]] || fail 'missing topology ownership'
+(( FAILED == 0 )) || finish
+before_start=$(wc -l < "$MOCK/docker.log")
+MOCK_W5_START_FAIL=1 run 1 fri 15
+(( FAILED == 0 )) || finish
+for checkpoint in intent:w5_first_stop done:w5_old_stopped intent:w5_embedded_start; do
+  journal_has "$checkpoint"
+  (( FAILED == 0 )) || finish
+done
+tail -n +$((before_start+1)) "$MOCK/docker.log" | grep -F 'fri-embedded.yml up -d --no-deps --pull never --force-recreate runtime' >/dev/null ||
+  { fail 'embedded Compose did not reach the injected failure'; finish; }
+[[ -f $BATCH_FRI_ROOT/w5-owner.json ]] || { fail 'missing topology ownership'; finish; }
 w5_effect_count() {
   grep -Ec '^(stop |start |compose .* (up|stop) )|python - /controller-data/gene\.sqlite3' "$MOCK/docker.log" || true
 }

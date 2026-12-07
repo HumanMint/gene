@@ -4,9 +4,9 @@ export MOCK_W5_CASE=1 MOCK_OLD_G=G MOCK_REAL_FRI_RELEASE=1 MOCK_W5_ROUNDTRIP=1
 . "$(dirname "$0")/common.sh"
 
 prepare_w5() {
-  cp "$REPO/ops/fri-embedded.yml" "$REPO/ops/red-embedded.yml" "$BATCH_ROOT/source/ops/"
+  cp "$REPO/ops/fri-embedded.yml" "$REPO/ops/red-embedded.yml" "$BATCH_ROOT/source/ops/" || { fail 'W5 overlay setup'; finish; }
   touch "$MOCK/masked"; : > "$MOCK/units"
-  python3 - "$MOCK" "$BATCH_ROOT" "$BATCH_FRI_ROOT" "$OLD_G" "$OLD_F" <<'PY' || fail 'W5 fixture setup'
+  python3 - "$MOCK" "$BATCH_ROOT" "$BATCH_FRI_ROOT" "$OLD_G" "$OLD_F" <<'PY' || { fail 'W5 fixture setup'; finish; }
 import json, os, sys
 from pathlib import Path
 mock, root, fri = map(Path, sys.argv[1:4]); old_g, old_f = sys.argv[4:]
@@ -33,10 +33,19 @@ os.chmod(fri/'embedded.env', 0o600)
 PY
 }
 forward_w5() {
+  local phase checkpoint
   BATCH_TARGET_TOPOLOGY=embedded run 0 baseline 0
-  upload; run 0 stage 0; run 0 rehearse 0; run 0 drain 0; run 0 gene 0; run 0 fri 0
-  journal_has staged; journal_has rehearsed; journal_has done:w5_receipt; journal_has fri_switched
-  [[ -f $BATCH_FRI_ROOT/w5-owner.json ]] || fail 'missing W5 owner'
+  (( FAILED == 0 )) || finish
+  upload || { fail 'W5 archive upload'; finish; }
+  for phase in stage rehearse drain gene fri; do
+    run 0 "$phase" 0
+    (( FAILED == 0 )) || finish
+  done
+  for checkpoint in staged rehearsed done:w5_receipt fri_switched; do
+    journal_has "$checkpoint"
+    (( FAILED == 0 )) || finish
+  done
+  [[ -f $BATCH_FRI_ROOT/w5-owner.json ]] || { fail 'missing W5 owner'; finish; }
 }
 
 compose_images() {
@@ -224,7 +233,7 @@ run 1 evals 0
 ! grep -q '^start ' "$MOCK/systemctl.log" || fail 'unit start during close or rollback'
 units down
 # A fresh owned attempt closes its window during the first real eval boundary.
-"$H/setup.sh" > "$MOCK.setup.log" 2>&1 || fail 'mock host reset failed'
+"$H/setup.sh" > "$MOCK.setup.log" 2>&1 || { cat "$MOCK.setup.log"; fail 'mock host reset failed'; finish; }
 at 2026-10-28T04:05:00-07:00
 prepare_w5
 forward_w5

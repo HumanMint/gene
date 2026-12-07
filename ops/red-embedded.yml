@@ -1,0 +1,4 @@
+services:
+  red:
+    environment:
+      GENE_CONTROLLER_URL: http://embedded-controller:8787

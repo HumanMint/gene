@@ -179,10 +179,11 @@ def compose(rest):
     project = rest[rest.index('--project-name')+1]
     values = env_file(rest[rest.index('--env-file')+1])
     action_at = rest.index('-f')
-    embedded = False
+    embedded = red_embedded = False
     while action_at < len(rest) and rest[action_at] == '-f':
         compose_file = rest[action_at+1]
         embedded |= compose_file.endswith('/fri-embedded.yml')
+        red_embedded |= compose_file.endswith('/red-embedded.yml')
         if not os.path.isfile(compose_file):
             refuse('compose file missing '+compose_file)
         action_at += 2
@@ -239,7 +240,9 @@ def compose(rest):
             h = json.load(open(ROOT+'/data/red/gene-health.json'))
             h.update(sha=sha, at=time.time(), guild_connected=not broken, controls_running=True)
             json.dump(h, open(ROOT+'/data/red/gene-health.json', 'w'))
-        st['containers'][names[s]] = {'image': image, 'running': True, 'health': health}
+        st['containers'][names[s]] = {'image': image, 'running': True, 'health': health,
+                                    'id': ('c' if red_embedded else 'b' if s == 'red' else 'a')*64, 'status': 'running',
+                                    'restarting': False, 'red_embedded': red_embedded}
     save()
     if os.environ.get('MOCK_SLOW_UP'):
         open(M+'/up-finished', 'w').close()
@@ -301,6 +304,10 @@ elif args[0] == 'inspect':
     mounts = c.get('mounts', [])
     if actual == 'gene-controller-1':
         mounts = [{'Destination': '/data', 'Source': ROOT+'/data/controller', 'Type': 'bind', 'RW': True}]
+    elif actual == 'gene-red-1':
+        sha = env_file(ROOT+'/release.env')['GENE_RELEASE_SHA']
+        mounts = [{'Destination': '/data', 'Source': ROOT+'/data/red', 'Type': 'bind', 'RW': True},
+                  {'Destination': '/app/cogs', 'Source': ROOT+'/releases/'+sha+'/cogs', 'Type': 'bind', 'RW': False}]
     elif actual == 'fri-runtime-1' or c.get('embedded'):
         mounts = [{'Destination': '/data', 'Source': ROOT+'/data/fri', 'Type': 'bind', 'RW': True},
                   {'Destination': '/auth', 'Source': ROOT+'/data/fri-auth', 'Type': 'bind', 'RW': True}]
@@ -310,6 +317,14 @@ elif args[0] == 'inspect':
         project = 'fri' if actual.startswith('fri-') or c.get('embedded') else 'gene'
         service = 'runtime' if actual == 'fri-runtime-1' or c.get('embedded') else actual.removeprefix('gene-').removesuffix('-1')
         print(json.dumps([c['image'], project, service, mounts]))
+        sys.exit(0)
+    if fmt.startswith('[{{json .Config.Cmd}}'):
+        base = ROOT+'/source/ops/compose.yml'
+        files = base+(','+ROOT+'/source/ops/red-embedded.yml' if c.get('red_embedded') else '')
+        print(json.dumps([['python', '-m', 'gene.runtime'], mounts, {'gene': {}}, 'gene', 'red', files]))
+        sys.exit(0)
+    if fmt.startswith('{{range .Config.Env}}'):
+        print('GENE_CONTROLLER_URL=http://'+('embedded-controller' if c.get('red_embedded') else 'controller')+':8787')
         sys.exit(0)
     if fmt.startswith('[{{json .State.Health.Status}},['):
         from datetime import datetime, timedelta, timezone

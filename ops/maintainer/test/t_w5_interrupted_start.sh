@@ -18,6 +18,8 @@ name = 'gene-controller-1'
 image = 'sha256:'+'a'*64
 data['images']['gene-runtime:'+old_gene]['id'] = image
 data['containers']['gene-red-1']['image'] = image
+data['images']['fri-runtime:'+'3'*40]['id'] = 'sha256:'+'9'*64
+data['containers']['fri-legacy-1']['image'] = 'sha256:'+'9'*64
 fri_image = 'sha256:'+'c'*64
 data['containers']['fri-runtime-1']['image'] = fri_image
 for container in (data['containers']['gene-red-1'], data['containers']['fri-runtime-1']):
@@ -66,6 +68,59 @@ files = {'gene_compose': gene/'source/ops/compose.yml', 'fri_compose': gene/'sou
 assert {key: base64.b64decode(value) for key, value in snapshot['files'].items()} == {
     key: file.read_bytes() for key, file in files.items()}
 assert bundle.stat().st_mode & 0o777 == 0o600
+# Receipt file transitions preserve the exact original bytes and refuse unrelated content.
+old_record = release.record.read_bytes()
+pins = {'fri': 'f'*40, 'old_fri': old_fri}
+try:
+    release.w5_record(snapshot, pins, mock, 123, 'new', False)
+except ValueError:
+    pass
+else:
+    raise AssertionError('receipt write accepted without transition intent')
+release.w5_record(snapshot, pins, mock, 123, 'new', True)
+assert json.loads(release.record.read_bytes())['sha'] == 'f'*40
+try:
+    release.w5_record(snapshot, pins, mock, 123, 'check', False)
+except ValueError:
+    pass
+else:
+    raise AssertionError('new receipt accepted outside transition')
+release.record.write_text('{"sha":"unrelated"}')
+try:
+    release.w5_record(snapshot, pins, mock, 123, 'old', True)
+except ValueError:
+    pass
+else:
+    raise AssertionError('unrelated Fri receipt accepted')
+release.record.write_text(json.dumps({'sha': 'f'*40, 'previous': old_fri, 'legacy_sha': None, 'backup': str(mock), 'at': 123}))
+release.w5_record(snapshot, pins, mock, 123, 'old', True)
+assert release.record.read_bytes() == old_record
+# The post-stop, pre-start gap permits the candidate env; earlier and old-start phases do not.
+old_env = release.env.read_bytes()
+release.env.write_bytes(release.environment(pins['fri']))
+release.w5_inputs(snapshot, pins, mock, 0, False, True)
+try:
+    release.w5_inputs(snapshot, pins, mock, 0, False, False)
+except ValueError:
+    pass
+else:
+    raise AssertionError('candidate pins accepted outside the stopped-old gap')
+release.env.write_bytes(old_env)
+# An authorized absent Red is restored through the real helper and its Compose boundary.
+red_before = data['containers'].pop('gene-red-1')
+path.write_text(json.dumps(data))
+restore_journal = mock/'red-restore-journal'
+restore_journal.write_text('intent:w5_old_start\n')
+restore_pins = {'gene': old_gene, 'fri': 'f'*40, 'old_fri': old_fri,
+                'old': {'runtime': {'id': image}, 'fri': {'id': fri_image}},
+                'new': {'fri': {'id': 'sha256:'+'f'*64}}}
+release.recovery_restore(snapshot, restore_pins, 0, True, allow_red=True, journal=restore_journal)
+assert 'intent:w5_red_restore\n' in restore_journal.read_text()
+assert 'w5:red_restored:' in restore_journal.read_text()
+data = json.loads(path.read_text())
+data['containers']['gene-red-1'] = red_before
+path.write_text(json.dumps(data))
+writer = data['containers'][name]
 # Retry on both sides of recording the manifest digest, without replacing the original.
 assert prepare() == prepare(digest) == digest
 assert bundle.read_bytes() == saved
@@ -99,6 +154,11 @@ PY
 "$H/setup.sh" > "$MOCK.setup.log" 2>&1 || fail 'mock host reset failed'
 at 2026-10-28T04:05:00-07:00  # The reset removed the synthetic clock.
 cp "$REPO/ops/fri-embedded.yml" "$BATCH_ROOT/source/ops/fri-embedded.yml"
+as_owner "$GENE_PY" - "$BATCH_ROOT/data/controller/gene.sqlite3" <<'PY' || fail 'absent active-slot setup failed'
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    db.execute("DELETE FROM settings WHERE key='fri_active_sha'")
+PY
 BATCH_TARGET_TOPOLOGY=embedded run 0 baseline 0
 PYTHONPATH="$REPO/src" "$GENE_PY" - "$MOCK" "$BATCH_ROOT" "$BATCH_FRI_ROOT" "$ST" "$OLD_G" "$OLD_F" "$F" <<'PY' || fail 'embedded fixture failed'
 import json, os, sys
@@ -167,6 +227,39 @@ journal_has intent:w5_first_stop
 journal_has done:w5_old_stopped
 journal_has intent:w5_embedded_start
 [[ -f $BATCH_FRI_ROOT/w5-owner.json ]] || fail 'missing topology ownership'
+w5_effect_count() {
+  grep -Ec '^(stop |start |compose .* (up|stop) )|python - /controller-data/gene\.sqlite3' "$MOCK/docker.log" || true
+}
+# Receipt and DB-slot drift must refuse before service, purge, or pin effects.
+cp "$BATCH_FRI_ROOT/release.json" "$MOCK/original-receipt"
+printf '{"sha":"unrelated"}\n' > "$BATCH_FRI_ROOT/release.json"
+before_effects=$(w5_effect_count)
+before_env=$(sha256sum "$BATCH_FRI_ROOT/release.env")
+before_receipt=$(sha256sum "$BATCH_FRI_ROOT/release.json")
+before_db=$(sha256sum "$BATCH_ROOT/data/controller/gene.sqlite3")
+run 1 rollback-fri 0
+[[ $(w5_effect_count) == "$before_effects" ]] || fail 'receipt drift caused a service or purge effect'
+[[ $(sha256sum "$BATCH_FRI_ROOT/release.env") == "$before_env" ]] || fail 'receipt drift changed Fri pins'
+[[ $(sha256sum "$BATCH_FRI_ROOT/release.json") == "$before_receipt" ]] || fail 'receipt drift changed the receipt'
+[[ $(sha256sum "$BATCH_ROOT/data/controller/gene.sqlite3") == "$before_db" ]] || fail 'receipt drift changed the database'
+cp "$MOCK/original-receipt" "$BATCH_FRI_ROOT/release.json"
+as_owner "$GENE_PY" - "$BATCH_ROOT/data/controller/gene.sqlite3" <<'PY' || fail 'slot drift setup failed'
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    db.execute("INSERT INTO settings VALUES ('fri_active_sha', ?)", ('f'*40,))
+PY
+before_db=$(sha256sum "$BATCH_ROOT/data/controller/gene.sqlite3")
+before_receipt=$(sha256sum "$BATCH_FRI_ROOT/release.json")
+run 1 rollback-fri 0
+[[ $(w5_effect_count) == "$before_effects" ]] || fail 'slot drift caused a service or purge effect'
+[[ $(sha256sum "$BATCH_FRI_ROOT/release.env") == "$before_env" ]] || fail 'slot drift changed Fri pins'
+[[ $(sha256sum "$BATCH_FRI_ROOT/release.json") == "$before_receipt" ]] || fail 'slot drift changed the receipt'
+[[ $(sha256sum "$BATCH_ROOT/data/controller/gene.sqlite3") == "$before_db" ]] || fail 'slot drift changed the database'
+as_owner "$GENE_PY" - "$BATCH_ROOT/data/controller/gene.sqlite3" <<'PY' || fail 'slot drift reset failed'
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    db.execute("DELETE FROM settings WHERE key='fri_active_sha'")
+PY
 # A renamed or additional plausible writer must refuse before any stop or purge.
 before_stops=$(grep -c '^stop ' "$MOCK/docker.log" || true)
 before_db=$(sha256sum "$BATCH_ROOT/data/controller/gene.sqlite3")
@@ -200,10 +293,6 @@ state = json.load(open(path))
 del state['containers']['extra-fri']
 json.dump(state, open(path, 'w'))
 PY
-
-w5_effect_count() {
-  grep -Ec '^(stop |start |compose .* (up|stop) )|python - /controller-data/gene\.sqlite3' "$MOCK/docker.log" || true
-}
 
 reporting_mount() {
   python3 - "$MOCK/docker.json" "$1" "$2" <<'PY'
@@ -269,6 +358,52 @@ before_starts=$(grep -c '^start ' "$MOCK/docker.log" || true)
 before_db=$(sha256sum "$BATCH_ROOT/data/controller/gene.sqlite3")
 before_pins=$(sha256sum "$BATCH_FRI_ROOT/release.env")
 before_effects=$(w5_effect_count)
+# After durable old-start intent, candidate pins and receipt are independently refused.
+cp "$BATCH_FRI_ROOT/release.env" "$MOCK/old-start-env"
+cp "$BATCH_FRI_ROOT/release.json" "$MOCK/old-start-record"
+PYTHONPATH="$REPO/src" "$GENE_PY" - "$BATCH_FRI_ROOT" "$BATCH_ROOT" "$F" <<'PY'
+import sys
+from gene.fri_release import FriRelease
+release = FriRelease(sys.argv[1], sys.argv[2])
+release.env.write_bytes(release.environment(sys.argv[3]))
+PY
+candidate_env=$(sha256sum "$BATCH_FRI_ROOT/release.env")
+before_receipt=$(sha256sum "$BATCH_FRI_ROOT/release.json")
+run 1 rollback-fri 0
+[[ $(w5_effect_count) == "$before_effects" ]] || fail 'candidate pins after old-start caused an effect'
+[[ $(sha256sum "$BATCH_FRI_ROOT/release.env") == "$candidate_env" ]] || fail 'candidate pins were rewritten on refusal'
+[[ $(sha256sum "$BATCH_FRI_ROOT/release.json") == "$before_receipt" ]] || fail 'candidate pins changed the receipt'
+[[ $(sha256sum "$BATCH_ROOT/data/controller/gene.sqlite3") == "$before_db" ]] || fail 'candidate pins changed the database'
+cp "$MOCK/old-start-env" "$BATCH_FRI_ROOT/release.env"
+python3 - "$BATCH_FRI_ROOT/release.json" "$ST" "$F" "$OLD_F" <<'PY'
+import json, sys
+path, stage, target, old = sys.argv[1:]
+open(path, 'w').write(json.dumps({'sha': target, 'previous': old, 'legacy_sha': None, 'backup': stage, 'at': 0}))
+PY
+candidate_receipt=$(sha256sum "$BATCH_FRI_ROOT/release.json")
+run 1 rollback-fri 0
+[[ $(w5_effect_count) == "$before_effects" ]] || fail 'candidate receipt after old-start caused an effect'
+[[ $(sha256sum "$BATCH_FRI_ROOT/release.env") == "$before_pins" ]] || fail 'candidate receipt changed Fri pins'
+[[ $(sha256sum "$BATCH_FRI_ROOT/release.json") == "$candidate_receipt" ]] || fail 'candidate receipt was rewritten on refusal'
+[[ $(sha256sum "$BATCH_ROOT/data/controller/gene.sqlite3") == "$before_db" ]] || fail 'candidate receipt changed the database'
+cp "$MOCK/old-start-record" "$BATCH_FRI_ROOT/release.json"
+python3 - "$JOURNAL" <<'PY'
+from pathlib import Path
+import sys
+path = Path(sys.argv[1])
+lines = path.read_text().splitlines()
+at = lines.index('done:w5_purge')
+lines[at:at] = ['done:w5_embedded_healthy', 'intent:w5_red_rebind']
+lines += ['intent:w5_red_restore', 'w5:red_restored:'+'0'*63+'7']
+path.write_text('\n'.join(lines)+'\n')
+PY
+before_receipt=$(sha256sum "$BATCH_FRI_ROOT/release.json")
+run 1 rollback-fri 0
+[[ $(w5_effect_count) == "$before_effects" ]] || fail 'restored Red identity drift caused an effect'
+[[ $(sha256sum "$BATCH_FRI_ROOT/release.env") == "$before_pins" ]] || fail 'restored Red identity drift changed Fri pins'
+[[ $(sha256sum "$BATCH_FRI_ROOT/release.json") == "$before_receipt" ]] || fail 'restored Red identity drift changed the receipt'
+[[ $(sha256sum "$BATCH_ROOT/data/controller/gene.sqlite3") == "$before_db" ]] || fail 'restored Red identity drift changed the database'
+sed -i '/^done:w5_embedded_healthy$/d; /^intent:w5_red_rebind$/d; /^intent:w5_red_restore$/d; /^w5:red_restored:/d' "$JOURNAL"
 reporting_mount volume "$BATCH_ROOT/data/controller/gene.sqlite3-wal" || fail 'sidecar mount setup failed'
 run 1 rollback-fri 0
 [[ $(w5_effect_count) == "$before_effects" ]] || fail 'overlapping volume caused an old-start retry effect'

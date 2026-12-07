@@ -28,6 +28,23 @@ printf 'server:\n  port: 2333\nlavalink:\n  server:\n    password: do-not-print\
 echo '{"FRI_ENV_FILE": "/srv/gene/secrets/fri.env", "FRI_DATA_DIR": "/srv/gene/data/fri"}' > "$MOCK/fri-env-template.json"
 printf 'FRI_RELEASE_SHA=%s\nFRI_RUNTIME_IMAGE=fri-runtime:%s\nFRI_ENV_FILE=/srv/gene/secrets/fri.env\nFRI_DATA_DIR=/srv/gene/data/fri\n' \
   "$OLD_F" "$OLD_F" > "$FR/release.env"
+if [[ ${MOCK_REAL_FRI_RELEASE:-} == 1 ]]; then
+  mkdir -p "$R/data/fri-auth"
+  printf 'GENE_GUILD_ID=444\n' > "$R/secrets/fri.env"
+  PYTHONPATH="$REPO/src" "$GENE_PY" - "$MOCK" "$R" "$FR" "$OLD_F" <<'PYSETUP'
+import json, sys
+from pathlib import Path
+from gene.fri_release import FriRelease
+mock, root, fri = (Path(p).resolve() for p in sys.argv[1:4])
+assert root.is_relative_to(mock) and fri.is_relative_to(mock)
+config = {'env_file': str(root/'secrets/fri.env'), 'data_dir': str(root/'data/fri'),
+          'auth_dir': str(root/'data/fri-auth'), 'network': 'gene',
+          'controller_url': 'http://controller:8000', 'legacy_container': ''}
+assert all(Path(config[k]).resolve().is_relative_to(mock) for k in ('env_file', 'data_dir', 'auth_dir'))
+(fri/'install.json').write_text(json.dumps(config))
+(fri/'release.env').write_bytes(FriRelease(fri, root).environment(sys.argv[4]))
+PYSETUP
+fi
 echo "{\"sha\": \"$OLD_F\", \"previous\": null}" > "$FR/release.json"
 echo red-state > "$R/data/red/settings.json"
 now=$(date +%s)

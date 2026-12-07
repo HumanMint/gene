@@ -17,6 +17,25 @@ import time
 ROOT, FRI = os.environ['BATCH_ROOT'], os.environ['BATCH_FRI_ROOT']
 assert sys.argv[1:3] == ['-m', 'gene.fri_release'], sys.argv
 sha = sys.argv[3]
+if os.environ.get('MOCK_REAL_FRI_RELEASE') == '1':
+    from pathlib import Path
+    import shutil
+
+    mock = Path(os.environ['MOCK']).resolve()
+    root, fri = Path(ROOT).resolve(), Path(FRI).resolve()
+    assert root.is_relative_to(mock) and fri.is_relative_to(mock)
+    repo = Path(os.environ['GENE_PY']).parent.parent.parent
+    assert Path(shutil.which('docker')).resolve() == (repo/'ops/maintainer/test/bin/docker').resolve()
+    os.environ['PYTHONPATH'] = str(repo/'src')
+    os.execv(os.environ['GENE_PY'], [os.environ['GENE_PY'], '-c', '''
+import sys, time
+from pathlib import Path
+from gene import maintenance, fri_release
+base, set_at = map(float, Path(sys.argv[1]).read_text().split())
+maintenance.clock = lambda: base + time.time() - set_at
+sys.argv = ['gene.fri_release', sys.argv[2], '--root', sys.argv[3], '--gene-root', sys.argv[4]]
+fri_release.main()
+''', str(mock/'clock'), sha, str(fri), str(root)])
 template = json.load(open(os.environ['MOCK']+'/fri-env-template.json'))
 DB = ROOT+'/data/controller/gene.sqlite3'
 

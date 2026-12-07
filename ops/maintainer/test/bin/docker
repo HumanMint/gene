@@ -178,10 +178,12 @@ def run(rest):
 def compose(rest):
     project = rest[rest.index('--project-name')+1]
     values = env_file(rest[rest.index('--env-file')+1])
-    compose_file = rest[rest.index('-f')+1]
-    if not os.path.isfile(compose_file):
-        refuse('compose file missing '+compose_file)
-    action_at = rest.index('-f')+2
+    action_at = rest.index('-f')
+    while action_at < len(rest) and rest[action_at] == '-f':
+        compose_file = rest[action_at+1]
+        if not os.path.isfile(compose_file):
+            refuse('compose file missing '+compose_file)
+        action_at += 2
     action, rest = rest[action_at], rest[action_at+1:]
     services = [a for a in rest if not a.startswith('-')]
     allowed = {'gene': {'controller', 'red'}, 'fri': {'runtime'}}[project]
@@ -266,7 +268,9 @@ elif args[0] == 'inspect':
     if not c:
         sys.exit(1)
     heartbeat()
-    if '.State.Running' in fmt:
+    if fmt == '{{json .State}}':
+        print(json.dumps({'Running': c['running'], 'Health': {'Status': c['health']}}))
+    elif '.State.Running' in fmt:
         print('true' if c['running'] else 'false')
     elif '.State.Health' in fmt:
         print(c['health'] if c['running'] else 'unhealthy')

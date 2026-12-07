@@ -1,10 +1,11 @@
 # shellcheck shell=bash
 # A release that changes only Fri, with Gene live at G: nothing of Gene's is uploaded, built, stopped or
 # downgraded. Then rollback-fri after it shipped (an eval the owner didn't like, say), and resume-old.
-export MOCK_OLD_G=G
+export MOCK_OLD_G=G MOCK_REAL_FRI_RELEASE=1
 . "$(dirname "$0")/common.sh"
 release
 expect new false up
+compgen -G "$BATCH_FRI_ROOT/backups/*/before.json" > /dev/null || fail 'real Fri CLI did not write before.json'
 [[ ! -e $ST/gene.tar ]] || fail 'gene.tar was uploaded'
 ! grep -q -e '-t gene-' -e 'stop red' -e 'stop controller' -e 'controller red' "$MOCK/docker.log" || fail 'a Fri-only release touched Gene'
 run 1 rollback-gene 1

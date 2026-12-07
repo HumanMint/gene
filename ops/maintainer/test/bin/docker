@@ -296,26 +296,42 @@ elif args[0] == 'inspect':
         sys.exit(0)
     if not c:
         sys.exit(1)
+    actual = next(n for n, v in st['containers'].items() if v is c)
+    ports = {'8787/tcp': [{'HostIp': '127.0.0.1', 'HostPort': '8787'}]}
+    mounts = c.get('mounts', [])
+    if actual == 'gene-controller-1':
+        mounts = [{'Destination': '/data', 'Source': ROOT+'/data/controller', 'Type': 'bind', 'RW': True}]
+    elif actual == 'fri-runtime-1' or c.get('embedded'):
+        mounts = [{'Destination': '/data', 'Source': ROOT+'/data/fri', 'Type': 'bind', 'RW': True},
+                  {'Destination': '/auth', 'Source': ROOT+'/data/fri-auth', 'Type': 'bind', 'RW': True}]
+        if c.get('embedded'):
+            mounts.append({'Destination': '/controller-data', 'Source': ROOT+'/data/controller', 'Type': 'bind', 'RW': True})
     if fmt.startswith('[{{json .Image}}'):
-        actual = next(n for n, v in st['containers'].items() if v is c)
-        print(json.dumps([c['image'], 'fri' if actual.startswith('fri-') else 'gene',
-                          'runtime' if actual == 'fri-runtime-1' or c.get('embedded') else actual]))
+        project = 'fri' if actual.startswith('fri-') or c.get('embedded') else 'gene'
+        service = 'runtime' if actual == 'fri-runtime-1' or c.get('embedded') else actual.removeprefix('gene-').removesuffix('-1')
+        print(json.dumps([c['image'], project, service, mounts]))
         sys.exit(0)
-    if fmt.startswith('{{range .State.Health.Log}}'):
+    if fmt.startswith('[{{json .State.Health.Status}},['):
         from datetime import datetime, timedelta, timezone
-        print((datetime.now(timezone.utc)+timedelta(seconds=1)).isoformat())
+        now = datetime.now(timezone.utc)
+        failed = M+'/controller-health-failed'
+        samples = [[0, now.isoformat()]]
+        if os.environ.get('MOCK_W5_HEALTH_SEQUENCE') == '1':
+            first = not os.path.exists(failed)
+            if first:
+                open(failed, 'w').close()
+                samples = [[0, (now-timedelta(milliseconds=1)).isoformat()], [1, now.isoformat()]]
+            with open(M+'/docker.log', 'a') as log:
+                log.write('w5 controller sample '+('failed' if first else 'passed')+'\n')
+        print(json.dumps([c['health'], samples]))
         sys.exit(0)
-    if fmt == '[{{json .Mounts}},{{json .NetworkSettings.Ports}}]':
-        print(json.dumps([[{'Destination': '/data', 'Source': ROOT+'/data/controller', 'RW': True}],
-                          {'8787/tcp': [{'HostIp': '127.0.0.1', 'HostPort': '8787'}]}]))
+    if fmt == '[{{json .Mounts}},{{json .HostConfig.PortBindings}},{{json .NetworkSettings.Ports}}]':
+        configured = c.get('configured_ports', ports)
+        print(json.dumps([mounts, configured, ports if c['running'] else {}]))
         sys.exit(0)
     if fmt in ('{{json .Mounts}}', '[{{json .Mounts}},{{json .NetworkSettings.Networks}},{{json .NetworkSettings.Ports}}]'):
-        mounts = [{'Destination': '/data', 'Source': ROOT+'/data/fri', 'RW': True},
-                  {'Destination': '/auth', 'Source': ROOT+'/data/fri-auth', 'RW': True}]
-        if c.get('embedded'):
-            mounts.append({'Destination': '/controller-data', 'Source': ROOT+'/data/controller', 'RW': True})
-        ports = {'8787/tcp': [{'HostIp': '127.0.0.1', 'HostPort': '8787'}]} if c['running'] else {}
-        print(json.dumps(mounts if fmt == '{{json .Mounts}}' else [mounts, {'gene': {'Aliases': ['embedded-controller']}}, ports]))
+        print(json.dumps(mounts if fmt == '{{json .Mounts}}' else
+                         [mounts, {'gene': {'Aliases': ['embedded-controller']}}, ports if c['running'] else {}]))
         sys.exit(0)
     heartbeat()
     if fmt == '{{json .State}}':

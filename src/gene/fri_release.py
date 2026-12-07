@@ -252,16 +252,32 @@ class FriRelease:
                 raise ValueError('Original container was renamed')
         if new_id and new_id in ids and names.get('fri-runtime-1') != new_id:
             raise ValueError('Embedded writer was renamed')
-        fmt = '[{{json .Image}},{{json (index .Config.Labels "com.docker.compose.project")}},{{json (index .Config.Labels "com.docker.compose.service")}}]'
+        fmt = ('[{{json .Image}},{{json (index .Config.Labels "com.docker.compose.project")}},'
+               '{{json (index .Config.Labels "com.docker.compose.service")}},{{json .Mounts}}]')
+        controller_dir = self.db.parent.resolve()
         metadata = {}
         for name, ident in names.items():
-            image, project, service = json.loads(self.run(['docker', 'inspect', '-f', fmt, ident]))
+            image, project, service, mounts = json.loads(self.run(['docker', 'inspect', '-f', fmt, ident]))
             if (not isinstance(image, str) or not re.fullmatch(r'sha256:[a-f0-9]{64}', image)
-                    or not all(value is None or isinstance(value, str) for value in (project, service))):
+                    or not all(value is None or isinstance(value, str) for value in (project, service))
+                    or not isinstance(mounts, list)):
                 raise ValueError('Invalid container metadata')
             metadata[name] = (image, project, service)
             if (image == pins['new']['fri']['id'] or (project, service) == ('fri', 'runtime')) and name != 'fri-runtime-1':
                 raise ValueError('Additional plausible Fri writer')
+            known = (name == 'gene-controller-1' and ident == original[name]
+                     or name == 'fri-runtime-1' and allow_new and image == pins['new']['fri']['id'])
+            for mount in mounts:
+                if not isinstance(mount, dict) or type(mount.get('RW')) is not bool:
+                    raise ValueError('Invalid container mount')
+                if mount.get('Type') == 'tmpfs':
+                    continue
+                source = mount.get('Source')
+                if mount.get('Type') not in ('bind', 'volume') or not isinstance(source, str) or not Path(source).is_absolute():
+                    raise ValueError('Invalid container mount source')
+                path = Path(source).resolve()
+                if not known and mount['RW'] and (path.is_relative_to(controller_dir) or controller_dir.is_relative_to(path)):
+                    raise ValueError('Unclassified writer has access to the controller database')
         result = {}
         for name in ('gene-controller-1', 'gene-red-1', 'fri-runtime-1'):
             ident = names.get(name)
@@ -280,7 +296,11 @@ class FriRelease:
             else:
                 raise ValueError('Unexpected container identity')
             state, checked = self.writer_state(name, image, ident)
-            if image == pins['new']['fri']['id']:
+            if name == 'gene-controller-1':
+                if metadata[name] != (image, 'gene', 'controller'):
+                    raise ValueError('Old controller service identity changed')
+                self.recovery_controller_isolation(checked, running=state == 'running')
+            elif image == pins['new']['fri']['id']:
                 if metadata[name] != (image, 'fri', 'runtime'):
                     raise ValueError('Embedded Fri service identity changed')
                 if old_start and new_id is None:
@@ -321,29 +341,39 @@ class FriRelease:
                self.recovery_classify(bundle, pins, allow_new, new_id).values()):
             raise ValueError('A writer is still running')
 
-    def recovery_controller_health(self, image, ident):
-        fmt = '[{{json .Mounts}},{{json .NetworkSettings.Ports}}]'
-        mounts, ports = json.loads(self.run(['docker', 'inspect', '-f', fmt, ident]))
-        expected = str((self.gene/'data/controller').resolve())
-        if (not isinstance(mounts, list) or len(mounts) != 1 or mounts[0].get('Destination') != '/data'
-                or mounts[0].get('Source') != expected or mounts[0].get('RW') is not True
-                or ports.get('8787/tcp') != [{'HostIp': '127.0.0.1', 'HostPort': '8787'}]):
+    def recovery_controller_isolation(self, ident, *, running):
+        fmt = '[{{json .Mounts}},{{json .HostConfig.PortBindings}},{{json .NetworkSettings.Ports}}]'
+        mounts, configured, effective = json.loads(self.run(['docker', 'inspect', '-f', fmt, ident]))
+        expected = str(self.db.parent.resolve())
+        ports = {'8787/tcp': [{'HostIp': '127.0.0.1', 'HostPort': '8787'}]}
+        if (not isinstance(mounts, list) or len(mounts) != 1 or not isinstance(mounts[0], dict)
+                or mounts[0].get('Destination') != '/data'
+                or mounts[0].get('Type') != 'bind' or mounts[0].get('Source') != expected or mounts[0].get('RW') is not True
+                or configured != ports or (running and effective != ports)):
             raise ValueError('Old controller isolation changed')
+
+    def recovery_controller_health(self, image, ident):
+        self.recovery_controller_isolation(ident, running=True)
         observed, deadline = time.time(), time.monotonic()+120
+        fmt = ('[{{json .State.Health.Status}},[{{range $i, $sample := .State.Health.Log}}{{if $i}},{{end}}'
+               '[{{json $sample.ExitCode}},{{json $sample.End}}]{{end}}]]')
         while time.monotonic() < deadline:
             if self.writer_state('gene-controller-1', image, ident) != ('running', ident):
                 raise ValueError('Old controller identity changed')
-            status = self.run(['docker', 'inspect', '-f', '{{.State.Health.Status}}', ident])
-            ends = self.run(['docker', 'inspect', '-f', '{{range .State.Health.Log}}{{println (.End.Format "2006-01-02T15:04:05.999999999Z07:00")}}{{end}}', ident])
-            try:
-                fresh = any(datetime.datetime.fromisoformat(end.replace('Z', '+00:00')).timestamp() > observed
-                            for end in ends.splitlines())
-            except ValueError:
-                raise ValueError('Invalid controller health sample') from None
-            if status == 'healthy' and fresh:
-                self.run(['curl', '-fsS', '-o', '/dev/null', '-m', '5', 'http://127.0.0.1:8787/health'])
-                if self.writer_state('gene-controller-1', image, ident) == ('running', ident):
-                    return
+            status, samples = json.loads(self.run(['docker', 'inspect', '-f', fmt, ident]))
+            if not isinstance(samples, list):
+                raise ValueError('Invalid controller health log')
+            if samples:
+                code, ended = samples[-1]
+                if type(code) is not int or not isinstance(ended, str):
+                    raise ValueError('Invalid controller health sample')
+                end = datetime.datetime.fromisoformat(ended)
+                if end.utcoffset() is None:
+                    raise ValueError('Invalid controller health sample')
+                if status == 'healthy' and code == 0 and observed < end.timestamp() <= time.time():
+                    self.run(['curl', '-fsS', '-o', '/dev/null', '-m', '5', 'http://127.0.0.1:8787/health'])
+                    if self.writer_state('gene-controller-1', image, ident) == ('running', ident):
+                        return
             time.sleep(2)
         raise ValueError('No fresh controller health sample')
 

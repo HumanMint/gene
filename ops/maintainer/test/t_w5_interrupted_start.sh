@@ -199,6 +199,30 @@ state = json.load(open(path))
 del state['containers']['extra-fri']
 json.dump(state, open(path, 'w'))
 PY
+
+w5_effect_count() {
+  grep -Ec '^(stop |start |compose .* (up|stop) )|python - /controller-data/gene\.sqlite3' "$MOCK/docker.log" || true
+}
+
+reporting_mount() {
+  python3 - "$MOCK/docker.json" "$1" "$2" <<'PY'
+import json, sys
+path, kind, source = sys.argv[1:]
+state = json.load(open(path))
+state['containers']['reporting-1'] = {'id': '8'*64, 'image': 'sha256:'+'8'*64, 'running': True,
+    'status': 'running', 'restarting': False, 'health': 'healthy',
+    'mounts': [{'Type': kind, 'Source': source, 'Destination': '/reports', 'RW': True}]}
+json.dump(state, open(path, 'w'))
+PY
+}
+
+reporting_mount bind "$BATCH_ROOT/data" || fail 'ancestor mount setup failed'
+before_effects=$(w5_effect_count)
+run 1 rollback-fri 0
+[[ $(w5_effect_count) == "$before_effects" ]] || fail 'unrelated ancestor mount caused a service or purge effect'
+[[ $(sha256sum "$BATCH_ROOT/data/controller/gene.sqlite3") == "$before_db" ]] || fail 'ancestor mount changed the database'
+journal_lacks done:w5_purge
+reporting_mount bind "$BATCH_ROOT/data/red" || fail 'unrelated mount setup failed'
 as_owner "$GENE_PY" - "$BATCH_ROOT/data/controller/gene.sqlite3" <<'PY' || fail 'partial schema setup failed'
 import sqlite3, sys
 with sqlite3.connect(sys.argv[1]) as db:
@@ -242,6 +266,32 @@ journal_has done:w5_purge
 journal_has intent:w5_old_start
 before_starts=$(grep -c '^start ' "$MOCK/docker.log" || true)
 before_db=$(sha256sum "$BATCH_ROOT/data/controller/gene.sqlite3")
+before_pins=$(sha256sum "$BATCH_FRI_ROOT/release.env")
+before_effects=$(w5_effect_count)
+reporting_mount volume "$BATCH_ROOT/data/controller/gene.sqlite3-wal" || fail 'sidecar mount setup failed'
+run 1 rollback-fri 0
+[[ $(w5_effect_count) == "$before_effects" ]] || fail 'overlapping volume caused an old-start retry effect'
+[[ $(sha256sum "$BATCH_ROOT/data/controller/gene.sqlite3") == "$before_db" ]] || fail 'overlapping volume changed the database'
+[[ $(sha256sum "$BATCH_FRI_ROOT/release.env") == "$before_pins" ]] || fail 'overlapping volume changed Fri pins'
+reporting_mount bind "$BATCH_ROOT/data/red" || fail 'unrelated mount reset failed'
+python3 - "$MOCK/docker.json" <<'PY'
+import json, sys
+path = sys.argv[1]
+state = json.load(open(path))
+state['containers']['gene-controller-1']['configured_ports'] = {
+    '8787/tcp': [{'HostIp': '127.0.0.2', 'HostPort': '8787'}]}
+json.dump(state, open(path, 'w'))
+PY
+run 1 rollback-fri 0
+[[ $(w5_effect_count) == "$before_effects" ]] || fail 'mismatched stopped controller binding caused an effect'
+[[ $(sha256sum "$BATCH_FRI_ROOT/release.env") == "$before_pins" ]] || fail 'mismatched binding changed Fri pins'
+python3 - "$MOCK/docker.json" <<'PY'
+import json, sys
+path = sys.argv[1]
+state = json.load(open(path))
+del state['containers']['gene-controller-1']['configured_ports']
+json.dump(state, open(path, 'w'))
+PY
 python3 - "$MOCK/docker.json" <<'PY'
 import json, sys
 path = sys.argv[1]
@@ -270,11 +320,13 @@ state = json.load(open(path))
 state['containers']['fri-runtime-1'].update(running=False, status='exited')
 json.dump(state, open(path, 'w'))
 PY
-run 0 rollback-fri 0
+MOCK_W5_HEALTH_SEQUENCE=1 run 0 rollback-fri 0
 journal_has done:w5_purge
 journal_has done:w5_old_healthy
 [[ ! -e $BATCH_FRI_ROOT/w5-owner.json ]] || fail 'old recovery retained ownership'
+before_effects=$(w5_effect_count)
 run 0 rollback-fri 0
+[[ $(w5_effect_count) == "$before_effects" ]] || fail 'repeat recovery made a service or purge change'
 as_owner "$GENE_PY" - "$BATCH_ROOT/data/controller/gene.sqlite3" <<'PY' || fail 'current database row changed'
 import sqlite3, sys
 with sqlite3.connect(sys.argv[1]) as db:
@@ -288,6 +340,8 @@ assert journal.index('intent:w5_first_stop') < journal.index('done:w5_old_stoppe
 assert 'w5:embedded:'+'d'*64 in journal
 assert '-f ' in log and 'fri-embedded.yml up -d --no-deps --pull never --force-recreate runtime' in log
 controller, red, _ = next(line.split(':')[2:] for line in journal.splitlines() if line.startswith('w5:old:'))
-assert log.rindex('start '+controller) < log.index('Health.Log') < log.rindex('fri-compose.yml up') < log.rindex('start '+red)
+assert log.rindex('start '+controller) < log.index('w5 controller sample failed') < log.index('w5 controller sample passed')
+assert log.index('w5 controller sample passed') < log.index('fri-compose.yml up') < log.index('start '+red)
+assert 'stop '+'8'*64 not in log
 PY
 finish

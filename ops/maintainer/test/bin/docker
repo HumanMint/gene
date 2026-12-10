@@ -291,7 +291,7 @@ def described(name, c):  # `docker inspect -f '{{json .}}'`, with what the embed
         open(M+'/health-failed', 'w').close()  # The first sample fails, then they pass.
         samples = [{'ExitCode': 1, 'End': samples[0]['End']}]
     return {'Id': c['id'], 'Name': '/'+name, 'Image': c['image'],
-            'State': {'Running': c['running'], 'Restarting': False, 'Health': {'Status': c['health'], 'Log': samples}},
+            'State': {'Running': c['running'], 'Restarting': c.get('restarting', False), 'Health': {'Status': c['health'], 'Log': samples}},
             'Mounts': [{'Type': 'bind', 'Destination': d, 'Source': src, 'RW': rw} for d, src, rw in mounts],
             'NetworkSettings': {'Networks': {'gene': {'Aliases': ['embedded-controller'] if c.get('embedded') else []}},
                                 'Ports': ports if c['running'] else {}},
@@ -308,6 +308,7 @@ if args[0] in ('stop', 'start'):
         if len(matches) != 1:
             refuse('unknown container ID')
         matches[0]['running'] = args[0] == 'start'
+        matches[0]['restarting'] = False
     save()
 elif args == ['ps', '-a', '-q', '--no-trunc']:
     print('\n'.join(c['id'] for c in listed().values()))

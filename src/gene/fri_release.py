@@ -181,7 +181,7 @@ class FriRelease:
         rows = self.run(['docker', 'inspect', '-f', '{{json .}}', *ids]).splitlines() if ids else []
         return {c['Name'].lstrip('/'): c for c in map(json.loads, rows)}
 
-    def w5_scan(self):
+    def w5_scan(self, allow_restarting=False):
         """The three named containers (None when absent). Each is the original or built from a manifest image, and no
         other container may write the controller directory."""
         old, new, ctrl = self.pins['old'], self.pins['new']['fri']['id'], self.bundle['ids']['gene-controller-1']
@@ -192,7 +192,7 @@ class FriRelease:
         for name, c in found.items():
             writes = any(m['RW'] and m.get('Type') in ('bind', 'volume') and (Path(m['Source']).resolve().is_relative_to(directory)
                          or directory.is_relative_to(Path(m['Source']).resolve())) for m in c['Mounts'])
-            if (name in rules and not rules[name](c)) or c['State']['Restarting'] or (
+            if (name in rules and (not rules[name](c) or (c['State']['Restarting'] and not allow_restarting))) or (
                     writes and (name, c['Image']) not in (('gene-controller-1', old['runtime']['id']), ('fri-runtime-1', new))):
                 raise ValueError('Unexpected or unclassified container '+name)
         return {name: found.get(name) for name in self.NAMES}
@@ -210,7 +210,7 @@ class FriRelease:
                 or (kind == 'embedded' and 'embedded-controller' not in (networks[self.config['network']].get('Aliases') or []))
                 or (kind in ('controller', 'embedded') and c['State']['Running']
                     and (c['NetworkSettings']['Ports'] or {}).get('8787/tcp') != listen)
-                or (kind == 'controller' and c['HostConfig']['PortBindings'] != {'8787/tcp': listen})):
+                or (kind in ('controller', 'embedded') and c['HostConfig']['PortBindings'] != {'8787/tcp': listen})):
             raise ValueError('Container isolation changed: '+kind)
 
     def w5_url(self, red):
@@ -302,11 +302,11 @@ class FriRelease:
 
     def w5_quiesce(self):
         """Stop every writer (Red and Fri, then the controller) and confirm that none still runs."""
-        found = self.w5_scan()
+        found = self.w5_scan(allow_restarting=True)
         for name in ('gene-red-1', 'fri-runtime-1', 'gene-controller-1'):
-            if found[name] and found[name]['State']['Running']:
+            if found[name] and (found[name]['State']['Running'] or found[name]['State']['Restarting']):
                 self.run(['docker', 'stop', found[name]['Id']])
-        if any(c and c['State']['Running'] for c in self.w5_scan().values()):
+        if any(c and (c['State']['Running'] or c['State']['Restarting']) for c in self.w5_scan().values()):
             raise ValueError('A writer is still running')
 
     def w5_settled(self):
@@ -335,6 +335,8 @@ class FriRelease:
         ctrl, red, fri = self.w5_scan().values()
         if fri and fri['Image'] == self.pins['new']['fri']['id'] and fri['State']['Running']:
             raise ValueError('The embedded Fri is still running')
+        if not ctrl:
+            raise ValueError('Old controller is absent')
         if step == 'controller':
             if not ctrl['State']['Running']:
                 self.run(['docker', 'start', ctrl['Id']])

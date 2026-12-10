@@ -11,7 +11,7 @@ refused_untouched() {  # rollback-fri refuses and changes no container, pin or r
   run 1 rollback-fri 0
   [[ $(effects) == "$before" && $(hashes) == "$files" ]] || fail "$1 had effects"
 }
-as_owner "$GENE_PY" -c 'import sqlite3, sys; db = sqlite3.connect(sys.argv[1]); db.execute("DELETE FROM settings WHERE key=\"fri_active_sha\""); db.execute("INSERT INTO chat_turns(id,guild_id,channel_id,user_id,input,reply,model,effort,at) VALUES (1,\"g\",\"c\",\"u\",\"i\",\"r\",\"m\",\"e\",1)"); db.commit()' "$DB" || { fail 'setup'; finish; }
+as_owner "$GENE_PY" -c 'import sqlite3, sys; db = sqlite3.connect(sys.argv[1]); db.execute("DELETE FROM settings WHERE key=\"fri_active_sha\""); db.execute("INSERT INTO chat_turns(id,guild_id,channel_id,user_id,input,reply,model,effort,at) VALUES (1,\"g\",\"c\",\"u\",\"i\",\"r\",\"m\",\"e\",strftime(\"%s\",\"now\"))"); db.commit()' "$DB" || { fail 'setup'; finish; }
 run 0 baseline 0; upload; for phase in stage rehearse drain gene; do run 0 "$phase" 0; done
 inode=$(stat -c %i "$DB"); rows=$(sql 'SELECT * FROM chat_turns')
 # Invalid private input refuses before ownership; with nothing stopped, rollback has no effects and a repeat proves it.
@@ -51,6 +51,15 @@ import json, sys
 state = json.load(open(sys.argv[1])); del state['containers']['stray']
 json.dump(state, open(sys.argv[1], 'w'))
 PY
+# A crash-looping embedded Fri and an unrelated restarting container do not block the rollback's stop.
+python3 - "$MOCK/docker.json" <<'PY'
+import json, sys
+state = json.load(open(sys.argv[1]))
+state['containers']['fri-runtime-1'].update(running=False, restarting=True)
+state['containers']['unrelated'] = {'image': 'sha256:unrelated', 'running': False, 'restarting': True, 'health': 'healthy', 'mounts': []}
+json.dump(state, open(sys.argv[1], 'w'))
+PY
+fri_id=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["containers"]["fri-runtime-1"]["id"])' "$MOCK/docker.json")
 # Recovery: the old controller will not start (state kept), then it starts, and the order is controller, Fri, Red.
 MOCK_W5_OLD_START_FAIL=1 run 1 rollback-fri 4
 journal_has intent:w5_old_start
@@ -59,6 +68,7 @@ MOCK_W5_HEALTH_SEQUENCE=1 run 0 rollback-fri 0
 starts=$(grep -n '^start ' "$MOCK/docker.log" | tail -2 | cut -d: -f1 | tr '\n' ' '); fri_up=$(grep -n 'project-name fri.* up ' "$MOCK/docker.log" | tail -1 | cut -d: -f1)
 read -r controller_start red_start <<< "$starts"
 (( controller_start < fri_up && fri_up < red_start )) || fail "restore order: controller $controller_start, Fri $fri_up, Red $red_start"
+grep -q "^stop $fri_id" "$MOCK/docker.log" || fail 'a restarting embedded Fri was not stopped'
 journal_has done:w5_old_healthy; units down
 [[ ! -e $BATCH_FRI_ROOT/w5-owner.json && $(stat -c %i "$DB") == "$inode" && $(sql 'SELECT * FROM chat_turns') == "$rows" ]] || fail 'rollback left state behind'
 [[ $(sql "SELECT count(*) FROM settings WHERE key='fri_active_sha'") == '[(0,)]' ]] || fail 'the absent Fri slot was not restored'

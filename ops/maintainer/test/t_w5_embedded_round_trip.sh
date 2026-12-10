@@ -25,6 +25,7 @@ want=real; [[ -f $FRI_REPO/src/fri/state/embed.py ]] || want=fallback
 [[ $(tr '\n' ' ' < "$MOCK/w5-boundary.log") == "rehearsal $want live $want " ]] || fail 'real/stand-in boundary differs from the checkout'
 awk '/fri.state.embed/ {a = NR} /from gene.api import create_app/ && a {b = NR} END {exit !(a && b > a)}' "$MOCK/docker.log" || fail 'rehearsal order'
 pinned embedded red
+awk '/^stop / {n++} /fri-embedded\.yml/ && / up / {exit !(n == 3)}' "$MOCK/docker.log" || fail 'Red, Fri and the controller must stop before embedded Fri starts'
 [[ -f $BATCH_FRI_ROOT/w5-owner.json && ! -e $ST/gene.tar ]] || fail 'owner missing'
 # Foreign batches, standalone Fri releases and premature closes refuse without touching anything.
 before=$(effects)

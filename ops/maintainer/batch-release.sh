@@ -1134,9 +1134,9 @@ from fri.state.api import create_app
 from fri.state.embed import settings_from_env
 from fri.state.serve import Allowlist
 app = create_app(settings_from_env())
-outside = TestClient(Allowlist(app))
-if TestClient(app).get("/health").status_code != 200 or outside.get("/health").status_code != 200 or any(
-        outside.post(path).status_code != 404 for path in ("/worker/jobs/claim", "/deploy/claim")):
+inside, outside = TestClient(app), TestClient(Allowlist(app))
+if inside.get("/health").status_code != 200 or outside.get("/health").status_code != 200 or any(
+        inside.post(path).status_code == 404 or outside.post(path).status_code != 404 for path in ("/worker/claim", "/deploy/claim")):
     raise SystemExit("embedded rehearsal failed")'
   "${run[@]}" --env-file "$ROOT/secrets/controller.env" -e GENE_DB=/controller-data/forward.sqlite3 "$(jget "$MANIFEST" old.runtime.id)" python -c '
 from fastapi.testclient import TestClient
@@ -1475,7 +1475,7 @@ PY
 }
 
 w5_forward() {  # Stop the standalone writers, start Fri with the controller inside it, rebind Red, record the receipt.
-  local new rt digest started red_started
+  local new rt digest red_started
   new=$(jget "$MANIFEST" new.fri.id) rt=$(jget "$MANIFEST" old.runtime.id)
   if has done:w5_no_effects || has done:w5_old_healthy; then die 'this embedded switch was rolled back'; fi
   lock_fri
@@ -1494,20 +1494,19 @@ w5_forward() {  # Stop the standalone writers, start Fri with the controller ins
   W5_OWNED=1
   w5 settled || die 'old pair changed'
   w5_db_owner; w5_masked || die 'development state changed'
-  open_for 'the first embedded stop'
+  if closed_during 'the first embedded stop'; then w5_window_recover; fi
   mark intent:w5_first_stop
   w5 quiesce || die 'old containers not positively stopped'
   mark done:w5_old_stopped
   w5 embedded_input || die 'embedded private input changed'
   w5 put fri_env new
-  open_for 'embedded Fri start'
-  started=$(epoch); mark "w5:started:$started"
+  if closed_during 'embedded Fri start'; then w5_window_recover; fi
   mark intent:w5_embedded_start
   w5 up embedded
-  w5 embedded fri || die 'embedded Fri isolation failed; the journal owns recovery'
   probe_fri "$F" "$new" || die 'embedded Fri health failed; the journal owns recovery'
+  w5 embedded fri || die 'embedded Fri isolation failed; the journal owns recovery'
   mark done:w5_embedded_healthy
-  open_for 'the Red rebind'
+  if closed_during 'the Red rebind'; then w5_window_recover; fi
   red_started=$(epoch); mark "w5:red_started:$red_started"
   mark intent:w5_red_rebind
   w5 up red
@@ -1537,11 +1536,14 @@ w5_rollback() {  # From any partial or finished switch: stop every writer, resto
       w5 quiesce || die 'cannot prove writers stopped'
       w5_slot "$(w5 slot)" 'embedded switch rolled back'
       w5 put all old
-      started=$(epoch); [[ $started =~ ^[1-9][0-9]*$ ]] || die 'old start time is unavailable'
-      mark "w5:restore_started:$started"
+      started=$(sed -n 's/^w5:restore_started://p' "$JOURNAL" | tail -n 1)  # A retry keeps the first start time.
+      if [[ -z $started ]]; then
+        started=$(epoch); [[ $started =~ ^[1-9][0-9]*$ ]] || die 'old start time is unavailable'
+        mark "w5:restore_started:$started"
+      fi
       mark intent:w5_old_start
     fi
-    started=$(sed -n 's/^w5:restore_started://p' "$JOURNAL")
+    started=$(sed -n 's/^w5:restore_started://p' "$JOURNAL" | tail -n 1)
     [[ $started =~ ^[1-9][0-9]*$ ]] || die 'invalid old start time'
     for step in controller fri red; do
       check_manifest
@@ -1748,13 +1750,13 @@ evals() {
   mark evals_started  # Whatever an earlier run passed or had accepted no longer counts.
   local suite failed=()
   for suite in requests sass controls; do
-    if [[ $W5_OWNED == 1 ]]; then w5_ready; fi
     if closed_during "the evals (before $suite)"; then
       if [[ $W5_OWNED == 1 ]]; then w5_window_recover; fi
       if gene_changes; then rollback_gene; else rollback_fri; fi
       resume_old
       die 'the window closed before the evals finished; the release was rolled back and development resumed at the old release'
     fi
+    if [[ $W5_OWNED == 1 ]]; then w5_ready; fi
     log "eval suite $suite"
     if docker exec "$FRI" python -m fri.fri_eval --suite "$suite" > "$STAGE/eval-$suite.jsonl" 2>&1; then
       echo "suite $suite passed"
@@ -1829,6 +1831,12 @@ development_ready() {
 }
 
 resume_services() {  # gene_sha
+  if embedded; then  # An embedded batch never starts the worker or deployer.
+    w5_masked || die 'development units must be masked and inactive'
+    NOTE='maintainer releases only: worker and deployer remain masked and stopped'
+    log "$NOTE"
+    return
+  fi
   if development_masked; then
     development_ready || die 'masked development units are still running'
     NOTE='maintainer releases only: worker and deployer remain masked and stopped'
@@ -1951,6 +1959,7 @@ resume() {
 
 resume_old() {
   check_manifest
+  if embedded; then w5_masked || die 'development units must be masked and inactive'; fi
   touched || die "phase needs 'drained' first"  # A drain that timed out after pausing still resumes here.
   # A stop after a fence whose restore didn't finish, or a batch that never drained and whose Gene a deployment
   # has moved since: the old pair is gone, and the batch changed nothing but its fence. That includes

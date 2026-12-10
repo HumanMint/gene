@@ -2,10 +2,9 @@
 # Tests can arm $MOCK/start-fails: the next start fails and starts nothing.
 # And $MOCK/stop-fails: the next stop stops the units, then fails, as a stop that timed out and was killed does.
 f=$MOCK/units; touch "$f"
-if [[ ${MOCK_W5_CASE:-} == 1 ]]; then printf '%s\n' "$*" >> "$MOCK/systemctl.log"; fi
+echo "$*" >> "$MOCK/systemctl.log"
 case $1 in
-  show)
-    [[ $# == 6 && $2 == -p && $3 == ActiveState && $4 == -p && $5 == UnitFileState ]] || exit 1
+  show)  # show -p ActiveState -p UnitFileState <unit>
     if grep -qx "$6" "$f"; then echo ActiveState=active; else echo ActiveState=inactive; fi
     if [[ -f $MOCK/masked ]]; then echo UnitFileState=masked; else echo UnitFileState=enabled; fi ;;
   is-enabled) [[ -f $MOCK/masked ]] && { echo masked; exit 1; }; echo enabled ;;

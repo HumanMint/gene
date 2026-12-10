@@ -39,6 +39,7 @@ WAIT_WINDOW=${WAIT_WINDOW:-1800}
 # the old release reads its own features' data correctly, and removing that would lose it.
 DOWNGRADE_MODULES=(gene.fri_reply_checks gene.profile_downgrade gene.fri_member_summary)
 SWITCHING=0
+W5_OWNED=0  # 1 while this batch owns the embedded-controller topology (w5-owner.json)
 
 log() { echo "== $*"; }
 epoch() {  # Now, for health freshness. Recovery must not stop on a clock read: Python's clock, then 0 (no baseline).
@@ -167,11 +168,9 @@ db_image() {  # The old runtime image exists before, during and after the switch
 }
 
 db_py() {  # args: Python on stdin, as the DB owner, with only the controller data dir mounted at /data
-  local owner image
-  local mounts=(-v "$ROOT/data/controller:/data")
-  if [[ ${W5_READ_ONLY:-0} == 1 ]]; then
-    # WAL reads need a writable directory for shared bookkeeping after the last connection closes.
-    mounts+=(-v "$DB:/data/gene.sqlite3:ro")
+  local owner image mounts=(-v "$ROOT/data/controller:/data")
+  if [[ ${W5_OWNED:-0} == 1 && ${W5_WRITE:-0} != 1 ]]; then
+    mounts+=(-v "$DB:/data/gene.sqlite3:ro")  # The embedded Fri owns the database; WAL reads still need the writable dir.
   else
     repair_sidecars
   fi
@@ -425,7 +424,7 @@ PY
 }
 
 verify() {  # old|new [any-work]: everything running, pinned and recorded agrees with one release
-  if [[ ${W5_OWNED:-0} == 1 && $1 == new ]]; then w5_verify_embedded || die 'embedded pair verification failed'; fi
+  if [[ ${W5_OWNED:-0} == 1 && $1 == new ]]; then w5 authority "$G" "$F" && w5_masked && w5 embedded full || die 'embedded pair verification failed'; fi
   if python3 -c 'import json, sys; sys.exit("host_venv" not in json.load(open(sys.argv[1])))' "$MANIFEST"; then
     local expected
     if [[ $1 == new ]]; then expected=$(jget "$MANIFEST" host_venv); else expected=$(jget "$MANIFEST" old_host_venv); fi
@@ -546,15 +545,15 @@ print('live state is built from the recorded old and new releases')
 PY
 }
 
-probe_gene() {  # sha started_epoch image_id: 6 consecutive good 5 s samples within 180 s
+probe_gene() {  # sha started_epoch image_id [controller_image_id]: 6 consecutive good 5 s samples within 180 s
   local deadline=$(( SECONDS + PROBE_WINDOW )) good=0 snapshot reason=''  # SECONDS: no clock read can fail
   while (( SECONDS < deadline )); do
     snapshot=$(state)
-    if reason=$(python3 - "$snapshot" "$1" "$2" "$3" "$BASELINE" <<'PY'
+    if reason=$(python3 - "$snapshot" "$1" "$2" "$3" "$BASELINE" "${4:-$3}" <<'PY'
 import json, sys, time
 s, sha, after, image, base = json.loads(sys.argv[1]), sys.argv[2], float(sys.argv[3]), sys.argv[4], json.load(open(sys.argv[5]))
 checks = {'controller': s['controller']['health'] == 'healthy' and s['controller']['http'] == '200'
-                        and s['controller']['image'] == image,
+                        and s['controller']['image'] == sys.argv[6],
           'red_image': s['red']['running'] and s['red']['image'] == image,
           'sha': s['gene']['sha'] == sha, 'connected': s['gene']['guild_connected'] is True,
           'guild': s['gene']['guild_id'] == base['gene']['guild_id'],
@@ -886,12 +885,9 @@ check_manifest() {  # Every phase after baseline runs against the same G, F and 
   [[ $(jget "$MANIFEST" gene) == "$G" && $(jget "$MANIFEST" fri) == "$F" ]] || die 'manifest is for a different G/F'
   python3 - "$MANIFEST" "${BATCH_TARGET_TOPOLOGY:-}" <<'PY' || die 'invalid target topology'
 import json, sys
-with open(sys.argv[1]) as source:
-    m = json.load(source)
-target = m.get('target_topology', 'separate')
-if target not in ('separate', 'embedded') or (sys.argv[2] and sys.argv[2] != target):
-    sys.exit(1)
-if target == 'embedded' and (m.get('gene') != m.get('old_gene') or m.get('fri') == m.get('old_fri')):
+m = json.load(open(sys.argv[1]))
+t = m.get('target_topology', 'separate')
+if t not in ('separate', 'embedded') or sys.argv[2] not in ('', t) or (t == 'embedded' and (m['gene'] != m['old_gene'] or m['fri'] == m['old_fri'])):
     sys.exit(1)
 PY
   local kind name
@@ -913,10 +909,10 @@ PY
 
 baseline() {
   local tool
-  [[ ${BATCH_TARGET_TOPOLOGY:-separate} == separate || ${BATCH_TARGET_TOPOLOGY:-} == embedded ]] || die 'unknown target topology'
   if [[ ${BATCH_TARGET_TOPOLOGY:-separate} == embedded ]]; then
     [[ $G == "$OLD_G" && $F != "$OLD_F" ]] || die 'embedded target requires a same-Gene Fri change'
-  fi
+    w5_masked || die 'development units must be masked and inactive'
+  elif [[ ${BATCH_TARGET_TOPOLOGY:-separate} != separate ]]; then die 'unknown target topology'; fi
   for tool in docker flock python3 sha256sum tar cmp; do command -v "$tool" > /dev/null || die "$tool is missing"; done
   [[ $OLD_G =~ ^[0-9a-f]{40}$ && $OLD_F =~ ^[0-9a-f]{40}$ ]] || die 'the release.env files do not name the live Gene and Fri'
   gene_changes || fri_changes || die "Gene ${G:0:7} and Fri ${F:0:7} are already live; nothing to release"
@@ -963,8 +959,7 @@ import json, os, sys
 path, g, f, old_g, old_f, rt, rid, wt, wid, ft, fid, topology = sys.argv[1:13]
 fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
 with os.fdopen(fd, 'w') as out:
-    json.dump({'gene': g, 'fri': f, 'old_gene': old_g, 'old_fri': old_f,
-               'target_topology': topology,
+    json.dump({'gene': g, 'fri': f, 'old_gene': old_g, 'old_fri': old_f, 'target_topology': topology,
                'old': {'runtime': {'tag': rt, 'id': rid}, 'worker': {'tag': wt, 'id': wid}, 'fri': {'tag': ft, 'id': fid}}},
               out, indent=1)
 PY
@@ -1122,73 +1117,39 @@ print("fri accepts the contract")' "$contract"
   mark staged
 }
 
-w5_purge_db() {  # directory database allow-absent: caller must first exclude every live writer
-  docker run -i --rm --network none --user 10001:10001 --read-only --tmpfs /tmp --cap-drop ALL \
-    --security-opt no-new-privileges:true -v "$1:/controller-data" "$(jget "$MANIFEST" new.fri.id)" \
-    python - "/controller-data/$2" "$3" <<'PY'
-import sqlite3, sys
-from fri.state.fri_followup_store import purge
-names = {'followup_consent', 'followup_pending', 'followup_spent', 'followup_channels'}
-with sqlite3.connect('file:'+sys.argv[1]+'?mode=rw', uri=True, isolation_level=None) as db:
-    db.execute('BEGIN IMMEDIATE')
-    found = dict(db.execute("SELECT name,type FROM sqlite_master WHERE name IN (?,?,?,?)", tuple(names)))
-    if not found and sys.argv[2] == 'yes':
-        db.commit()
-    elif set(found) == names and all(kind == 'table' for kind in found.values()):
-        columns = {
-            'followup_consent': [('user_id', 'TEXT', 0, 1), ('started', 'REAL', 1, 0)],
-            'followup_pending': [('turn_id', 'INTEGER', 0, 1)] +
-                [(name, 'TEXT', 1, 0) for name in ('answer_key', 'guild_id', 'channel_id', 'user_id', 'source_id', 'source_version')] +
-                [('revision', 'INTEGER', 1, 0), ('event', 'TEXT', 1, 0), ('event_at', 'REAL', 1, 0),
-                 ('expires_at', 'REAL', 1, 0), ('claim', 'TEXT', 0, 0)],
-            'followup_spent': [('user_id', 'TEXT', 1, 1), ('event', 'TEXT', 1, 2), ('event_at', 'REAL', 1, 3),
-                               ('spent_at', 'REAL', 1, 0), ('source_id', 'TEXT', 1, 0)],
-            'followup_channels': [('channel_id', 'TEXT', 0, 1), ('spent_at', 'REAL', 1, 0)],
-        }
-        if any([(row[1], row[2], row[3], row[5]) for row in db.execute('PRAGMA table_info('+name+')')] != expected
-               for name, expected in columns.items()):
-            raise ValueError('Unexpected follow-up columns')
-        purge(db)
-        db.commit()
-    else:
-        raise ValueError('Unexpected follow-up schema')
-PY
+w5_rehearse() {  # The core opens a copy of the live DB (and its outside listener serves only Red's routes); the old Gene reopens it.
+  local test=$STAGE/dbtest owner run
+  [[ ! -e $test ]] || die 'rehearsal directory already exists'
+  trap "rm -rf '$test'" EXIT
+  owner=$(db_owner)
+  install -d -m 700 -o "${owner%:*}" -g "${owner#*:}" "$test"
+  db_copy "$test" forward.sqlite3
+  run=(forward_docker run --rm --network none --user "$owner" --read-only --tmpfs /tmp --cap-drop ALL
+       --security-opt no-new-privileges:true -v "$test:/controller-data")
+  "${run[@]}" -e GENE_DB=/controller-data/forward.sqlite3 -e FRI_DATA=/data \
+    -e GENE_RUNTIME_TOKEN=synthetic-runtime-token-0000000000000000 -e GENE_FRI_TOKEN=synthetic-fri-token-0000000000000000000000 \
+    -e GENE_GUILD_ID=444 -e GENE_OWNER_ID=555 "$(jget "$MANIFEST" new.fri.id)" python -c '
+from fastapi.testclient import TestClient
+from fri.state.api import create_app
+from fri.state.embed import settings_from_env
+from fri.state.serve import Allowlist
+app = create_app(settings_from_env())
+outside = TestClient(Allowlist(app))
+if TestClient(app).get("/health").status_code != 200 or outside.get("/health").status_code != 200 or any(
+        outside.post(path).status_code != 404 for path in ("/worker/jobs/claim", "/deploy/claim")):
+    raise SystemExit("embedded rehearsal failed")'
+  "${run[@]}" --env-file "$ROOT/secrets/controller.env" -e GENE_DB=/controller-data/forward.sqlite3 "$(jget "$MANIFEST" old.runtime.id)" python -c '
+from fastapi.testclient import TestClient
+from gene.api import create_app
+if TestClient(create_app()).get("/health").status_code != 200: raise SystemExit("old controller rehearsal failed")'
 }
+
+embedded() { [[ $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("target_topology", "separate"))' "$MANIFEST") == embedded ]]; }
 
 rehearse() {  # Migrate copies of the live DB with G, then start the exact rollback image on them.
   need staged; check_manifest
   has rehearsed && { log 'already rehearsed'; return; }
-  if [[ $(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("target_topology", "separate"))' "$MANIFEST") == embedded ]]; then
-    (
-      test=$STAGE/dbtest
-      [[ ! -e $test ]] || die 'rehearsal directory already exists'
-      trap 'rm -rf "$test"' EXIT
-      owner=$(db_owner)
-      install -d -m 700 -o "${owner%:*}" -g "${owner#*:}" "$test"
-      db_copy "$test" forward.sqlite3
-      run=(forward_docker run --rm --network none --user "$owner" --read-only --tmpfs /tmp --cap-drop ALL
-           --security-opt no-new-privileges:true -v "$test:/controller-data")
-      "${run[@]}" -e GENE_DB=/controller-data/forward.sqlite3 -e FRI_DATA=/data \
-        -e GENE_RUNTIME_TOKEN=synthetic-runtime-token-0000000000000000 \
-        -e GENE_FRI_TOKEN=synthetic-fri-token-0000000000000000000000 \
-        -e GENE_GUILD_ID=444 -e GENE_OWNER_ID=555 "$(jget "$MANIFEST" new.fri.id)" python -c '
-from fastapi.testclient import TestClient
-from fri.state.api import create_app
-from fri.state.embed import settings_from_env
-client = TestClient(create_app(settings_from_env()))
-if client.get("/health").status_code != 200: raise SystemExit("embedded rehearsal health failed")'
-      open_for 'the embedded purge rehearsal'
-      w5_purge_db "$test" forward.sqlite3 no
-      "${run[@]}" --env-file "$ROOT/secrets/controller.env" -e GENE_DB=/controller-data/forward.sqlite3 \
-        "$(jget "$MANIFEST" old.runtime.id)" python -c '
-from fastapi.testclient import TestClient
-from gene.api import create_app
-client = TestClient(create_app())
-if client.get("/health").status_code != 200: raise SystemExit("old controller rehearsal health failed")'
-    )
-    mark rehearsed
-    return
-  fi
+  if embedded; then (w5_rehearse); mark rehearsed; return; fi
   if ! gene_changes; then
     log "Gene stays at ${G:0:7}: no database migration to rehearse"
     mset downgrades ''
@@ -1464,16 +1425,27 @@ lock_fri() {  # gene.fri_release's own lock, held until this process exits, so n
   flock -n 9 || die 'a Fri release holds its lock; let it finish, then repeat rollback-gene'
 }
 
-w5_development_stopped() {
-  local unit observed
+w5() {  # op [args]: one embedded-switch step of gene.fri_release, with this stage's manifest, bundle and journal
+  PYTHONPATH="$ROOT/source/src" "$ROOT/venv/bin/python" - "$FRI_ROOT" "$ROOT" "$STAGE" "$@" <<'PY'
+import sys
+from gene.fri_release import FriRelease
+fri, root, stage, op, *args = sys.argv[1:]
+release = FriRelease(fri, root)
+release.w5_load(stage)
+result = getattr(release, op if hasattr(release, op) else 'w5_'+op)(*args)
+if result is not None:
+    print(result)
+PY
+}
+w5_owned() { [[ -e $FRI_ROOT/w5-owner.json || -L $FRI_ROOT/w5-owner.json ]]; }
+w5_masked() {  # gene-worker and gene-deployer are masked and inactive; this switch never starts either
+  local unit shown
   for unit in gene-worker gene-deployer; do
-    observed=$(systemctl show -p ActiveState -p UnitFileState "$unit") || return 1
-    [[ $observed == $'ActiveState=inactive\nUnitFileState=masked' ||
-       $observed == $'UnitFileState=masked\nActiveState=inactive' ]] || return 1
+    shown=$(systemctl show -p ActiveState -p UnitFileState "$unit") || return 1
+    [[ $shown == *ActiveState=inactive* && $shown == *UnitFileState=masked* ]] || return 1
   done
 }
-
-w5_db_owner() {
+w5_db_owner() {  # The database and its sidecars belong to the Fri container's user.
   local file owner
   [[ $(db_owner) == 10001:10001 ]] || die 'controller database owner differs from Fri'
   for file in "$DB-wal" "$DB-shm" "$DB-journal"; do
@@ -1481,523 +1453,140 @@ w5_db_owner() {
     [[ -z $owner || $owner == 10001:10001 ]] || die 'controller sidecar owner differs from Fri'
   done
 }
-
-prepare_embedded_original() {  # Call directly under the batch lock; retain the Fri lock for the switch.
-  lock_fri
-  need drained; check_manifest
-  [[ $G == "$OLD_G" ]] || die 'embedded preparation requires the same Gene release'
-  w5_db_owner
-  W5_READ_ONLY=1 verify old || die 'old release verification failed'
-  w5_development_stopped || die 'development units must be masked and inactive'
-  local bundle=$STAGE/w5-original.json digest image active prepared=0
-  image=$(jget "$MANIFEST" old.runtime.id) || die 'old controller image is missing'
-  active=$(W5_READ_ONLY=1 state | python3 -c 'import json,sys
-live=json.load(sys.stdin)["settings"]; baseline=json.load(open(sys.argv[1]))["settings"]
-slot=lambda s: {"present":"fri_active_sha" in s,"value":s.get("fri_active_sha")}
-if slot(live)!=slot(baseline) or (slot(live)["present"] and slot(live)["value"]!=sys.argv[2]): raise SystemExit(1)
-print(json.dumps(slot(live)))' "$BASELINE" "$OLD_F") || die 'active Fri slot changed since baseline'
-  if has intent:w5_prepare; then
-    [[ $(tail -n 1 "$JOURNAL") == intent:w5_prepare ]] || die 'invalid preparation journal'
-    prepared=1
-  fi
-  digest=$(PYTHONPATH="$ROOT/source/src" "$ROOT/venv/bin/python" - "$FRI_ROOT" "$ROOT" "$bundle" "$CONTROLLER" "$image" "$OLD_F" "$MANIFEST" "$prepared" "$active" <<'PY'
-import json, sys
-from gene.fri_release import FriRelease
-fri, root, bundle, name, image, old_fri, manifest, prepared, active = sys.argv[1:]
-with open(manifest) as src:
-    pins = json.load(src)
-expected = pins.get('w5_original')
-if (prepared == '1' or 'w5_original' in pins) and not isinstance(expected, str):
-    raise SystemExit('Missing or malformed original bundle digest')
-print(FriRelease(fri, root).prepare_original(bundle, name, image, old_fri, expected, pins['old']['fri']['id'], json.loads(active)))
-PY
-  ) || die 'original bundle or writer validation failed'
-  w5_development_stopped || die 'development state changed during preparation'
-  if (( ! prepared )); then
-    mset w5_original "$digest" || die 'could not record the original bundle'
-  fi
-  sync "$MANIFEST" "$STAGE" || die 'could not sync the original bundle reference'
-  if (( prepared )); then
-    sync "$JOURNAL" || die 'could not sync the existing preparation intent'
-  else
-    mark intent:w5_prepare || die 'could not record the preparation intent'
-  fi
-  [[ $(jget "$MANIFEST" w5_original) == "$digest" && $(tail -n 1 "$JOURNAL") == intent:w5_prepare ]] ||
-    die 'original bundle reference or preparation intent changed'
-}
-
-w5_observe() {  # state [three recorded IDs]: use the real strict inventory and inspect boundary
-  PYTHONPATH="$ROOT/source/src" "$ROOT/venv/bin/python" - "$FRI_ROOT" "$ROOT" "$STAGE/w5-original.json" "$MANIFEST" "$@" <<'PY'
-import hashlib, json, sys
-from gene.fri_release import FriRelease
-fri, root, path, manifest, wanted, *ids = sys.argv[1:]
-with open(path, 'rb') as source:
-    data = source.read()
-with open(manifest) as source:
-    pins = json.load(source)
-if hashlib.sha256(data).hexdigest() != pins['w5_original']:
-    raise ValueError('Original bundle changed')
-bundle = json.loads(data)
-writer = bundle['writer']
-release = FriRelease(fri, root)
-result = []
-for index, (name, image) in enumerate((('gene-controller-1', pins['old']['runtime']['id']),
-                                       ('gene-red-1', pins['old']['runtime']['id']),
-                                       ('fri-runtime-1', pins['old']['fri']['id']))):
-    expected = ids[index] if ids else writer['id'] if index == 0 else bundle['identities'][name]
-    if index and expected != bundle['identities'][name]:
-        raise ValueError('Original container identity changed')
-    if index == 0 and (writer['name'] != name or writer['image'] != image or expected != writer['id']):
-        raise ValueError('Original writer identity changed')
-    state, ident = release.writer_state(name, image, expected)
-    if state != wanted:
-        raise ValueError('Original container state changed')
-    result.append(ident)
-print(' '.join(result))
-PY
-}
-
-w5_authority() {
-  python3 - "$FRI_ROOT/w5-owner.json" "$STAGE" "$G" "$F" <<'PY'
-import hashlib, json, os, re, sys
-from pathlib import Path
-owner_path, stage = Path(sys.argv[1]), Path(sys.argv[2])
-if owner_path.is_symlink() or not owner_path.is_file() or stage.is_symlink():
-    raise SystemExit('invalid topology owner')
-info = owner_path.stat()
-if info.st_mode & 0o077 or info.st_uid != (owner_path.parent/'install.json').stat().st_uid:
-    raise SystemExit('topology owner is not private')
-stage = stage.resolve(strict=True)
-with owner_path.open() as source:
-    owner = json.load(source)
-manifest, bundle, journal = (stage / n for n in ('manifest.json', 'w5-original.json', 'journal'))
-if any(p.is_symlink() or not p.is_file() for p in (manifest, bundle, journal)):
-    raise SystemExit('missing owned release data')
-with manifest.open() as source:
-    pins = json.load(source)
-with bundle.open('rb') as source:
-    data = source.read()
-    digest = hashlib.sha256(data).hexdigest()
-original = json.loads(data)
-lines = journal.read_text().splitlines()
-if (not isinstance(owner, dict) or owner != {'stage': str(stage), 'manifest': str(manifest), 'bundle': digest}
-        or pins.get('w5_original') != digest or pins.get('target_topology') != 'embedded'
-        or pins.get('gene') != sys.argv[3] or pins.get('fri') != sys.argv[4]
-        or pins.get('old_gene') != sys.argv[3] or pins.get('old_fri') == sys.argv[4]
-        or original.get('writer', {}).get('image') != pins.get('old', {}).get('runtime', {}).get('id')
-        or original.get('fri_image') != pins.get('old', {}).get('fri', {}).get('id')
-        or not re.fullmatch('[a-f0-9]{40}', str(pins.get('old_fri', '')))
-        or lines.count('intent:w5_prepare') != 1):
-    raise SystemExit('foreign or invalid topology owner')
-for before, after in (('intent:w5_prepare', 'intent:w5_first_stop'),
-                      ('intent:w5_first_stop', 'done:w5_old_stopped'),
-                      ('done:w5_old_stopped', 'intent:w5_embedded_start'),
-                      ('intent:w5_embedded_start', 'done:w5_embedded_healthy'),
-                      ('done:w5_embedded_healthy', 'intent:w5_red_rebind'),
-                      ('intent:w5_red_rebind', 'done:w5_red_healthy'),
-                      ('done:w5_red_healthy', 'intent:w5_receipt'),
-                      ('intent:w5_receipt', 'done:w5_receipt'),
-                      ('intent:w5_embedded_start', 'done:w5_purge'),
-                      ('intent:w5_first_stop', 'intent:w5_old_start'),
-                      ('intent:w5_old_start', 'intent:w5_red_restore'),
-                      ('intent:w5_red_rebind', 'intent:w5_red_restore'),
-                      ('intent:w5_old_start', 'done:w5_old_healthy')):
-    if lines.count(after) > 1 or (after in lines and (before not in lines or lines.index(before) >= lines.index(after))):
-        raise SystemExit('invalid topology journal')
-if 'intent:w5_first_stop' in lines:
-    entries = [line for line in lines if line.startswith('w5:old:')]
-    if len(entries) != 1 or not re.fullmatch(r'w5:old:(?:[a-f0-9]{64}:){2}[a-f0-9]{64}', entries[0]):
-        raise SystemExit('invalid old identities')
-embedded = [line for line in lines if line.startswith('w5:embedded:')]
-if (len(embedded) > 1 or (embedded and (not re.fullmatch(r'w5:embedded:[a-f0-9]{64}', embedded[0])
-        or 'intent:w5_embedded_start' not in lines
-        or lines.index(embedded[0]) < lines.index('intent:w5_embedded_start')
-        or ('intent:w5_old_start' in lines and lines.index(embedded[0]) > lines.index('intent:w5_old_start'))))):
-    raise SystemExit('invalid embedded identity')
-for prefix, required in (('w5:red:', 'intent:w5_red_rebind'), ('w5:red_restored:', 'intent:w5_red_restore')):
-    entries = [line for line in lines if line.startswith(prefix)]
-    if (len(entries) > 1 or (entries and (not re.fullmatch(re.escape(prefix)+r'[a-f0-9]{64}', entries[0])
-            or required not in lines or lines.index(entries[0]) < lines.index(required)))):
-        raise SystemExit('invalid Red identity')
-    if prefix == 'w5:red:' and entries and 'intent:w5_old_start' in lines and lines.index(entries[0]) > lines.index('intent:w5_old_start'):
-        raise SystemExit('rebound Red identity recorded after old start')
-if ('intent:w5_embedded_start' in lines and 'intent:w5_old_start' in lines
-        and ('done:w5_purge' not in lines or lines.index('done:w5_purge') > lines.index('intent:w5_old_start'))):
-    raise SystemExit('old start precedes purge')
-started = [line for line in lines if line.startswith('w5:restore_started')]
-if (len(started) > 1 or ('intent:w5_old_start' in lines and not started)
-        or (started and (not re.fullmatch(r'w5:restore_started:[1-9][0-9]*', started[0])
-            or 'intent:w5_first_stop' not in lines or lines.index(started[0]) < lines.index('intent:w5_first_stop')
-            or ('intent:w5_old_start' in lines and lines.index(started[0]) > lines.index('intent:w5_old_start'))
-            or ('intent:w5_embedded_start' in lines and ('done:w5_purge' not in lines
-                or lines.index(started[0]) < lines.index('done:w5_purge')))
-            or ('intent:w5_receipt' in lines and lines.index(started[0]) < lines.index('intent:w5_receipt'))))):
-    raise SystemExit('invalid old-start timestamp checkpoint')
-for earlier, later in (('intent:w5_receipt', 'intent:w5_old_start'),
-                       ('intent:w5_red_restore', 'done:w5_old_healthy')):
-    if earlier in lines and later in lines and lines.index(earlier) > lines.index(later):
-        raise SystemExit('invalid recovery ordering')
-PY
-}
-
-w5_file_receipt() {
-  PYTHONPATH="$ROOT/source/src" "$ROOT/venv/bin/python" - "$FRI_ROOT" "$ROOT" "$STAGE" "$1" "$2" <<'PY'
-import json, sys
-from pathlib import Path
-from gene.fri_release import FriRelease
-fri, root, stage, at, mode = sys.argv[1:]
-stage = Path(stage)
-FriRelease(fri, root).w5_record(json.loads((stage/'w5-original.json').read_bytes()),
-    json.loads((stage/'manifest.json').read_bytes()), stage, int(at), mode, True)
-PY
-}
-
-w5_preflight() {  # independently check phase-qualified files and DB slot with a read-only database connection
-  local receipt=no env=no at=0 slot strict=${1:-no}
-  w5_authority || die 'topology owner changed'
-  w5_development_stopped || die 'development masks changed'
-  w5_db_owner
-  if has intent:w5_receipt && ! has intent:w5_old_start && ! grep -q '^w5:restore_started:' "$JOURNAL"; then
-    receipt=yes
-    at=$(sed -n 's/^w5:receipt_at://p' "$JOURNAL")
-    [[ $at =~ ^[0-9]+$ && $at != 0 ]] || die 'invalid Fri receipt timestamp'
-  fi
-  if has done:w5_old_stopped && ! has intent:w5_old_start && ! grep -q '^w5:restore_started:' "$JOURNAL"; then env=yes; fi
-  if [[ $strict == new ]]; then
-    need done:w5_receipt done:w5_red_healthy fri_switched
-    ! has intent:rollback && ! has intent:w5_old_start && ! has intent:w5_red_restore && ! has done:w5_purge &&
-      ! grep -q '^w5:restore_started:' "$JOURNAL" || die 'W5 rollback has started'
-  fi
-  slot=$(PYTHONPATH="$ROOT/source/src" "$ROOT/venv/bin/python" - "$FRI_ROOT" "$ROOT" "$STAGE" "$at" "$receipt" "$env" "$strict" <<'PY'
-import json, sys
-from pathlib import Path
-from gene.fri_release import FriRelease
-fri, root, stage, at, receipt, env, strict = sys.argv[1:]
-stage = Path(stage)
-bundle = json.loads((stage/'w5-original.json').read_bytes())
-pins = json.loads((stage/'manifest.json').read_bytes())
-release = FriRelease(fri, root)
-release.w5_inputs(bundle, pins, stage, int(at), receipt == 'yes', env == 'yes')
-if strict == 'new':
-    if receipt != 'yes' or env != 'yes' or release.env.read_bytes() != release.environment(pins['fri']):
-        raise ValueError('New Fri pins are not committed')
-    release.w5_record(bundle, pins, stage, int(at), 'require_new', True)
-print(json.dumps(bundle['active_slot']))
-PY
-  ) || die 'original files or Fri receipt changed'
-  W5_READ_ONLY=1 db_py "$slot" "$F" "$receipt" "$strict" <<'PY' || die 'Fri active slot changed'
-import json, sqlite3, sys
-slot, target, transition, strict = json.loads(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
-if (not isinstance(slot, dict) or set(slot) != {'present', 'value'} or type(slot['present']) is not bool
-        or (slot['present'] and not isinstance(slot['value'], str))
-        or (not slot['present'] and slot['value'] is not None)):
-    raise ValueError('Invalid original active slot')
-with sqlite3.connect('file:/data/gene.sqlite3?mode=ro', uri=True, timeout=30) as db:
-    row = db.execute("SELECT value FROM settings WHERE key='fri_active_sha'").fetchone()
-current = (row is not None, row[0] if row else None)
-allowed = [(slot['present'], slot['value'])]
-if transition == 'yes':
-    allowed.append((True, target))
-if current not in allowed or (strict == 'new' and current != (True, target)):
-    raise ValueError('Unexpected Fri active slot')
-PY
-}
-
-w5_receipt() {  # new|old: reconcile only the journal-authorized Fri slot and record
-  local mode=$1 at slot
-  has intent:w5_receipt && ! has intent:w5_old_start || die 'Fri receipt transition is not authorized'
-  w5_preflight
-  at=$(sed -n 's/^w5:receipt_at://p' "$JOURNAL")
-  [[ $at =~ ^[0-9]+$ && $at != 0 ]] || die 'invalid Fri receipt timestamp'
-  slot=$(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))["active_slot"]))' "$STAGE/w5-original.json")
-  w5_file_receipt "$at" check || die 'Fri receipt is outside the recorded pair'
-  db_py "$slot" "$F" "$mode" <<'PY' || die 'Fri active slot is outside the recorded pair'
-import json, sqlite3, sys, time
-slot, sha, mode = json.loads(sys.argv[1]), sys.argv[2], sys.argv[3]
-if (not isinstance(slot, dict) or set(slot) != {'present', 'value'} or type(slot['present']) is not bool
-        or (not slot['present'] and slot['value'] is not None)):
-    raise ValueError('Invalid baseline active slot')
+w5_slot() {  # sha|- why: set the controller's active Fri (- = none) and audit it; only the original or F may be replaced
+  W5_WRITE=1 db_py "$1" "$2" "$(w5 slot)" "$F" <<'PY'
+import sqlite3, sys, time
+want, why, original, new = sys.argv[1:5]
 db = sqlite3.connect('/data/gene.sqlite3', timeout=30, isolation_level=None)
 db.execute('BEGIN IMMEDIATE')
 row = db.execute("SELECT value FROM settings WHERE key='fri_active_sha'").fetchone()
-current = (row is not None, row[0] if row else None)
-old, new = (slot['present'], slot['value']), (True, sha)
-if current not in (old, new):
-    raise ValueError('Unexpected active Fri slot')
-target = new if mode == 'new' else old
-if current != target:
-    if target[0]:
-        db.execute("INSERT INTO settings VALUES ('fri_active_sha', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (target[1],))
-    else:
+current = row[0] if row else '-'
+if current not in (original, new):
+    raise SystemExit('unexpected active Fri slot')
+if current != want:
+    if want == '-':
         db.execute("DELETE FROM settings WHERE key='fri_active_sha'")
+    else:
+        db.execute("INSERT INTO settings VALUES ('fri_active_sha', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (want,))
     db.execute('INSERT INTO audit(at,actor,action,target,detail) VALUES (?,?,?,?,?)',
-               (time.time(), 'maintainer:codex', 'fri_release', sha, 'deployed' if mode == 'new' else 'restored by rollback'))
+               (time.time(), 'maintainer:claude', 'fri_release', want.replace('-', ''), why))
 db.execute('COMMIT')
 PY
-  w5_preflight
-  w5_file_receipt "$at" "$mode" || die 'cannot update Fri receipt'
 }
 
-w5_rollback() {
-  w5_authority || die 'topology owner changed'
-  w5_development_stopped || die 'development units are not masked and inactive'
-  check_manifest
-  w5_preflight
-  if ! has intent:w5_first_stop; then
-    w5_db_owner
-    W5_READ_ONLY=1 verify old || die 'old release verification failed'
-    w5_observe running > /dev/null || die 'original writer is not running'
+w5_forward() {  # Stop the standalone writers, start Fri with the controller inside it, rebind Red, record the receipt.
+  local new rt digest started red_started
+  new=$(jget "$MANIFEST" new.fri.id) rt=$(jget "$MANIFEST" old.runtime.id)
+  if has done:w5_no_effects || has done:w5_old_healthy; then die 'this embedded switch was rolled back'; fi
+  lock_fri
+  need drained
+  w5_db_owner
+  w5_masked || die 'development units must be masked and inactive'
+  [[ $(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$new") == "$F" ]] || die 'new Fri revision changed'
+  verify old || die 'old release verification failed'
+  digest=$(w5 prepare "$(state)") || die 'original bundle or writer validation failed'
+  mset w5_original "$digest"
+  sync "$MANIFEST" "$STAGE"
+  has intent:w5_prepare || mark intent:w5_prepare
+  w5 embedded_input || die 'embedded private input refused'
+  open_for 'the embedded switch'
+  w5 claim || die 'cannot claim the topology'
+  W5_OWNED=1
+  w5 settled || die 'old pair changed'
+  w5_db_owner; w5_masked || die 'development state changed'
+  open_for 'the first embedded stop'
+  mark intent:w5_first_stop
+  w5 quiesce || die 'old containers not positively stopped'
+  mark done:w5_old_stopped
+  w5 embedded_input || die 'embedded private input changed'
+  w5 put fri_env new
+  open_for 'embedded Fri start'
+  started=$(epoch); mark "w5:started:$started"
+  mark intent:w5_embedded_start
+  w5 up embedded
+  w5 embedded fri || die 'embedded Fri isolation failed; the journal owns recovery'
+  probe_fri "$F" "$new" || die 'embedded Fri health failed; the journal owns recovery'
+  mark done:w5_embedded_healthy
+  open_for 'the Red rebind'
+  red_started=$(epoch); mark "w5:red_started:$red_started"
+  mark intent:w5_red_rebind
+  w5 up red
+  w5 embedded full || die 'embedded pair isolation failed'
+  probe_gene "$G" "$red_started" "$rt" "$new" || die 'embedded pair health failed'
+  mark done:w5_red_healthy
+  mark "w5:receipt_at:$(epoch)"
+  mark intent:w5_receipt
+  w5_slot "$F" 'embedded switch'
+  w5 put fri_record new
+  mark done:w5_receipt
+  mark fri_switched
+}
+
+w5_rollback() {  # From any partial or finished switch: stop every writer, restore the original files and slot, then the old pair
+  local started step
+  w5_masked || die 'development units are not masked and inactive'
+  check_manifest; w5_db_owner
+  if ! has intent:w5_first_stop; then  # Nothing was stopped: the original pair must still be running.
+    w5 settled || die 'original pair is not running'
+    verify old || die 'old release verification failed'
     mark done:w5_no_effects
-    rm "$FRI_ROOT/w5-owner.json"
-    sync "$FRI_ROOT"
-    return
-  fi
-  local allow_new=no allow_red=no absent=no new_id='' red_id='' started
-  has intent:w5_embedded_start && allow_new=yes
-  has intent:w5_red_rebind && allow_red=yes
-  has done:w5_embedded_healthy || absent=yes
-  new_id=$(sed -n 's/^w5:embedded://p' "$JOURNAL")
-  [[ -z $new_id || $new_id =~ ^[a-f0-9]{64}$ ]] || die 'invalid embedded identity'
-  red_id=$(sed -n 's/^w5:red://p' "$JOURNAL")
-  [[ -z $red_id || $red_id =~ ^[a-f0-9]{64}$ ]] || die 'invalid Red identity'
-  if [[ $allow_new == yes ]]; then
-    [[ $(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$(jget "$MANIFEST" new.fri.id)") == "$F" ]] || die 'new Fri revision changed'
-  fi
-  if ! has intent:w5_old_start; then
-    has intent:rollback || mark intent:rollback
-    PYTHONPATH="$ROOT/source/src" "$ROOT/venv/bin/python" - "$FRI_ROOT" "$ROOT" "$STAGE" "$allow_new" "$new_id" "$JOURNAL" "$allow_red" "$red_id" <<'PY' || die 'cannot prove writers stopped'
-import json, sys
-from pathlib import Path
-from gene.fri_release import FriRelease
-fri, root, stage, allow_new, new_id, journal, allow_red, red_id = sys.argv[1:]
-stage = Path(stage)
-FriRelease(fri, root).recovery_quiesce(json.loads((stage/'w5-original.json').read_bytes()),
-    json.loads((stage/'manifest.json').read_bytes()), allow_new == 'yes', new_id or None, journal, allow_red == 'yes', red_id or None)
-PY
-    w5_preflight
-    if [[ $allow_new == yes ]] && ! has done:w5_purge; then
-      w5_purge_db "$ROOT/data/controller" gene.sqlite3 "$absent" || die 'current database purge refused'
-      mark done:w5_purge
-    fi
-    if has intent:w5_receipt; then w5_receipt old; fi
-    w5_preflight
-    PYTHONPATH="$ROOT/source/src" "$ROOT/venv/bin/python" - "$FRI_ROOT" "$ROOT" "$STAGE" <<'PY' || die 'cannot restore original Fri pins'
-import json, sys
-from pathlib import Path
-from gene.fri_release import FriRelease
-fri, root, stage = sys.argv[1:]
-stage = Path(stage)
-FriRelease(fri, root).w5_restore_env(json.loads((stage/'w5-original.json').read_bytes()),
-    json.loads((stage/'manifest.json').read_bytes()))
-PY
-    w5_preflight
-    started=$(sed -n 's/^w5:restore_started://p' "$JOURNAL")
-    if [[ -z $started ]]; then
-      started=$(epoch)
-      [[ $started =~ ^[0-9]+$ && $started != 0 ]] || die 'old start time is unavailable'
-      mark "w5:restore_started:$started"
-    fi
-    check_manifest
-    mark intent:w5_old_start
   else
-    [[ $allow_new == no ]] || has done:w5_purge || die 'old start lacks the purge checkpoint'
+    w5 check "$(state)" || die 'files or the Fri slot are outside the recorded pair'
+    has intent:rollback || mark intent:rollback
+    if ! has intent:w5_old_start; then
+      w5 quiesce || die 'cannot prove writers stopped'
+      w5_slot "$(w5 slot)" 'embedded switch rolled back'
+      w5 put all old
+      started=$(epoch); [[ $started =~ ^[1-9][0-9]*$ ]] || die 'old start time is unavailable'
+      mark "w5:restore_started:$started"
+      mark intent:w5_old_start
+    fi
+    started=$(sed -n 's/^w5:restore_started://p' "$JOURNAL")
+    [[ $started =~ ^[1-9][0-9]*$ ]] || die 'invalid old start time'
+    for step in controller fri red; do
+      check_manifest
+      w5 restore "$step" "$started" || die "old $step could not be restored"
+    done
+    probe_gene "$OLD_G" "$started" "$(jget "$MANIFEST" old.runtime.id)" || die 'old Gene health failed'
+    probe_fri "$OLD_F" "$(jget "$MANIFEST" old.fri.id)" || die 'old Fri health failed'
+    verify old || die 'old release verification failed'
+    w5_masked || die 'development masks changed'
+    mark done:w5_old_healthy
   fi
-  started=$(sed -n 's/^w5:restore_started://p' "$JOURNAL")
-  [[ $started =~ ^[0-9]+$ && $started != 0 ]] || die 'invalid old start time'
-  new_id=$(sed -n 's/^w5:embedded://p' "$JOURNAL")
-  [[ -z $new_id || $new_id =~ ^[a-f0-9]{64}$ ]] || die 'invalid embedded identity'
-  red_id=$(sed -n 's/^w5:red://p' "$JOURNAL")
-  local step
-  for step in controller fri red; do
-    check_manifest
-    w5_preflight
-    PYTHONPATH="$ROOT/source/src" "$ROOT/venv/bin/python" - "$FRI_ROOT" "$ROOT" "$STAGE" "$started" "$allow_new" "$new_id" "$allow_red" "$red_id" "$JOURNAL" "$step" <<'PY' || die 'old services could not be restored'
-import json, sys
-from pathlib import Path
-from gene.fri_release import FriRelease
-fri, root, stage, after, allow_new, new_id, allow_red, red_id, journal, step = sys.argv[1:]
-stage = Path(stage)
-FriRelease(fri, root).recovery_restore(json.loads((stage/'w5-original.json').read_bytes()),
-    json.loads((stage/'manifest.json').read_bytes()), float(after), allow_new == 'yes', new_id or None,
-    allow_red == 'yes', red_id or None, journal, step)
-PY
-  done
-  probe_gene "$OLD_G" "$started" "$(jget "$MANIFEST" old.runtime.id)" || die 'old Gene health failed'
-  probe_fri "$OLD_F" "$(jget "$MANIFEST" old.fri.id)" || die 'old Fri health failed'
-  W5_READ_ONLY=1 verify old || die 'old release verification failed'
-  w5_development_stopped || die 'development masks changed'
-  has done:w5_old_healthy || mark done:w5_old_healthy
   rm "$FRI_ROOT/w5-owner.json"
   sync "$FRI_ROOT"
 }
 
-w5_repeat_no_effects() {
-  lock_fri
+w5_repeat() {  # rollback-fri after it finished: only prove the old pair is still in place
+  has done:w5_old_healthy || has done:w5_no_effects || die 'W5 journal needs reconciliation'
+  lock_fri; check_manifest; w5_db_owner
+  w5_masked || die 'development units are not masked and inactive'
+  w5 settled || die 'old pair changed'
+  verify old || die 'old release verification failed'
+}
+
+w5_ready() {  # evals and the close need the finished embedded switch, nothing rolled back, and every file as switched
+  need done:w5_receipt done:w5_red_healthy fri_switched
+  { ! has intent:rollback && ! has intent:w5_old_start; } || die 'W5 rollback has started'
   check_manifest
-  w5_development_stopped || die 'development units are not masked and inactive'
-  w5_db_owner
-  W5_READ_ONLY=1 verify old || die 'old release verification failed'
-  w5_observe running > /dev/null || die 'original writer is not running'
+  w5 check "$(state)" new || die 'Fri files or slot are not the switched pair'
+  [[ $(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$(jget "$MANIFEST" new.fri.id)") == "$F" ]] || die 'new Fri revision changed'
+  verify new || die 'embedded release is not healthy'
 }
 
-w5_repeat_restored() {
-  lock_fri
-  check_manifest
-  w5_development_stopped || die 'development units are not masked and inactive'
-  w5_db_owner
-  PYTHONPATH="$ROOT/source/src" "$ROOT/venv/bin/python" - "$FRI_ROOT" "$ROOT" "$STAGE" <<'PY' || die 'old identities changed'
-import hashlib, json, sys
-from pathlib import Path
-from gene.fri_release import FriRelease
-fri, root, stage = sys.argv[1:]
-stage = Path(stage)
-data = (stage/'w5-original.json').read_bytes()
-pins = json.loads((stage/'manifest.json').read_bytes())
-if hashlib.sha256(data).hexdigest() != pins['w5_original']:
-    raise ValueError('Original bundle changed')
-lines = (stage/'journal').read_text().splitlines()
-red = [line.removeprefix('w5:red_restored:') for line in lines if line.startswith('w5:red_restored:')]
-if len(red) > 1:
-    raise ValueError('Invalid restored Red identity')
-FriRelease(fri, root).recovery_check(json.loads(data), pins, allow_red='intent:w5_red_rebind' in lines, red_id=red[0] if red else None)
-PY
-  W5_READ_ONLY=1 verify old || die 'old release verification failed'
+w5_verified_off() {  # verify-off came after the latest eval decision
+  [[ -f $JOURNAL ]] && awk '
+    $0 == "evals_started" {decision = 0; verified = 0}
+    $0 == "evaluated" {decision = 1; verified = 0}
+    $0 == "verified_off" && decision {verified = 1}
+    END {exit !(decision && verified)}' "$JOURNAL"
 }
 
-w5_verify_embedded() {
-  w5_authority || return 1
-  w5_development_stopped || return 1
-  PYTHONPATH="$ROOT/source/src" "$ROOT/venv/bin/python" - "$FRI_ROOT" "$ROOT" "$STAGE" "$BASELINE" "$GENE_HEALTH" <<'PY'
-import json, sys, time
-from pathlib import Path
-from gene.fri_release import FriRelease
-fri, root, stage, baseline, health = sys.argv[1:]
-stage = Path(stage); bundle = json.loads((stage/'w5-original.json').read_bytes())
-pins = json.loads((stage/'manifest.json').read_bytes()); lines = (stage/'journal').read_text().splitlines()
-def one(prefix):
-    values = [line.removeprefix(prefix) for line in lines if line.startswith(prefix)]
-    if len(values) != 1:
-        raise ValueError('Missing or ambiguous W5 checkpoint')
-    return values[0]
-release = FriRelease(fri, root)
-classified = release.recovery_classify(bundle, pins, True, one('w5:embedded:'),
-                                       allow_red=True, red_id=one('w5:red:'))
-if (classified['gene-controller-1'][0] != 'stopped' or classified['fri-runtime-1'][0] != 'running'
-        or classified['gene-red-1'][0] != 'running'):
-    raise ValueError('Embedded topology changed')
-if release.writer_state('gene-controller-1', pins['old']['runtime']['id'], bundle['writer']['id']) != ('stopped', bundle['writer']['id']):
-    raise ValueError('Standalone writer is not stopped')
-if release.embedded_healthy(pins['fri'], pins['new']['fri']['id'], float(one('w5:started:'))) != one('w5:embedded:'):
-    raise ValueError('Embedded identity changed')
-state, ident, _ = release.red_state(pins, {'http://embedded-controller:8787'}, one('w5:red:'))
-value = json.loads(Path(health).read_text()); base = json.loads(Path(baseline).read_text())['gene']
-if (state != 'running' or ident != one('w5:red:') or value.get('sha') != pins['gene']
-        or value.get('guild_connected') is not True or value.get('controls_running') is not True
-        or str(value.get('guild_id')) != base['guild_id'] or value.get('presence') != base['presence']
-        or not float(one('w5:red_started:')) < value.get('at', 0) <= time.time()
-        or time.time()-value.get('at', 0) >= 25):
-    raise ValueError('Red health is not fresh')
-PY
-}
-
-w5_embedded_input() {
-  PYTHONPATH="$ROOT/source/src" "$ROOT/venv/bin/python" - "$FRI_ROOT" "$ROOT" <<'PY'
-import sys
-from gene.fri_release import FriRelease
-FriRelease(sys.argv[1], sys.argv[2]).embedded_input()
-PY
-}
-
-w5_forward() {
-  prepare_embedded_original  # retains both locks
-  local ids controller red fri expected runtime_image
-  expected=$(jget "$MANIFEST" new.fri.id)
-  runtime_image=$(jget "$MANIFEST" old.runtime.id)
-  [[ $(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$expected") == "$F" ]] || die 'new Fri revision changed'
-  w5_embedded_input || die 'embedded private input refused'
-  ids=$(w5_observe running) || die 'old identities are not running'
-  read -r controller red fri <<< "$ids"
-  w5_development_stopped || die 'development state changed'
-  w5_db_owner
-  open_for 'the embedded switch'
-  PYTHONPATH="$ROOT/source/src" "$ROOT/venv/bin/python" - "$FRI_ROOT" "$STAGE" "$(jget "$MANIFEST" w5_original)" <<'PY' || die 'cannot claim topology'
-import os, sys
-from pathlib import Path
-from gene.private_files import private_json
-root, stage, digest = Path(sys.argv[1]), Path(sys.argv[2]).resolve(), sys.argv[3]
-owner = root/'w5-owner.json'
-if os.path.lexists(owner):
-    raise ValueError('Topology already owned')
-private_json(owner, {'stage': str(stage), 'manifest': str(stage/'manifest.json'), 'bundle': digest})
-fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
-try:
-    os.fsync(fd)
-finally:
-    os.close(fd)
-PY
-  W5_OWNED=1
-  [[ $(w5_observe running "$controller" "$red" "$fri") == "$ids" ]] || die 'old identities changed'
-  w5_db_owner; w5_development_stopped || die 'development state changed'
-  w5_embedded_input || die 'embedded input changed'
-  open_for 'the first embedded stop'
-  mark "w5:old:$controller:$red:$fri"
-  mark intent:w5_first_stop
-  docker stop "$red" "$fri"
-  docker stop "$controller"
-  w5_observe stopped "$controller" "$red" "$fri" > /dev/null || die 'old containers not positively stopped'
-  w5_db_owner
-  mark done:w5_old_stopped
-  w5_embedded_input || die 'embedded private input changed'
-  PYTHONPATH="$ROOT/source/src" "$ROOT/venv/bin/python" - "$FRI_ROOT" "$ROOT" "$F" <<'PY' || die 'cannot prepare Fri pins'
-import sys
-from gene.fri_release import FriRelease
-release = FriRelease(sys.argv[1], sys.argv[2])
-release.write(release.env, release.environment(sys.argv[3]))
-PY
-  open_for 'embedded Fri start'
-  local started
-  started=$(epoch)
-  mark "w5:started:$started"
-  mark intent:w5_embedded_start
-  FRI_RUNTIME_IMAGE="$expected" FRI_EMBEDDED_ENV="$FRI_ROOT/embedded.env" FRI_CONTROLLER_DIR="$ROOT/data/controller" \
-    docker compose --project-name fri --env-file "$FRI_ROOT/release.env" -f "$ROOT/source/ops/fri-compose.yml" \
-      -f "$ROOT/source/ops/fri-embedded.yml" up -d --no-deps --pull never --force-recreate runtime
-  local embedded
-  embedded=$(PYTHONPATH="$ROOT/source/src" "$ROOT/venv/bin/python" - "$FRI_ROOT" "$ROOT" "$F" "$expected" "$started" <<'PY'
-import sys
-from gene.fri_release import FriRelease
-print(FriRelease(sys.argv[1], sys.argv[2]).embedded_healthy(sys.argv[3], sys.argv[4], float(sys.argv[5])))
-PY
-  ) || die 'embedded Fri health failed; journal owns recovery'
-  mark "w5:embedded:$embedded"
-  mark done:w5_embedded_healthy
-  open_for 'the Red rebind'
-  local red_started rebound receipt_at
-  red_started=$(epoch); [[ $red_started =~ ^[0-9]+$ && $red_started != 0 ]] || die 'Red start time is unavailable'
-  mark "w5:red_started:$red_started"
-  mark intent:w5_red_rebind
-  GENE_RUNTIME_IMAGE="$runtime_image" docker compose --project-name gene --env-file "$ROOT/release.env" \
-    -f "$ROOT/source/ops/compose.yml" -f "$ROOT/source/ops/red-embedded.yml" up -d --no-deps --pull never --force-recreate red
-  rebound=$(PYTHONPATH="$ROOT/source/src" "$ROOT/venv/bin/python" - "$FRI_ROOT" "$ROOT" "$MANIFEST" <<'PY'
-import json, sys
-from gene.fri_release import FriRelease
-fri, root, manifest = sys.argv[1:]
-state, ident, _ = FriRelease(fri, root).red_state(json.load(open(manifest)), {'http://embedded-controller:8787'})
-if state != 'running':
-    raise ValueError('Red is not running')
-print(ident)
-PY
-  ) || die 'rebound Red identity failed'
-  mark "w5:red:$rebound"
-  w5_verify_embedded || die 'embedded pair health failed'
-  mark done:w5_red_healthy
-  receipt_at=$(epoch)
-  [[ $receipt_at =~ ^[0-9]+$ && $receipt_at != 0 ]] || die 'Fri receipt time is unavailable'
-  mark "w5:receipt_at:$receipt_at"
-  mark intent:w5_receipt
-  w5_receipt new
-  mark done:w5_receipt
-  mark fri_switched
+w5_window_recover() {  # The window closed during the evals: roll back, then resume development at the old release
+  w5_rollback
+  W5_OWNED=0
+  resume_old
+  die 'the window closed before the evals finished; the release was rolled back and development resumed at the old release'
 }
 
 restore_old_fri() {
@@ -2111,10 +1700,7 @@ rollback_gene() {
 fri() {
   need gene_recorded; check_manifest
   no_rollback
-  if [[ $(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("target_topology", "separate"))' "$MANIFEST") == embedded ]]; then
-    w5_forward
-    return
-  fi
+  if embedded; then w5_forward; return; fi
   if has fri_switched || ! fri_changes; then
     probe_fri "$F" "$(jget "$MANIFEST" new.fri.id)"  # Unchanged: the live Fri, now against the new Gene.
     has fri_switched || mark fri_switched
@@ -2157,43 +1743,17 @@ fri() {
   mark fri_switched
 }
 
-w5_ready() {
-  w5_preflight new
-  check_manifest
-  [[ $(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$(jget "$MANIFEST" new.fri.id)") == "$F" ]] || die 'new Fri revision changed'
-  W5_READ_ONLY=1 verify new || die 'embedded release is not healthy'
-}
-w5_verified_off() {
-  [[ -f $JOURNAL ]] && awk '
-    $0 == "evals_started" {decision = 0; verified = 0}
-    $0 == "evaluated" {decision = 1; verified = 0}
-    $0 == "verified_off" && decision {verified = 1}
-    END {exit !(decision && verified)}' "$JOURNAL"
-}
-
-w5_window_recover() {
-  w5_rollback
-  [[ ! -e $FRI_ROOT/w5-owner.json && ! -L $FRI_ROOT/w5-owner.json ]] || die 'W5 ownership remains'
-  W5_OWNED=0
-  W5_READ_ONLY=1 resume_old w5
-  die 'the window closed before the evals finished; the release was rolled back and development resumed at the old release'
-}
-
 evals() {
   need fri_switched; check_manifest
   mark evals_started  # Whatever an earlier run passed or had accepted no longer counts.
   local suite failed=()
   for suite in requests sass controls; do
+    if [[ $W5_OWNED == 1 ]]; then w5_ready; fi
     if closed_during "the evals (before $suite)"; then
-      if [[ $W5_OWNED == 1 ]]; then
-        w5_window_recover
-      elif gene_changes; then rollback_gene; else rollback_fri; fi
+      if [[ $W5_OWNED == 1 ]]; then w5_window_recover; fi
+      if gene_changes; then rollback_gene; else rollback_fri; fi
       resume_old
       die 'the window closed before the evals finished; the release was rolled back and development resumed at the old release'
-    fi
-    if [[ $W5_OWNED == 1 ]]; then
-      w5_ready
-      if closed_during "the evals (before $suite)"; then w5_window_recover; fi
     fi
     log "eval suite $suite"
     if docker exec "$FRI" python -m fri.fri_eval --suite "$suite" > "$STAGE/eval-$suite.jsonl" 2>&1; then
@@ -2230,10 +1790,9 @@ PY
 }
 
 verify_off() {
-  if [[ $W5_OWNED == 1 ]]; then latest evaluated || die 'the last eval decision is missing'; fi
-  if [[ $W5_OWNED == 1 ]]; then W5_READ_ONLY=1 verify_off_check; else verify_off_check; fi
+  verify_off_check
   if [[ -d $STAGE ]]; then
-    if [[ $W5_OWNED == 1 ]]; then mark verified_off; else has verified_off || mark verified_off; fi
+    if [[ $W5_OWNED == 1 ]]; then mark verified_off; else has verified_off || mark verified_off; fi  # W5: after the latest decision
   fi
 }
 
@@ -2332,7 +1891,7 @@ resumed_as() {  # How development came back, for an exit message
 }
 
 write_result() {  # The deployer's receipt for this release; a repeat accepts the same receipt.
-  python3 - "$RESULT" "$G" "$OLD_G" "$F" "$OLD_F" "$(if [[ $W5_OWNED == 1 ]]; then printf '%s' "$STAGE"; else backup_dir; fi)" <<'PY'
+  python3 - "$RESULT" "$G" "$OLD_G" "$F" "$OLD_F" "$(if [[ $W5_OWNED == 1 ]]; then echo "$STAGE"; else backup_dir; fi)" <<'PY'
 import json, os, sys, tempfile, time
 path, sha, previous, fri, fri_previous, backup = sys.argv[1:7]
 result = {'sha': sha, 'previous': previous, 'success': True, 'recovered': False, 'backup': backup,
@@ -2372,14 +1931,9 @@ no_rollback() {
 resume() {
   need gene_recorded fri_switched; check_manifest
   no_rollback
-  if [[ $W5_OWNED == 1 ]]; then
-    w5_verified_off || die 'verify-off must follow the latest eval decision'
-    W5_READ_ONLY=1 verify_off_check
-  fi
   if has resumed; then
     verify new any-work
-    if [[ $W5_OWNED == 1 ]]; then w5_development_stopped || die 'development masks changed';
-    else development_ready || die 'resumed earlier, but development units do not match their mask state'; fi
+    development_ready || die 'resumed earlier, but development units do not match their mask state'
     log 'already resumed'
     return
   fi
@@ -2389,22 +1943,13 @@ resume() {
   else
     verify new any-work  # Resumed units may already be running jobs.
   fi
-  if [[ $W5_OWNED == 1 ]]; then w5_development_stopped || die 'development masks changed';
-  else resume_services "$G"; fi
+  resume_services "$G"
   write_result
-  if [[ $W5_OWNED == 1 ]]; then w5_development_stopped || die 'development masks changed'; fi
   mark resumed
-  if [[ $W5_OWNED == 1 ]]; then
-    W5_READ_ONLY=1 state
-    w5_development_stopped || die 'development masks changed'
-  else state; fi
+  state
 }
 
 resume_old() {
-  if [[ ${1:-} == w5 ]]; then
-    has done:w5_old_healthy && ! aborting && ! as_is || die 'W5 old recovery is not complete'
-    w5_development_stopped || die 'development masks changed'
-  fi
   check_manifest
   touched || die "phase needs 'drained' first"  # A drain that timed out after pausing still resumes here.
   # A stop after a fence whose restore didn't finish, or a batch that never drained and whose Gene a deployment
@@ -2424,10 +1969,8 @@ resume_old() {
   else
     verify old any-work
   fi
-  if [[ ${1:-} == w5 ]]; then w5_development_stopped || die 'development masks changed';
-  else resume_services "$OLD_G"; fi
+  resume_services "$OLD_G"
   mark resumed_old  # Every time: a later rollback's fence reads the latest resume (see fenced_by_rollback).
-  if [[ ${1:-} == w5 ]]; then w5_development_stopped || die 'development masks changed'; fi
 }
 
 fri_pair_check() {  # rollback-fri only reconciles a live Fri built from the recorded old and new releases.
@@ -2742,7 +2285,7 @@ PY
 }
 touched() { has drained || has intent:pause || has intent:abort; }  # This batch has fenced development, or begun to.
 safe_path() {  # What this batch may do outside the window, from its journal.
-  if [[ -e $FRI_ROOT/w5-owner.json || -L $FRI_ROOT/w5-owner.json ]] && ! latest evaluated; then echo 'Run rollback-fri for this exact owned batch, then resume-old.'
+  if w5_owned && ! latest evaluated; then echo 'Run rollback-fri for this exact owned batch, then resume-old.'
   elif ! touched; then echo 'Production is untouched; start again in the next window.'
   elif aborting; then echo 'Run resume-old: it resumes development as it is, without the old-pair check.'
   elif has resumed || has resumed_old; then echo 'This batch has resumed; cleanup waits for the next window.'
@@ -2760,9 +2303,9 @@ gate() {
   case $PHASE in
     rollback-gene|rollback-fri|resume-old) return 0 ;;  # Recovery runs at any hour.
     status) touched && return 0 ;;
-    verify-off) if [[ -e $FRI_ROOT/w5-owner.json || -L $FRI_ROOT/w5-owner.json ]]; then latest evaluated && return 0; else touched && return 0; fi ;;  # Read checks within a batch that paused development.
+    verify-off) if w5_owned; then latest evaluated && return 0; else touched && return 0; fi ;;  # Read checks within a batch that paused development.
     accept-evals) latest evals_ran && return 0 ;;  # The eval rule's decision on the last run; it changes no service.
-    resume) if [[ -e $FRI_ROOT/w5-owner.json || -L $FRI_ROOT/w5-owner.json ]]; then w5_verified_off && return 0; else latest evaluated && has verified_off && return 0; fi ;;  # Service resumes on a release that passed its gates.
+    resume) if w5_owned; then w5_verified_off && return 0; else latest evaluated && has verified_off && return 0; fi ;;  # Service resumes on a release that passed its gates.
   esac
   if has resumed_old && [[ $PHASE =~ ^(drain|gene|fri|evals|resume)$ ]]; then
     refuse 'this batch already resumed the old release; a retry is a new batch (BATCH_ATTEMPT) in a later window'
@@ -2840,26 +2383,17 @@ batch_lock() {
   flock -n 8 || die "another batch-release command, or one a killed run left behind, still is running; find it with: fuser -v $ROOT/batch-release.lock"
 }
 
-if [[ ! $PHASE =~ ^(rollback-fri|status|evals|accept-evals|verify-off|resume)$ &&
-      ( -e $FRI_ROOT/w5-owner.json || -L $FRI_ROOT/w5-owner.json ) ]]; then
-  die 'Fri topology requires journal-owned recovery'
+if w5_owned && [[ ! $PHASE =~ ^(rollback-fri|status|evals|accept-evals|verify-off|resume)$ ]]; then
+  die 'Fri topology requires journal-owned recovery'  # Before anything queries Docker or logs an action.
 fi
 BEFORE_G=$(live_sha "$ROOT/release.env" GENE_RELEASE_SHA) BEFORE_F=$(live_sha "$FRI_ROOT/release.env" FRI_RELEASE_SHA)
 trap 'log_action $?' EXIT
 gate
-W5_OWNED=0
-if [[ $PHASE != status || -e $FRI_ROOT/w5-owner.json || -L $FRI_ROOT/w5-owner.json ]]; then
-  batch_lock
-  if [[ -e $FRI_ROOT/w5-owner.json || -L $FRI_ROOT/w5-owner.json ]]; then
-    lock_fri
-    w5_authority || die 'invalid topology ownership'
-    [[ $PHASE =~ ^(rollback-fri|status|evals|accept-evals|verify-off|resume)$ ]] || die 'Fri topology requires journal-owned recovery'
-    W5_OWNED=1
-  fi
-fi
-if [[ $PHASE == status ]]; then
-  [[ $W5_OWNED == 1 || ( ! -e $FRI_ROOT/w5-owner.json && ! -L $FRI_ROOT/w5-owner.json ) ]] || die 'Fri topology changed'
-  W5_READ_ONLY=1
+if [[ $PHASE != status ]] || w5_owned; then batch_lock; fi
+if w5_owned; then
+  lock_fri
+  w5 authority "$G" "$F" || die 'invalid topology ownership'
+  W5_OWNED=1
 fi
 if [[ -f $MANIFEST ]]; then
   OLD_G=$(jget "$MANIFEST" old_gene) && OLD_F=$(jget "$MANIFEST" old_fri) || die "$MANIFEST names no old release"
@@ -2869,10 +2403,12 @@ else  # Before baseline the old release is the live one; baseline checks that it
 fi
 if [[ $PHASE =~ ^(evals|accept-evals|verify-off|resume)$ ]]; then
   if [[ $W5_OWNED == 1 ]]; then
+    case $PHASE in
+      verify-off) latest evaluated || die 'the last eval decision is missing' ;;
+      resume) w5_verified_off || die 'verify-off must follow the latest eval decision' ;;
+    esac
     w5_ready
-  elif has intent:w5_prepare; then
-    die 'this W5 batch no longer owns the topology; start a new batch after recovery'
-  fi
+  elif has intent:w5_prepare; then die 'this embedded switch no longer owns the topology; start a new batch after recovery'; fi
 fi
 case $PHASE in
   baseline) baseline ;;
@@ -2884,17 +2420,15 @@ case $PHASE in
   evals) evals ;;
   verify-off) verify_off ;;
   accept-evals) accept_evals ;;
-  resume) if [[ $W5_OWNED == 1 ]]; then W5_READ_ONLY=1 resume; else resume; fi ;;
+  resume) resume ;;
   cleanup) cleanup ;;
   status) state; if [[ -f $JOURNAL ]]; then cat "$JOURNAL"; fi ;;
   rollback-gene) need gene_attempted; check_manifest; rollback_gene ;;
   rollback-fri)
     if [[ $W5_OWNED == 1 ]]; then w5_rollback
-    elif has done:w5_old_healthy; then w5_repeat_restored
-    elif has done:w5_no_effects; then w5_repeat_no_effects
-    elif has intent:w5_prepare; then die 'W5 journal needs reconciliation'
+    elif has intent:w5_prepare; then w5_repeat
     else rollback_fri; fi ;;
-  resume-old) if has done:w5_old_healthy; then W5_READ_ONLY=1 resume_old w5; else resume_old; fi ;;
+  resume-old) resume_old ;;
   *) die "unknown phase $PHASE" ;;
 esac
 if [[ -n $NOTE ]]; then log "$NOTE"; fi  # Development left as the owner set it: the last thing said.

@@ -1,13 +1,9 @@
 #!/usr/bin/env bash
 python3 - "$@" <<'PY_CURL'
 import json, os, sys
-containers = json.load(open(os.environ['MOCK']+'/docker.json'))['containers']
-c = containers.get('gene-controller-1')
-fri = containers.get('fri-runtime-1')
-w5 = os.environ.get('MOCK_W5_ROUNDTRIP') == '1'
-healthy = bool(c and c['running'] and c['health'] == 'healthy') or bool(
-    w5 and fri and fri.get('embedded') and fri['running'] and fri['health'] == 'healthy')
-print('200' if healthy else '000', end='')
-if w5 and not healthy and any(arg.startswith('-') and 'f' in arg for arg in sys.argv[1:]):
-    sys.exit(22)
+c = json.load(open(os.environ['MOCK']+'/docker.json'))['containers']
+live = lambda name: name in c and c[name]['running'] and c[name]['health'] == 'healthy'
+ok = live('gene-controller-1') or (live('fri-runtime-1') and c['fri-runtime-1'].get('embedded'))
+print('200' if ok else '000', end='')
+sys.exit(0 if ok or not any(a.startswith('-f') for a in sys.argv[1:]) else 22)  # curl -f: a failure status is an error
 PY_CURL

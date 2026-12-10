@@ -7,6 +7,8 @@ traversal a bind mount would give, so files it creates get the owner the real co
 give them. Anything this stub does not model is refused, not ignored.
 """
 import json, os, subprocess, sys, tempfile, time, uuid
+from datetime import datetime, timezone
+from pathlib import Path
 
 M, ROOT = os.environ['MOCK'], os.environ['BATCH_ROOT']
 GENE_PY, OLD_SRC, FRI_PY = os.environ['GENE_PY'], os.environ['OLD_SRC'], os.environ['FRI_PY']
@@ -80,6 +82,15 @@ def kill_batch_shell():
         pid = int(open(f'/proc/{pid}/stat').read().rsplit(')', 1)[1].split()[1])
     for shell in reversed(shells):  # the batch shell first, so nothing it runs next survives it
         os.kill(shell, 9)
+
+
+def w5_stand_in(kind):  # The Fri checkout lacks the embedded contract (embed.py): run a stand-in, and say so
+    fallback = not (Path(os.environ['FRI_REPO'])/'src/fri/state/embed.py').is_file()
+    open(M+'/w5-boundary.log', 'a').write(kind+(' fallback' if fallback else ' real')+'\n')
+    return fallback
+
+
+NOOP = 'import sqlite3, sys; sqlite3.connect(sys.argv[1]).execute("SELECT 1 FROM settings")'
 
 
 def run(rest):
@@ -167,6 +178,8 @@ def run(rest):
     if live and command[1:4] == ['-m', 'gene.fri_reply_checks', 'purge']:
         with open(M+'/purges', 'a') as out:
             out.write(' '.join(command)+'\n')
+    if tag.startswith('fri-runtime:') and command[1:2] == ['-c'] and 'fri.state.embed' in command[2] and w5_stand_in('rehearsal'):
+        argv = [GENE_PY, '-c', NOOP, env['GENE_DB']]
     result = as_user(user, argv, env, stdin=script.encode() if script is not None else None)
     if (os.environ.get('MOCK_KILL_AFTER_PAUSE') and script and "SET value='true' WHERE key='paused'" in script
             and not os.path.exists(M+'/killed-after-pause')):
@@ -178,11 +191,16 @@ def run(rest):
 def compose(rest):
     project = rest[rest.index('--project-name')+1]
     values = env_file(rest[rest.index('--env-file')+1])
-    compose_file = rest[rest.index('-f')+1]
-    if not os.path.isfile(compose_file):
-        refuse('compose file missing '+compose_file)
-    action_at = rest.index('-f')+2
+    files, action_at = [], rest.index('-f')
+    while rest[action_at] == '-f':
+        files.append(rest[action_at+1])
+        action_at += 2
+        if not os.path.isfile(files[-1]):
+            refuse('compose file missing '+files[-1])
+    embedded, red_embedded = (any(f.endswith(name) for f in files) for name in ('/fri-embedded.yml', '/red-embedded.yml'))
     action, rest = rest[action_at], rest[action_at+1:]
+    if rest[:5] == ['-d', '--no-deps', '--pull', 'never', '--force-recreate']:
+        rest = ['-d', '--no-deps', '--force-recreate', *rest[5:]]
     services = [a for a in rest if not a.startswith('-')]
     allowed = {'gene': {'controller', 'red'}, 'fri': {'runtime'}}[project]
     if not services or set(services) - allowed:
@@ -200,14 +218,28 @@ def compose(rest):
         return 0
     if action != 'up' or rest[:3] != ['-d', '--no-deps', '--force-recreate']:
         refuse('compose '+action+' '+' '.join(rest))
+    image_key = 'FRI_RUNTIME_IMAGE' if project == 'fri' else 'GENE_RUNTIME_IMAGE'
+    if image_key in os.environ:  # A pinned image ID in the environment overrides the env file's tag, as Compose does.
+        open(M+'/docker.log', 'a').write(f'compose image {project}/{services[0]} {os.environ[image_key]}\n')
+        values[image_key] = os.environ[image_key]
     if project == 'fri':
         tag = values['FRI_RUNTIME_IMAGE']
-        st['containers']['fri-runtime-1'] = {'image': st['images'][resolve(tag)]['id'], 'running': True, 'health': 'healthy'}
+        if embedded:  # The contract's own startup path, as the controller's owner, on the real database
+            env = env_file(os.environ['FRI_EMBEDDED_ENV']) | {
+                'GENE_DB': ROOT+'/data/controller/gene.sqlite3', 'FRI_DATA': ROOT+'/data/fri',
+                'GENE_FRI_TOKEN': env_file(ROOT+'/secrets/fri.env')['GENE_FRI_TOKEN']}
+            command = [GENE_PY, '-c', NOOP, env['GENE_DB']] if w5_stand_in('live') else [FRI_PY, '-c',
+                'from fri.state.api import create_app; from fri.state.embed import settings_from_env; create_app(settings_from_env())']
+            owner = '%d:%d' % (os.stat(ROOT+'/data/controller').st_uid, os.stat(ROOT+'/data/controller').st_gid)
+            if as_user(owner, command, env).returncode:
+                return 1
+        st['containers']['fri-runtime-1'] = {'image': st['images'][resolve(tag)]['id'], 'running': True, 'health': 'healthy',
+                                           'id': uuid.uuid4().hex*2, 'embedded': embedded}
         h = json.load(open(ROOT+'/data/fri/fri-health.json'))
         h.update(sha=values['FRI_RELEASE_SHA'], at=time.time())
         json.dump(h, open(ROOT+'/data/fri/fri-health.json', 'w'))
         save()
-        return 0
+        return 1 if embedded and os.environ.get('MOCK_W5_START_FAIL') == '1' else 0
     tag, sha = resolve(values['GENE_RUNTIME_IMAGE']), values['GENE_RELEASE_SHA']
     if os.environ.get('MOCK_SLOW_UP') and sha != OLD_G:  # A slow up that can outlive a killed batch shell.
         open(M+'/up-started', 'w').close()
@@ -230,14 +262,61 @@ def compose(rest):
             h = json.load(open(ROOT+'/data/red/gene-health.json'))
             h.update(sha=sha, at=time.time(), guild_connected=not broken, controls_running=True)
             json.dump(h, open(ROOT+'/data/red/gene-health.json', 'w'))
-        st['containers'][names[s]] = {'image': image, 'running': True, 'health': health}
+        st['containers'][names[s]] = {'image': image, 'running': True, 'health': health, 'id': uuid.uuid4().hex*2,
+                                    'red_embedded': red_embedded}
     save()
     if os.environ.get('MOCK_SLOW_UP'):
         open(M+'/up-finished', 'w').close()
     return 0
 
 
-if args[:2] == ['image', 'inspect']:
+def listed():  # name -> container, each with an ID
+    for container in st['containers'].values():
+        container.setdefault('id', uuid.uuid4().hex*2)
+    save()
+    return st['containers']
+
+
+def described(name, c):  # `docker inspect -f '{{json .}}'`, with what the embedded switch looks at
+    sha = env_file(ROOT+'/release.env')['GENE_RELEASE_SHA']
+    mounts = {'gene-controller-1': [('/data', ROOT+'/data/controller', True)],
+              'gene-red-1': [('/data', ROOT+'/data/red', True), ('/app/cogs', ROOT+'/releases/'+sha+'/cogs', False)]}.get(name, [])
+    if name == 'fri-runtime-1':
+        mounts = [('/data', ROOT+'/data/fri', True), ('/auth', ROOT+'/data/fri-auth', True)]
+        mounts += [('/controller-data', ROOT+'/data/controller', True)] * bool(c.get('embedded'))
+    mounts = c.get('mounts', mounts)  # A test's stray container
+    ports = {'8787/tcp': [{'HostIp': '127.0.0.1', 'HostPort': '8787'}]}
+    samples = [{'ExitCode': 0, 'End': datetime.now(timezone.utc).isoformat()}]
+    if os.environ.get('MOCK_W5_HEALTH_SEQUENCE') == '1' and not os.path.exists(M+'/health-failed'):
+        open(M+'/health-failed', 'w').close()  # The first sample fails, then they pass.
+        samples = [{'ExitCode': 1, 'End': samples[0]['End']}]
+    return {'Id': c['id'], 'Name': '/'+name, 'Image': c['image'],
+            'State': {'Running': c['running'], 'Restarting': c.get('restarting', False), 'Health': {'Status': c['health'], 'Log': samples}},
+            'Mounts': [{'Type': 'bind', 'Destination': d, 'Source': src, 'RW': rw} for d, src, rw in mounts],
+            'NetworkSettings': {'Networks': {'gene': {'Aliases': ['embedded-controller'] if c.get('embedded') else []}},
+                                'Ports': ports if c['running'] else {}},
+            'HostConfig': {'PortBindings': ports},
+            'Config': {'Cmd': ['python', '-m', 'gene.runtime'], 'Env': ['GENE_CONTROLLER_URL=http://'
+                       + ('embedded-controller' if c.get('red_embedded') else 'controller') + ':8787']}}
+
+
+if args[0] in ('stop', 'start'):
+    if args[0] == 'start' and os.environ.get('MOCK_W5_OLD_START_FAIL') == '1':
+        sys.exit(1)
+    for ident in args[1:]:
+        matches = [c for c in listed().values() if c['id'] == ident]
+        if len(matches) != 1:
+            refuse('unknown container ID')
+        matches[0]['running'] = args[0] == 'start'
+        matches[0]['restarting'] = False
+    save()
+elif args == ['ps', '-a', '-q', '--no-trunc']:
+    print('\n'.join(c['id'] for c in listed().values()))
+elif args[:3] == ['inspect', '-f', '{{json .}}']:
+    for ident in args[3:]:
+        name, c = next((n, v) for n, v in listed().items() if v['id'] == ident)
+        print(json.dumps(described(name, c)))
+elif args[:2] == ['image', 'inspect']:
     img = st['images'].get(args[4]) or st['images'][resolve(args[4])]
     fmt = args[3]
     print(img['id'] if '.Id' in fmt else img['label'] if 'revision' in fmt else img['size'] if '.Size' in fmt else refuse(fmt))
@@ -266,7 +345,9 @@ elif args[0] == 'inspect':
     if not c:
         sys.exit(1)
     heartbeat()
-    if '.State.Running' in fmt:
+    if fmt == '{{json .State}}':
+        print(json.dumps({'Running': c['running'], 'Health': {'Status': c['health']}}))
+    elif '.State.Running' in fmt:
         print('true' if c['running'] else 'false')
     elif '.State.Health' in fmt:
         print(c['health'] if c['running'] else 'unhealthy')

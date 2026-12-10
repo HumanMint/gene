@@ -63,3 +63,25 @@ containers = {'gene-controller-1': {'image': 'sha256:oldruntime', 'running': Tru
 json.dump({'images': images, 'containers': containers}, open(M+'/docker.json', 'w'))
 PY
 printf 'gene-worker\ngene-deployer\n' > "$MOCK/units"
+if [[ ${MOCK_W5:-} == 1 ]]; then  # A Fri install the real FriRelease accepts, masked units, the overlays and the private input
+  mkdir -p "$R/data/fri-auth"; cp "$REPO/ops/fri-embedded.yml" "$REPO/ops/red-embedded.yml" "$R/source/ops/"
+  touch "$MOCK/masked"; : > "$MOCK/units"
+  echo FRI_WEB_SEARCH_ENABLED=true >> "$R/secrets/controller.env"
+  grep '^GENE_RUNTIME_TOKEN=' "$R/secrets/controller.env" > "$R/secrets/runtime.env"
+  printf 'GENE_GUILD_ID=444\nGENE_FRI_TOKEN=%s\n' "$(sed -n 's/^GENE_FRI_TOKEN=//p' "$R/secrets/controller.env")" > "$R/secrets/fri.env"
+  PYTHONPATH="$REPO/src" "$GENE_PY" - "$R" "$FR" "$OLD_F" <<'PYSETUP'
+import json, sys
+from pathlib import Path
+from gene.fri_release import FriRelease
+root, fri = Path(sys.argv[1]), Path(sys.argv[2])
+(fri/'install.json').write_text(json.dumps({'env_file': str(root/'secrets/fri.env'), 'data_dir': str(root/'data/fri'),
+    'auth_dir': str(root/'data/fri-auth'), 'network': 'gene', 'controller_url': 'http://controller:8000', 'legacy_container': ''}))
+(fri/'release.env').write_bytes(FriRelease(fri, root).environment(sys.argv[3]))
+PYSETUP
+  for key in GENE_RUNTIME_TOKEN GENE_GUILD_ID GENE_OWNER_ID GENE_WORKSHOP_CHANNEL_ID GENE_HISTORY_CHANNEL_ID GENE_RUNTIME_GUILD_ID \
+      FRI_CHANNEL_IDS FRI_HISTORY_CHANNEL_IDS FRI_LEARNING_ROLE_ID FRI_TEST_GUILD_ID FRI_TEST_CHANNEL_ID GENE_COMMAND_CHANNEL_ID \
+      FRI_MEME_CHANNEL_IDS FRI_STATUS_CONTEXT_CHANNEL_IDS FRI_WEB_SEARCH_ENABLED; do
+    echo "$key=$(sed -n "s/^$key=//p" "$R/secrets/controller.env")"
+  done > "$FR/embedded.env"
+  chmod 600 "$FR/embedded.env"
+fi

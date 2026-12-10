@@ -10,7 +10,10 @@ tests=("$@"); (( ${#tests[@]} )) || mapfile -t tests < <(cd "$HERE" && find . -m
 for old in '' 7d6e36a0e4621bbce75dd9c404b4864b90699b19 34dbbb3799715328772b0ae68ab2fb1d81a68fdb G; do  # Each old release's code, once.
   (MOCK_OLD_G=$old MOCK=$BASE/prime . "$HERE/env.sh")
 done
-for t in "${tests[@]}"; do bash "$HERE/$t.sh" "$BASE/$t" > "$BASE/$t.log" 2>&1 & done
+for t in "${tests[@]}"; do
+  while (( $(jobs -rp | wc -l) >= ${JOBS:-$(nproc)} )); do wait -n || true; done
+  bash "$HERE/$t.sh" "$BASE/$t" > "$BASE/$t.log" 2>&1 &
+done
 wait
 failures=()
 for t in "${tests[@]}"; do

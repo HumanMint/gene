@@ -15,6 +15,9 @@ import sys
 import time
 
 ROOT, FRI = os.environ['BATCH_ROOT'], os.environ['BATCH_FRI_ROOT']
+if os.environ.get('MOCK_W5') == '1' and sys.argv[1:2] == ['-']:  # The batch's own embedded-switch steps, with the real code
+    os.environ['PYTHONPATH'] = os.path.join(os.path.dirname(os.environ['GENE_PY']), '../../src')
+    os.execv(os.environ['GENE_PY'], [os.environ['GENE_PY'], *sys.argv[1:]])
 assert sys.argv[1:3] == ['-m', 'gene.fri_release'], sys.argv
 sha = sys.argv[3]
 template = json.load(open(os.environ['MOCK']+'/fri-env-template.json'))

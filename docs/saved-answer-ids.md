@@ -1,5 +1,10 @@
 # Saved answer ancestry
 
+> **Scope:** `saved-answer-ids` is an optional `gene-fri/1` capability
+> (`src/gene/fri_protocol.py`) of the legacy standalone controller in `src/gene/`, retained
+> for `v1.0.9` compatibility. In `v1.1.0`, Fri manages conversation and memory state in its
+> embedded SQLite controller in `HumanMint/fri`. The specification below is unchanged.
+
 `GET /fri/contract` advertises `saved-answer-ids`. Saved context turns expose `answer_id`: the delivered Discord reply ID, or a stable random `turn:` identity when no delivered ID was recorded. Fri sends optional `carried_answers` on `/chat/turn` only with that capability, accumulating identities after withholding at every model request. These identities are metadata, never model instructions.
 
 Gene records exact structural ancestor links, including ancestors of answers carried from saved history. Withdrawal retires those descendants while preserving a turn that saw only the question. Existing `drew_on` semantics remain. Both lookups use indexed tables; SQLite triggers maintain and clean links under older controller writes too. Ancestry never matches reply words. Upgrade classification recognizes only exact controller-owned retirement markers with `verbatim=0`; the context exposure path repeats that guard even if a lifecycle flag is stale. Existing retirement breadcrumbs are backfilled before any answer identity is exposed.

@@ -1,8 +1,14 @@
 # Quickstart: run Gene on your machine
 
-This runs Gene's controller locally, for development or as the backend for a local
-[Fri](https://github.com/HumanMint/fri). Gene's own Red bot is an optional add-on, and
-music is an advanced one. Everything stays in this checkout: configuration in the
+> **`v1.1.0` production** runs Fri's embedded controller (in the
+> [Fri repository](https://github.com/HumanMint/fri)), not the one in this checkout.
+> `scripts/dev.py` runs the legacy **standalone controller** (`src/gene/`) locally, for
+> controller and contract development or to pair with a local Fri in separate-controller
+> mode. `scripts/dev.py red` runs Gene's Red bot against either that standalone controller
+> or a local Fri's embedded controller (see [step 4](#4-add-genes-red-bot-optional)).
+
+This runs Gene's standalone controller locally, for development or as the backend for a
+local Fri. Gene's own Red bot is an optional add-on, and music is an advanced one. Everything stays in this checkout: configuration in the
 git-ignored `.env.local`, data under `.state/`. Installing on a server is a separate
 guide: [host installation](setup.md).
 
@@ -47,7 +53,7 @@ without opening a port or touching the network. It never prints a value:
 ```
 Checking /path/to/gene/.env.local. Nothing leaves this machine and no value is printed.
   ok     service tokens: four distinct, 32+ characters
-  ok     controller dry run: /health ok, gene-fri/1 with 19 capabilities (10 required), /status ok
+  ok     controller dry run: /health ok, gene-fri/1 with 36 capabilities (10 required), /status ok
   ok     database: /path/to/gene/.state/gene.sqlite3
   todo   pair with Fri: set GENE_GUILD_ID, GENE_OWNER_ID, GENE_WORKSHOP_CHANNEL_ID
   todo   Red (optional): needs DISCORD_TOKEN, GENE_GUILD_ID, GENE_OWNER_ID, the red extra (uv sync --frozen --extra red)
@@ -139,6 +145,11 @@ commands and meme highlights. It also runs the Gene commands Fri queues for memb
    ```sh
    uv run python scripts/dev.py red
    ```
+
+To run Red against a local Fri's embedded controller instead, skip the standalone
+controller and set `GENE_CONTROLLER_URL` to that controller's address (for example
+`http://127.0.0.1:8787`) and `GENE_RUNTIME_TOKEN` to the token Fri's controller accepts
+from Red, both in `.env.local`. `dev.py red` reads them like any other value.
 
 Red keeps its instance under `.state/red/`, not in your home directory. It answers only
 in `GENE_GUILD_ID`. Try `/gene menu` or `!help` (`GENE_PREFIX` sets the prefix).

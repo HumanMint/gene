@@ -2,8 +2,28 @@
 
 This installs Gene on a Linux host (for example a VPS) the way production runs it:
 Docker images pinned to a reviewed commit, systemd units and service credentials under
-`/srv/gene`. To try Gene or develop on your own machine, use the
+`/srv/gene`. There are two modes, described next. To try Gene or develop on your own machine, use the
 [quickstart](quickstart.md) instead. [Architecture](architecture.md) explains the parts.
+
+## Two modes
+
+**Embedded (the `v1.1.0` default).** Fri's runtime also runs the controller, so there is no
+`controller` container for Gene:
+
+- Fri runs from `ops/fri-compose.yml` plus `ops/fri-embedded.yml`, which mounts the
+  controller's data directory and publishes the controller on loopback with the network
+  alias `embedded-controller`.
+- Gene's Red runs from `ops/compose.yml` plus `ops/red-embedded.yml`, which points
+  `GENE_CONTROLLER_URL` at `http://embedded-controller:8787`. Only `red` is started, not
+  `controller`.
+- `gene-worker.service` and `gene-deployer.service` stay masked and stopped.
+- An existing host moves to this mode, and back, with
+  `ops/maintainer/batch-release.sh` and `BATCH_TARGET_TOPOLOGY=embedded`
+  ([guide](../ops/maintainer/batch-release.md)); don't hand-edit the switch.
+
+**Separate controller (bootstrap and `v1.0.9` rollback).** `ops/compose.yml` runs
+`controller` and `red`, as in the steps below. Use it to bootstrap a new host, or for the
+rollback topology.
 
 ## Prerequisites
 
@@ -34,7 +54,7 @@ one. Keep its tokens private. If using a fork, set `GENE_REPOSITORY` in the
 worker/deployer environment to that fork before enabling coding; the current installer
 defaults to this project's repository.
 
-## Install Gene's runtime/controller
+## Install Gene's runtime/controller (separate-controller mode)
 
 1. Securely transfer the reviewed checkout to `/srv/gene/source` and `.env.local`
    to `/srv/gene/upload.env`. Install Python 3.11, Docker/Compose and `uv` on the host.

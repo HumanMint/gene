@@ -1,5 +1,14 @@
 # Operations
 
+> **`v1.1.0` status:** production runs Fri's embedded controller. Fri uses
+> `ops/fri-compose.yml` plus `ops/fri-embedded.yml`; Gene's Red container uses
+> `ops/compose.yml` plus `ops/red-embedded.yml`, with
+> `GENE_CONTROLLER_URL=http://embedded-controller:8787`. `gene-worker.service` and
+> `gene-deployer.service` are masked. The cutover to this topology, and its rollback, run
+> through `ops/maintainer/batch-release.sh` with `BATCH_TARGET_TOPOLOGY=embedded`. The
+> sections below are the historical separate-controller runbook; use them for the
+> `v1.0.9` rollback topology and for the audio, relay and recovery details they cover.
+
 For a new installation, start with [setup](setup.md). Fri now runs from
 [its own repository](https://github.com/HumanMint/fri); use its independent release
 coordinator and [migration boundary](fri-migration.md). Older Fri setup sections below

@@ -1,4 +1,5 @@
 import asyncio
+import copy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -51,6 +52,20 @@ async def runtime():
         async def play(self, ctx, *, query: str):
             calls.append((ctx.author, query, ctx.message.id))
             await ctx.send(embed=discord.Embed(title='Track Enqueued', description=query))
+
+        @commands.command(name='volume')
+        @commands.guild_only()
+        @commands.check(lambda ctx: ctx.author.voice is not None)
+        async def volume(self, ctx, vol: int):
+            calls.append(('volume', vol))
+            await ctx.send(f'Volume set to {vol}')
+
+        @commands.command(name='skip')
+        @commands.guild_only()
+        @commands.check(lambda ctx: ctx.author.voice is not None)
+        async def skip(self, ctx):
+            calls.append('skip')
+            await ctx.send('Skipped')
 
         @commands.command(name='pause')
         async def pause(self, ctx):
@@ -283,4 +298,230 @@ def test_dm_notification_routing_occurs_after_red_permission_checks():
         finally:
             await runner.close()
             await bot.close()
+    asyncio.run(scenario())
+
+
+def asks(claim, message, action, argument, text):
+    claim.update(action=action, argument=argument, request_text=text)
+    message.content = text
+
+
+@pytest.mark.parametrize('action,argument,text,shown', [
+    ('play', 'daft punk', 'throw on daft punk', 'Track Enqueued'),
+    ('volume', '40', 'crank it to 40', 'Volume set to 40'),
+    ('skip', '', 'next track', 'Skipped'),
+    ('play', 'Porter Robinson Sad Machine', 'fri play Sad Machine', 'Track Enqueued'),
+])
+def test_natural_phrasing_clears_red_without_an_english_gate(action, argument, text, shown):
+    async def scenario():
+        bot, runner, cog, claim, member, channel, calls, message = await runtime()
+        member.voice = SimpleNamespace(channel=SimpleNamespace(id=8))
+        asks(claim, message, action, argument, text)
+        try:
+            assert shown in (await runner.execute(cog, claim))['output'] and len(calls) == 1
+        finally:
+            await runner.close()
+            await bot.close()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('action,argument,text,why', [
+    ('eval', 'x', 'run this', 'not allowlisted'), ('audioset', '', 'tweak audio', 'not allowlisted'),
+    ('volume', '101', 'crank it to 101', 'range'), ('volume', '-1', 'quiet', 'range'),
+    ('volume', '40;eval', 'crank it', 'injection'),
+    ('play', 'http://youtube.com/watch?v=x', 'throw this on', 'scheme'),
+    ('play', 'https://evil.example/x', 'throw this on', 'host'),
+    ('play', 'file:///etc/passwd', 'throw this on', 'file'),
+    ('play', 'daft punk\n!eval x', 'throw on daft punk', 'newline'),
+    ('play', '../secret', 'throw this on', 'path'),
+    ('skip', 'now', 'next track', 'argument on a no-argument action'),
+])
+def test_argument_allowlist_fences_still_raise(action, argument, text, why):
+    async def scenario():
+        bot, runner, cog, claim, member, channel, calls, message = await runtime()
+        member.voice = SimpleNamespace(channel=SimpleNamespace(id=8))
+        asks(claim, message, action, argument, text)
+        try:
+            with pytest.raises(ValueError):
+                await runner.execute(cog, claim)
+            assert not calls
+            cog.api.assert_not_awaited()
+        finally:
+            await runner.close()
+            await bot.close()
+    asyncio.run(scenario())
+
+
+MISSING = object()
+UNUSABLE = ['', '   \n ', '\x00', '\x00 \x00', '<@99>', None, 123, MISSING]
+
+
+def direct_message(claim, member):
+    claim['source'].update(guild_id=None, channel_id='999')
+    claim['conversation_id'] = 'private:999'
+    member.voice = SimpleNamespace(channel=SimpleNamespace(id=8))
+
+
+def set_text(holder, text):
+    if text is MISSING:
+        holder.pop('request_text', None)
+    else:
+        holder['request_text'] = text
+
+
+@pytest.mark.parametrize('dm', [False, True])
+@pytest.mark.parametrize('text', UNUSABLE)
+def test_unusable_request_text_is_blocked_on_public_and_dm_claims(dm, text):
+    async def scenario():
+        bot, runner, cog, claim, member, channel, calls, message = await runtime()
+        member.voice = SimpleNamespace(channel=SimpleNamespace(id=8))
+        if dm:
+            direct_message(claim, member)
+        claim['addressed_bot_id'] = '99'
+        set_text(claim, text)
+        message.content = ''
+        try:
+            result = await runner.execute(cog, claim)
+            assert 'blocked' in result and not calls
+            cog.api.assert_not_awaited()
+        finally:
+            await runner.close()
+            await bot.close()
+    asyncio.run(scenario())
+
+
+def test_missing_text_request_and_unavailable_command_are_blocked():
+    async def scenario():
+        bot, runner, cog, claim, member, channel, calls, message = await runtime()
+        member.voice = SimpleNamespace(channel=SimpleNamespace(id=8))
+        try:
+            assert 'blocked' in await runner.execute(cog, {k: v for k, v in claim.items() if k != 'request_text'})
+            assert 'blocked' in await runner.execute(cog, {**claim, 'request_text': None})
+            bot.get_command('play').enabled = False
+            assert 'blocked' in await runner.execute(cog, claim)
+            assert not calls
+        finally:
+            await runner.close()
+            await bot.close()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('guard', ['no_voice', 'cooldown'])
+def test_red_voice_and_cooldown_checks_still_apply_to_natural_phrasing(guard):
+    async def scenario():
+        bot, runner, cog, claim, member, channel, calls, message = await runtime()
+        asks(claim, message, 'play', 'daft punk', 'throw on daft punk')
+        try:
+            if guard == 'cooldown':
+                member.voice = SimpleNamespace(channel=SimpleNamespace(id=8))
+                assert 'output' in await runner.execute(cog, claim)
+            assert 'blocked' in await runner.execute(cog, claim) and len(calls) == (guard == 'cooldown')
+        finally:
+            await runner.close()
+            await bot.close()
+    asyncio.run(scenario())
+
+
+def clarification(claim, **changes):
+    origin = {'goal': 'play', 'revision': 0, 'request_text': 'throw something on',
+              'source': {**claim['source'], 'id': str(int(claim['source']['id'])-(1000 << 22))}}
+    return {**origin, **changes}
+
+
+@pytest.mark.parametrize('tamper', ['none', 'origin_edited', 'origin_author', 'origin_webhook',
+    'malformed', 'wrong_user', 'expired', 'ungrounded_argument', 'cancelled', 'wrong_goal', 'wrong_revision'])
+def test_natural_clarification_continuation_is_grounded_and_refetched(tamper):
+    async def scenario():
+        bot, runner, cog, claim, member, channel, calls, message = await runtime()
+        member.voice = SimpleNamespace(channel=SimpleNamespace(id=8))
+        asks(claim, message, 'play', 'daft punk', 'daft punk')
+        pending = clarification(claim)
+        origin = copy.copy(message)
+        origin.id, origin.content = int(pending['source']['id']), 'throw something on'
+        origin.author = SimpleNamespace(id=20)
+        if tamper == 'origin_edited':
+            origin.content = 'never mind'
+        elif tamper == 'origin_author':
+            origin.author = SimpleNamespace(id=30)
+        elif tamper == 'origin_webhook':
+            origin.webhook_id = 90
+        elif tamper == 'wrong_user':
+            pending['source']['user_id'] = '21'
+        elif tamper == 'expired':
+            pending['source']['id'] = str(int(pending['source']['id'])-(400000 << 22))
+        elif tamper == 'ungrounded_argument':
+            claim['argument'] = 'someone else song'
+        elif tamper == 'cancelled':
+            message.content = claim['request_text'] = claim['argument'] = 'never mind'
+        elif tamper == 'wrong_goal':
+            pending['goal'] = 'volume'
+        elif tamper == 'wrong_revision':
+            pending['revision'] = 3
+        claim['continuation'] = 'forged' if tamper == 'malformed' else pending
+        channel.fetch_message = AsyncMock(side_effect=lambda mid: origin if mid == origin.id else message)
+        try:
+            result = await runner.execute(cog, claim)
+            if tamper == 'none':
+                assert 'Track Enqueued' in result['output'] and calls[0][1] == 'daft punk'
+            else:
+                assert 'blocked' in result and not calls
+                cog.api.assert_not_awaited()
+        finally:
+            await runner.close()
+            await bot.close()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('dm', [False, True])
+@pytest.mark.parametrize('text', UNUSABLE)
+def test_unusable_origin_text_blocks_natural_continuations_on_public_and_dm(dm, text):
+    async def scenario():
+        bot, runner, cog, claim, member, channel, calls, message = await runtime()
+        member.voice = SimpleNamespace(channel=SimpleNamespace(id=8))
+        if dm:
+            direct_message(claim, member)
+        asks(claim, message, 'play', 'daft punk', 'daft punk')
+        claim['addressed_bot_id'] = '99'
+        pending = clarification(claim)
+        set_text(pending, text)
+        claim['continuation'] = pending
+        origin = copy.copy(message)
+        origin.id, origin.content, origin.author = int(pending['source']['id']), '', SimpleNamespace(id=20)
+        channel.fetch_message = AsyncMock(side_effect=lambda mid: origin if mid == origin.id else message)
+        try:
+            result = await runner.execute(cog, claim)
+            assert 'blocked' in result and not calls
+            cog.api.assert_not_awaited()
+        finally:
+            await runner.close()
+            await bot.close()
+    asyncio.run(scenario())
+
+
+def test_natural_dm_continuation_runs_without_refetching_messages():
+    async def scenario():
+        bot, runner, cog, claim, member, channel, calls, message = await runtime()
+        direct_message(claim, member)
+        asks(claim, message, 'play', 'daft punk', 'daft punk')
+        claim['continuation'] = clarification(claim)
+        try:
+            assert 'Track Enqueued' in (await runner.execute(cog, claim))['output']
+            assert calls[0][1] == 'daft punk'
+        finally:
+            await runner.close()
+            await bot.close()
+    asyncio.run(scenario())
+
+
+def test_legacy_correction_and_grounded_payloads_still_run():
+    async def scenario():
+        for extra in ({'grounded': True}, {'correction_of': 'earlier'}, {'grounded': False, 'continuation': None}):
+            bot, runner, cog, claim, member, channel, calls, message = await runtime()
+            member.voice = SimpleNamespace(channel=SimpleNamespace(id=8))
+            try:
+                result = await runner.execute(cog, {**claim, **extra})
+                assert 'Track Enqueued' in result['output'] and calls[0][1] == 'Porter Robinson Sad Machine'
+            finally:
+                await runner.close()
+                await bot.close()
     asyncio.run(scenario())

@@ -137,7 +137,7 @@ def save(db, guild, conversation, user, revision, text, source, clarification, p
                (guild, conversation, user, source.id, source.timestamp().timestamp(), revision, json.dumps(body)))
 
 
-def completion(pending, text, action, argument, source, guild, conversation, user, revision, bot_id=''):
+def completion(pending, text, action, argument, source, guild, conversation, user, revision, bot_id='', *, check_request=True):
     """Pure shared gate; runtime also refetches both real public Discord messages."""
     if not pending or action not in ('play', 'volume') or pending.get('goal') != action or cancelled(text):
         return False
@@ -148,7 +148,7 @@ def completion(pending, text, action, argument, source, guild, conversation, use
                 and 0 < int(current.id)-int(origin.id) and pending['revision'] == revision
                 and -5 <= time.time()-origin.timestamp().timestamp() <= TTL
                 and -5 <= time.time()-current.timestamp().timestamp() <= TTL
-                and requested(pending['request_text'], action)
+                and (not check_request or requested(pending['request_text'], action))
                 and ' '.join(argument.split()).casefold() == answer_text(text, bot_id).casefold()
                 and bool(arguments(action, argument)))
     except (ValueError, KeyError, TypeError):

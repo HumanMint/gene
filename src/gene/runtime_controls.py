@@ -10,7 +10,7 @@ import discord
 from redbot.core import commands
 
 from .fri_pending import completion
-from .gene_controls import COMMANDS, arguments, correction, requested
+from .gene_controls import COMMANDS, arguments
 from .privacy import clean
 
 LOG = logging.getLogger('gene.controls')
@@ -115,19 +115,22 @@ class ControlRunner:
     async def execute(self, cog, claim):
         action, argument = claim['action'], claim['argument']
         arguments(action, argument)
+        if action not in self.catalog():
+            return {'blocked': 'That command is unavailable.'}
+        if not isinstance(claim.get('request_text'), str) or not claim['request_text'].strip():
+            return {'blocked': 'That command requires a text request.'}
         if claim.get('burst_origin'):
             from .fri_conversation import burst_continuation
             burst = burst_continuation(claim['burst_origin'], claim['source'], claim['request_text'],
                 action, argument, claim['revision'], claim.get('addressed_bot_id', ''))
             if not burst or burst != claim.get('continuation'):
                 return {'blocked': 'That split request expired or changed. Send a complete request.'}
-        continued = completion(claim.get('continuation'), claim['request_text'], action, argument,
-                               claim['source'], claim['guild_id'], claim['conversation_id'],
-                               claim['user_id'], claim['revision'], claim.get('addressed_bot_id', ''))
-        # The controller found the member's own play this puts right (control_store.corrected); the words still must.
-        corrects = bool(claim.get('correction_of')) and action == 'play' and correction(claim['request_text'], argument)
-        if action not in self.catalog() or not (requested(claim['request_text'], action) or continued or corrects):
-            return {'blocked': 'That command is unavailable or was not requested.'}
+        continued = claim.get('continuation') is not None
+        if continued and (not isinstance(claim['continuation'], dict) or not completion(
+                claim['continuation'], claim['request_text'], action, argument, claim['source'], claim['guild_id'],
+                claim['conversation_id'], claim['user_id'], claim['revision'], claim.get('addressed_bot_id', ''),
+                check_request=False)):
+            return {'blocked': 'The earlier music request changed. Ask again with the song included.'}
         source = claim['source']
         event_time = discord.utils.snowflake_time(int(source['id'])).timestamp()
         if source['kind'] != 'discord_message' or not -5 <= time.time()-event_time <= 300:

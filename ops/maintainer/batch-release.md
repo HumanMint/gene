@@ -1,5 +1,13 @@
 # Maintainer release
 
+> **`v1.1.0` embedded cutover and rollback.** With `BATCH_TARGET_TOPOLOGY=embedded` the
+> script performs a same-Gene switch of Fri to its embedded controller: G must already be
+> live and F must differ. It uses `ops/fri-embedded.yml` and `ops/red-embedded.yml`, reads
+> the private `/srv/fri/embedded.env`, and records ownership in `w5-owner.json` while the
+> batch holds the topology. It requires `gene-worker.service` and `gene-deployer.service`
+> to be masked and inactive, and never starts either. The step helpers are in
+> `src/gene/fri_release.py`. Without the variable the modes below apply unchanged.
+
 `batch-release.sh` installs a reviewed Gene main (control plane plus cogs) and then a reviewed Fri main on the host, one phase at a time. It is the daily release's tool. Run it as root:
 
 ```sh

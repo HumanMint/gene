@@ -1,5 +1,11 @@
 # Fri's conversational archive search
 
+> **`v1.1.0` status:** Fri (`HumanMint/fri`) now searches through native LLM tool calling
+> over its local SQLite FTS5 archive index in the embedded runtime, rather than only the
+> earlier Discord guild-search API flow. The boundaries below still hold: channel-read
+> checks, opt-out, edit, delete and privacy-withdrawal handling, and treating results as
+> untrusted evidence.
+
 Ask a normal question such as “fri, what was that game Dipper recommended last
 month?” or “search chat for watched before 2026-01-01”. Quotes are optional.
 Fri can choose a natural search term, a member, and UTC date bounds. Names select

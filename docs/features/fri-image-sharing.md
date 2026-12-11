@@ -1,5 +1,9 @@
 # Requested image sharing
 
+> **`v1.1.0` status:** Fri now triggers image sharing through its native LLM tool loop in
+> `HumanMint/fri`. The boundaries below still hold: Safebooru and rating checks, byte,
+> pixel, resize and re-encode limits, memory-only handling, and a recheck before delivery.
+
 Fri can fulfill an explicit request such as “share a random sfw image featuring
 hatsune miku from danbooru” with one attached image and a clearly labeled original
 post link. General web answers still omit optional citations; a requested URL is
@@ -36,7 +40,7 @@ one; they do not claim to have shown or inspected an unseen image.
   request, with a 180-second deadline. Actual stream bytes and decoded image
   dimensions are checked. Images are resized to fit 1600 pixels and re-encoded
   without metadata. The exact re-encoded bytes inspected are the bytes attached.
-- All image data remains in memory on Hostinger for the turn. No image cache,
+- All image data remains in memory on the bot host for the turn. No image cache,
   files, raw pixels, local paths or data URLs enter chat memory. The selected
   public post link and short visual result use the existing expiring research
   receipt, scoped to that member/conversation and covered by memory erasure.

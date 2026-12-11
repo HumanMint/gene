@@ -1,5 +1,15 @@
 # Fri tool results and everyday controls
 
+> **`v1.1.0` status:** Fri (`HumanMint/fri`) now uses native LLM tool calling against its
+> embedded controller instead of relying only on phrasing regexes. Gene's
+> `src/gene/runtime_controls.py` (PR #299) dropped its duplicate English phrasing regex and
+> requires usable request text (`has_text` in `src/gene/fri_pending.py`), so natural
+> phrasings work. Every Red fence is unchanged: the Discord message refetch, current
+> member, role, voice and DJ checks, cooldowns, the command allowlist, argument validation,
+> the continuation check and the anti-injection fence. The sections below describe the
+> standalone controller's operational and allowance behaviour, retained for `v1.0.9`
+> compatibility.
+
 Tool receipts distinguish `completed`, `rejected`, `failed` and `uncertain`.
 A completed check is evidence only, never a new permission. A definite controller
 refusal keeps its reason. If Fri cannot finish the model reply after a tool runs,

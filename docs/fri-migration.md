@@ -1,5 +1,10 @@
 # Independent Fri runtime
 
+> **Superseded in `v1.1.0`.** The "Gene holds all database state" milestone below was
+> replaced by Fri's embedded SQLite controller (`ops/fri-embedded.yml`,
+> `ops/red-embedded.yml`). `src/gene/` remains for `v1.0.9` separate-controller rollback
+> compatibility. The text below is the original extraction record.
+
 Fri is extracted from Gene `7bdf6af858a5231c6e6af0e10662aa126aa4eb2a`, including the
 reviewed detailed-image request fix. The new `HumanMint/fri` package does not import
 Gene or Red. Its build contains no controller, worker, deployer, database stores or

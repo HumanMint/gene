@@ -1,5 +1,11 @@
 # Fri's agent workspace
 
+> **Historical specification.** This is the pre-`v1.1.0` standalone-controller
+> specification for workspace, reminders, plans and endings, retained in `src/gene/` for
+> `v1.0.9` rollback compatibility. `v1.1.0` Fri (`HumanMint/fri`) runs native LLM tool
+> calling, persona and memory, and dynamic scheduled tasks on its embedded SQLite
+> controller, and has retired `fri_workspace` saved work.
+
 ## Images, personal reminders, and game nights
 
 Attach up to two PNG, JPEG, or WebP still images while talking to Fri. Informal

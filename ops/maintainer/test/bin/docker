@@ -223,6 +223,8 @@ def compose(rest):
         open(M+'/docker.log', 'a').write(f'compose image {project}/{services[0]} {os.environ[image_key]}\n')
         values[image_key] = os.environ[image_key]
     if project == 'fri':
+        if os.environ.get('MOCK_PORT_BUSY') and '18790' in open(compose_file).read():
+            refuse('bind: address already in use')
         tag = values['FRI_RUNTIME_IMAGE']
         if embedded:  # The contract's own startup path, as the controller's owner, on the real database
             env = env_file(os.environ['FRI_EMBEDDED_ENV']) | {

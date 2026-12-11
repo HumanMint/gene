@@ -9,7 +9,7 @@ import time
 import discord
 from redbot.core import commands
 
-from .fri_pending import completion
+from .fri_pending import completion, has_text
 from .gene_controls import COMMANDS, arguments
 from .privacy import clean
 
@@ -117,7 +117,7 @@ class ControlRunner:
         arguments(action, argument)
         if action not in self.catalog():
             return {'blocked': 'That command is unavailable.'}
-        if not isinstance(claim.get('request_text'), str) or not claim['request_text'].strip():
+        if not has_text(claim.get('request_text'), claim.get('addressed_bot_id', '')):
             return {'blocked': 'That command requires a text request.'}
         if claim.get('burst_origin'):
             from .fri_conversation import burst_continuation

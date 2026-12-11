@@ -637,9 +637,16 @@ def test_gene_runs_a_correction_with_or_without_the_controllers_find_and_still_r
                 plain = {**claim, 'request_text': FIX, 'argument': 'join us for a bite', **extra}
                 result = await runner.execute(cog, plain)
                 assert 'Track Enqueued' in result['output'] and len(calls) == 1
-                message.content = 'never mind'  # Edited after the request: Red's fences still refuse it.
-                assert 'blocked' in await runner.execute(cog, {**plain, 'argument': 'join us for a bite'})
-                assert len(calls) == 1
+            finally:
+                await bot.close()
+            # Fresh runtime: play's per-user cooldown must not mask the message refetch.
+            bot, runner, cog, claim, member, channel, calls, message = await runtime()
+            member.voice = SimpleNamespace(channel=SimpleNamespace(id=8))
+            message.content = 'never mind'  # Edited after the request: Red's fences still refuse it.
+            try:
+                blocked = await runner.execute(cog, {**claim, 'request_text': FIX, 'argument': 'join us for a bite', **extra})
+                assert 'edited' in blocked['blocked'] and not calls
+                cog.api.assert_not_awaited()
             finally:
                 await bot.close()
     asyncio.run(scenario())

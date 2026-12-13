@@ -18,7 +18,7 @@
 > restore the old pair the same way. `w5-owner.json` stays for as long as the host is
 > embedded, which keeps `gene.fri_release` from deploying over it. During a steady release it
 > holds `{"topology": "embedded", "stage": <stage>}` and the journal's `intent:embedded_claim`
-> mark. While another stage holds an unfinished claim every phase refuses. The stage that holds it accepts only `fri`, `evals`, `accept-evals`, `verify-off`, `resume`, `rollback-gene`, `rollback-fri`, `resume-old` and `status` (a W5 cutover's own stage: `rollback-fri`, the closing phases and `cleanup`), before anything touches Docker.
+> mark. While another stage holds an unfinished claim every phase refuses. The stage that holds it accepts only `fri`, `evals`, `accept-evals`, `verify-off`, `resume`, `rollback-gene`, `rollback-fri`, `resume-old` and `status`, and `verify-off` and `resume` follow the latest eval decision, as in a cutover (a W5 cutover's own stage: `rollback-fri`, the closing phases and `cleanup`), before anything touches Docker.
 > Image retention checks the owner file, the topology chain and the cutover's `w5-original.json` before it plans any removal, and refuses once a later embedded release has taken the owner file.
 
 `batch-release.sh` installs a reviewed Gene main (control plane plus cogs) and then a reviewed Fri main on the host, one phase at a time. It is the daily release's tool. Run it as root:

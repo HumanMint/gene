@@ -23,7 +23,7 @@ PY
 }
 cutover() { prep; run 0 gene 0; run 0 fri 0; run 0 evals 0; run 0 verify-off 0; run 0 resume 0; run 0 cleanup 0; owner_is w5; }
 second() {  # The next batch on the embedded host: Fri moves from the cutover's release to another commit, the next day
-  OLD_F=$F; F=$(git -C "$FRI_REPO" rev-parse HEAD~1); ST=$BATCH_ROOT/staging/batch-$G-$F; JOURNAL=$ST/journal; next_day
+  OLD_F=$F; F=1111111111111111111111111111111111111111; ST=$BATCH_ROOT/staging/batch-$G-$F; JOURNAL=$ST/journal; next_day
 }
 steady_release() { run 0 baseline 0; upload; for phase in stage rehearse drain gene fri; do run 0 "$phase" 0; done; }
 FIRST_OLD_F=$OLD_F FIRST_F=$F FIRST_ST=$ST

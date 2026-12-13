@@ -39,7 +39,7 @@ host_is "$OLD_G" "$FIRST_F" "$container"
 ! grep -q '^start' "$MOCK/docker.log" "$MOCK/systemctl.log" || fail 'the standalone controller or a development unit was started'; units down
 
 # Gene and Fri together (another Gene: a rolled-back release's cogs stay), then a rollback that restores Fri first and Red second.
-SECOND_F=$(git -C "$FRI_REPO" rev-parse HEAD~1)
+SECOND_F=1111111111111111111111111111111111111111
 batch "$NEW_G" "$SECOND_F"
 host_is "$G" "$F"
 run 0 rollback-gene 0; run 0 resume-old 0

@@ -336,10 +336,10 @@ else:
 PY
 }
 
-set_fri_active() {  # sha: the controller's record of the active Fri, as gene.fri_release keeps it
-  db_py "$1" <<'PY'
+set_fri_active() {  # sha [detail]: the controller's record of the active Fri, as gene.fri_release keeps it
+  db_py "$1" "${2:-restored by the batched maintainer rollback}" <<'PY'
 import sqlite3, sys, time
-sha = sys.argv[1]
+sha, detail = sys.argv[1:3]
 db = sqlite3.connect('/data/gene.sqlite3', timeout=30, isolation_level=None)
 db.execute('BEGIN IMMEDIATE')
 row = db.execute("SELECT value FROM settings WHERE key='fri_active_sha'").fetchone()
@@ -349,7 +349,7 @@ if row and row[0] == sha:
     sys.exit(0)
 db.execute("INSERT INTO settings VALUES ('fri_active_sha', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (sha,))
 db.execute('INSERT INTO audit(at,actor,action,target,detail) VALUES (?,?,?,?,?)',
-           (time.time(), 'maintainer:claude', 'fri_release', sha, 'restored by the batched maintainer rollback'))
+           (time.time(), 'maintainer:claude', 'fri_release', sha, detail))
 db.execute('COMMIT')
 print('fri_active_sha =', sha[:7])
 PY
@@ -1541,13 +1541,17 @@ release.run(['curl', '-fsS', '-o', '/dev/null', '-m', '5', 'http://127.0.0.1:878
 PY
 }
 fri_write() {  # env|record: Fri's pins or release record for F, through FriRelease's private atomic write
-  PYTHONPATH="$ROOT/source/src" "$ROOT/venv/bin/python" - "$FRI_ROOT" "$ROOT" "$1" "$F" "$OLD_F" "$STAGE" <<'PY'
+  PYTHONPATH="$ROOT/source/src" "$ROOT/venv/bin/python" - "$FRI_ROOT" "$ROOT" "$1" "$F" "$OLD_F" "$STAGE" "$(backup_dir)" <<'PY'
 import json, sys, time
 from gene.fri_release import FriRelease
-root, gene, what, new, old, stage = sys.argv[1:7]
+root, gene, what, new, old, stage, backup = sys.argv[1:8]
 release = FriRelease(root, gene)
-if what == 'env':
-    release.write(release.env, release.environment(new))
+if what == 'env':  # the saved bytes with only the sha repinned: rollback and retention compare exactly that
+    raw = open(backup+'/fri-release.env', 'rb').read()
+    updated = raw.replace(old.encode(), new.encode())
+    parsed = dict(line.split('=', 1) for line in updated.decode().splitlines() if '=' in line)
+    if not (old.encode() in raw and parsed.get('FRI_RELEASE_SHA') == new and parsed.get('FRI_RUNTIME_IMAGE') == 'fri-runtime:'+new): raise SystemExit('the saved Fri pins do not repin cleanly')
+    release.write(release.env, updated)
 else:
     release.write(release.record, json.dumps({'sha': new, 'previous': old, 'legacy_sha': None, 'backup': stage, 'at': time.time()}).encode())
 release.sync(release.root)
@@ -1561,7 +1565,8 @@ embedded_fri_switch() {  # Fri only, controller inside it: stop it, repin, start
   [[ $(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$new") == "$F" ]] || die 'new Fri revision changed'
   D=$FRI_ROOT/backups/$(date +%s%N)-$F  # gene.fri_release's disaster-recovery snapshot, never restored automatically
   mkdir -m 700 "$D"; backup_db "$D"
-  claim_embedded_owner
+  if closed_during 'the Fri backup'; then fri_window_recover; fi  # the backup can outlast the window; nothing has switched yet
+  mark intent:fri; claim_embedded_owner
   fri_compose stop runtime
   ! container_running "$FRI" || die 'Fri did not stop'
   tar -C "$ROOT/data" -czf "$D/fri-data.tar.gz" fri
@@ -1569,7 +1574,7 @@ embedded_fri_switch() {  # Fri only, controller inside it: stop it, repin, start
   fri_compose up -d --no-deps --pull never --force-recreate runtime
   probe_fri "$F" "$new"
   embedded_check "$G" || die 'embedded Fri isolation failed; the journal owns recovery'
-  set_fri_active "$F"
+  set_fri_active "$F" 'switched by the batched maintainer release'
   fri_write record
 }
 w5_masked() {  # gene-worker and gene-deployer are masked and inactive; this switch never starts either
@@ -1836,6 +1841,8 @@ rollback_gene() {
   log 'Gene rolled back. Workers stay stopped and development stays paused; run resume-old when settled.'
 }
 
+fri_window_recover() { if gene_changes; then rollback_gene; fi; resume_old; die 'the window closed before the Fri switch; development resumed at the old release'; }
+
 fri() {
   need gene_recorded; check_manifest
   no_rollback
@@ -1858,12 +1865,8 @@ fri() {
     mset backup "$B"
     mark fri_backup
   fi
-  if closed_during 'the Fri preparation'; then
-    if gene_changes; then rollback_gene; fi
-    resume_old
-    die 'the window closed before the Fri switch; development resumed at the old release'
-  fi
-  mark intent:fri
+  if closed_during 'the Fri preparation'; then fri_window_recover; fi
+  steady || mark intent:fri  # a steady switch marks it after its backup
   local switching
   switching=$(date +%s 2>/dev/null || true)
   if steady; then embedded_fri_switch; elif ! "$ROOT/venv/bin/python" -m gene.fri_release "$F"; then
@@ -1931,7 +1934,7 @@ PY
 verify_off() {
   verify_off_check
   if [[ -d $STAGE ]]; then
-    if [[ $W5_OWNED == 1 ]]; then mark verified_off; else has verified_off || mark verified_off; fi  # W5: after the latest decision
+    if [[ $W5_OWNED == 1 || $LIVE_TOPOLOGY == embedded ]]; then mark verified_off; else has verified_off || mark verified_off; fi  # embedded: after the latest decision
   fi
 }
 
@@ -2451,9 +2454,9 @@ gate() {
   case $PHASE in
     rollback-gene|rollback-fri|resume-old) return 0 ;;  # Recovery runs at any hour.
     status) touched && return 0 ;;
-    verify-off) if w5_owned; then latest evaluated && return 0; else touched && return 0; fi ;;  # Read checks within a batch that paused development.
+    verify-off) if w5_owned || [[ $LIVE_TOPOLOGY == embedded ]]; then latest evaluated && return 0; else touched && return 0; fi ;;  # Read checks within a batch that paused development.
     accept-evals) latest evals_ran && return 0 ;;  # The eval rule's decision on the last run; it changes no service.
-    resume) if w5_owned; then w5_verified_off && return 0; else latest evaluated && has verified_off && return 0; fi ;;  # Service resumes on a release that passed its gates.
+    resume) if w5_owned || [[ $LIVE_TOPOLOGY == embedded ]]; then w5_verified_off && return 0; else latest evaluated && has verified_off && return 0; fi ;;  # Service resumes on a release that passed its gates.
   esac
   if has resumed_old && [[ $PHASE =~ ^(drain|gene|fri|evals|resume)$ ]]; then
     refuse 'this batch already resumed the old release; a retry is a new batch (BATCH_ATTEMPT) in a later window'
@@ -2556,13 +2559,14 @@ else  # Before baseline the old release is the live one; baseline checks that it
   OLD_F=$(sed -n 's/^FRI_RELEASE_SHA=//p' "$FRI_ROOT/release.env" 2>/dev/null || true)
 fi
 if [[ $PHASE =~ ^(evals|accept-evals|verify-off|resume)$ ]]; then
-  if [[ $W5_OWNED == 1 ]]; then
+  if [[ $W5_OWNED != 1 ]] && has intent:w5_prepare; then die 'this embedded switch no longer owns the topology; start a new batch after recovery'; fi
+  if [[ $W5_OWNED == 1 || $LIVE_TOPOLOGY == embedded ]]; then
     case $PHASE in
       verify-off) latest evaluated || die 'the last eval decision is missing' ;;
       resume) w5_verified_off || die 'verify-off must follow the latest eval decision' ;;
     esac
-    w5_ready
-  elif has intent:w5_prepare; then die 'this embedded switch no longer owns the topology; start a new batch after recovery'; fi
+    [[ $W5_OWNED != 1 ]] || w5_ready
+  fi
 fi
 case $PHASE in
   baseline) baseline ;;

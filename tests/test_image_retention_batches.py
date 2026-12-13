@@ -1816,6 +1816,31 @@ def test_a_rollback_chain_crossing_a_superseded_cutover_refuses(batch_host, monk
         retention.run(batch_host.root, apply=True)
 
 
+def test_one_combined_steady_release_over_a_settled_cutover_refuses_and_removes_nothing(batch_host, monkeypatch):
+    """Production after the first steady release: the cutover (Gene 3 / Fri 7 over Fri 3) settled, then ONE combined
+    release (Gene 4 / Fri 4, both new) took w5-owner.json. Its own rollback is fine, but the cutover below it cannot
+    run rollback-fri any more (its w5_authority needs the owner file), so no rollback chain through it is provable:
+    retention fails closed rather than retiring images that rollback would need."""
+    host = batch_host
+    host.images[iid(FRI + 7)] = {'tags': ['fri-runtime:' + fri(7)]}
+    cut = w5_cutover(host, 3, 7, 3, NOW - 1.5 * DAY, owner=False)
+    top = stage_of(host.root, 4)
+    old_fri_is(top, 7)  # the combined release's old Fri is the cutover's new one
+    embedded_batch(top, 'embedded', 'embedded')
+    steady_owner(host, top)
+    live_fri(host, 4, previous=7)
+    host.containers['controller'] = 'none'  # the controller lives in the Fri container
+    assert json.loads((host.fri_root / 'w5-owner.json').read_text()) == {'topology': 'embedded', 'stage': str(top)}
+    assert json.loads((top / 'manifest.json').read_text())['old_gene'] != gene(4) and fri(7) != fri(4)
+    before, calls = set(host.images), []
+    monkeypatch.setattr(retention, 'command', removing(host.images, calls))
+    with pytest.raises(ValueError, match='no longer owns w5-owner.json'):
+        retention.run(host.root, apply=True)
+    assert calls == [] and set(host.images) == before  # nothing removed, the live and the cutover's images intact
+    assert not (host.root / 'maintenance/image-retention-plan.json').exists()
+    assert cut.exists() and (host.fri_root / 'w5-owner.json').exists()
+
+
 @pytest.mark.parametrize('case, message', [
     ('no_owner', 'has no w5-owner.json'), ('owner_symlink', 'not a valid owner'), ('owner_malformed', 'not a valid owner'),
     ('owner_foreign_stage', 'not a valid owner'),

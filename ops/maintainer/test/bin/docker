@@ -353,6 +353,8 @@ elif args[0] == 'inspect':
         print(c['health'] if c['running'] else 'unhealthy')
     elif '.Image' in fmt:
         print(c['image'])
+    elif '.Mounts' in fmt:  # {{range .Mounts}}{{.Destination}} {{end}}
+        print(''.join(m['Destination'] + ' ' for m in described(name, c)['Mounts']))
     else:
         refuse(fmt)
 elif args[0] == 'info':

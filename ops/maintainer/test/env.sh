@@ -26,7 +26,20 @@ upload() {  # What the release changes, as the operator uploads it.
     (cd "$ST" && sha256sum gene.tar > gene.tar.sha256)
   fi
   if [[ $F != "$OLD_F" ]]; then
-    git -C "$FRI_REPO" archive --format=tar "$F" > "$ST/fri.tar"
+    if git -C "$FRI_REPO" cat-file -e "$F^{commit}" 2>/dev/null; then
+      git -C "$FRI_REPO" archive --format=tar "$F" > "$ST/fri.tar"
+    else
+      # Shallow CI checkouts of Fri only have HEAD; tag a tar of HEAD with the synthetic SHA.
+      python3 - "$FRI_REPO" "$F" "$ST/fri.tar" <<'PY'
+import io, subprocess, sys, tarfile
+repo, sha, dest = sys.argv[1:4]
+raw = subprocess.check_output(['git', '-C', repo, 'archive', '--format=tar', 'HEAD'])
+with tarfile.open(fileobj=io.BytesIO(raw), mode='r:') as src, \
+     tarfile.open(dest, mode='w:', format=tarfile.PAX_FORMAT, pax_headers={'comment': sha}) as dst:
+    for member in src.getmembers():
+        dst.addfile(member, src.extractfile(member) if member.isfile() else None)
+PY
+    fi
     (cd "$ST" && sha256sum fri.tar > fri.tar.sha256)
   fi
 }

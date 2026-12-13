@@ -40,6 +40,7 @@ WAIT_WINDOW=${WAIT_WINDOW:-1800}
 DOWNGRADE_MODULES=(gene.fri_reply_checks gene.profile_downgrade gene.fri_member_summary)
 SWITCHING=0
 W5_OWNED=0  # 1 while this batch owns the embedded-controller topology (w5-owner.json)
+LIVE_TOPOLOGY=separate TOPOLOGY=separate  # embedded once the controller lives in Fri; TOPOLOGY: topology_state's word
 
 log() { echo "== $*"; }
 epoch() {  # Now, for health freshness. Recovery must not stop on a clock read: Python's clock, then 0 (no baseline).
@@ -116,13 +117,19 @@ compose_gene() {
   # whichever source tree is in place.
   local file=$ROOT/source/ops/compose.yml
   [[ -f $file ]] || file=$(backup_dir)/installed-source/ops/compose.yml
-  docker compose --project-name gene --env-file "$ROOT/release.env" -f "$file" "$@"
+  local extra=()  # Red keeps the embedded controller's URL whenever it is recreated
+  if [[ $LIVE_TOPOLOGY == embedded ]]; then extra=(-f "${file%compose.yml}red-embedded.yml"); fi
+  docker compose --project-name gene --env-file "$ROOT/release.env" -f "$file" "${extra[@]}" "$@"
 }
 
 fri_compose() {  # Fri's own project, exactly as gene.fri_release runs it
   local file=$ROOT/source/ops/fri-compose.yml
   [[ -f $file ]] || file=$(backup_dir)/installed-source/ops/fri-compose.yml
-  docker compose --project-name fri --env-file "$FRI_ROOT/release.env" -f "$file" "$@"
+  local env=() extra=()  # Embedded: Fri carries the controller, exactly as w5_up starts it
+  if [[ $LIVE_TOPOLOGY == embedded ]]; then
+    env=(env "FRI_EMBEDDED_ENV=$FRI_ROOT/embedded.env" "FRI_CONTROLLER_DIR=${DB%/*}") extra=(-f "${file%fri-compose.yml}fri-embedded.yml")
+  fi
+  "${env[@]}" docker compose --project-name fri --env-file "$FRI_ROOT/release.env" -f "$file" "${extra[@]}" "$@"
 }
 
 db_owner() {  # uid:gid of the controller DB; its directory must agree, since SQLite creates files there
@@ -367,7 +374,7 @@ source_state() {  # The installed tree's release marker, which this script write
 
 state() {  # Read-only snapshot of running, pinned and recorded state; no row contents or secrets.
   local worker_pin=unknown sha health http=0 src_state db controller=$CONTROLLER
-  if [[ ${W5_OWNED:-0} == 1 ]] && has done:w5_embedded_healthy && ! has intent:w5_old_start; then controller=$FRI; fi
+  if controller_is_fri; then controller=$FRI; fi
   for sha in "$G" "$OLD_G"; do
     if [[ $(grep -Fxc -- "GENE_WORKER_IMAGE=gene-worker:$sha" "$ROOT/secrets/worker.env" || true) == 1 ]]; then
       worker_pin=gene-worker:$sha
@@ -425,12 +432,13 @@ PY
 
 verify() {  # old|new [any-work]: everything running, pinned and recorded agrees with one release
   if [[ ${W5_OWNED:-0} == 1 && $1 == new ]]; then w5 authority "$G" "$F" && w5_masked && w5 embedded full || die 'embedded pair verification failed'; fi
+  if [[ $LIVE_TOPOLOGY == embedded ]]; then embedded_check "$([[ $1 == new ]] && echo "$G" || echo "$OLD_G")" || die 'embedded topology check failed'; fi
   if python3 -c 'import json, sys; sys.exit("host_venv" not in json.load(open(sys.argv[1])))' "$MANIFEST"; then
     local expected
     if [[ $1 == new ]]; then expected=$(jget "$MANIFEST" host_venv); else expected=$(jget "$MANIFEST" old_host_venv); fi
     [[ -x $ROOT/venv/bin/python && $(readlink -f "$ROOT/venv") == "$expected" ]] || die 'host venv does not match source release'
   fi
-  python3 - "$(state)" "$1" "${2:-}" "$MANIFEST" "$BASELINE" "$G" "$F" "$OLD_G" "$OLD_F" "${W5_OWNED:-0}" <<'PY'
+  python3 - "$(state)" "$1" "${2:-}" "$MANIFEST" "$BASELINE" "$G" "$F" "$OLD_G" "$OLD_F" "$(controller_is_fri && echo 1 || echo 0)" <<'PY'
 import json, sys
 s, which, mode, manifest, baseline = json.loads(sys.argv[1]), sys.argv[2], sys.argv[3], json.load(open(sys.argv[4])), json.load(open(sys.argv[5]))
 G, F, OLD_G, OLD_F = sys.argv[6:10]
@@ -441,7 +449,7 @@ expect_settings = ({'active_sha': G, 'previous_sha': OLD_G} if gene_moves
                    else {'active_sha': OLD_G, 'previous_sha': baseline['settings']['previous_sha']})
 checks = {
     'controller_healthy': s['controller']['health'] == 'healthy' and s['controller']['http'] == '200',
-    'controller_image': s['controller']['image'] == images['fri' if sys.argv[10] == '1' and which == 'new' else 'runtime']['id'],
+    'controller_image': s['controller']['image'] == images['fri' if sys.argv[10] == '1' else 'runtime']['id'],
     'red_image': s['red']['running'] and s['red']['image'] == images['runtime']['id'],
     'fri_image': s['fri_container']['running'] and s['fri_container']['image'] == images['fri']['id'],
     'gene_env': s['gene_env'] == {'GENE_RELEASE_SHA': gene_sha, 'GENE_RUNTIME_IMAGE': images['runtime']['tag']},
@@ -492,6 +500,7 @@ except ValueError:
     record = None
 old, new = manifest['old'], manifest['new']
 gene_images = (old['runtime']['id'], new['runtime']['id'], 'none')
+controller_images = (old['fri']['id'], new['fri']['id'], 'none') if manifest.get('source_topology') == 'embedded' else gene_images
 active = (s['settings'].get('active_sha'), s['settings'].get('previous_sha'))
 checks = {
     'release.env': read(root+'/release.env') in (saved['release.env'], new_release),
@@ -501,7 +510,7 @@ checks = {
                          or (isinstance(record, dict) and record.get('sha') == F and record.get('previous') == OLD_F)),
     'release settings': active in ((OLD_G, baseline['settings']['previous_sha']), (G, OLD_G)),
     'fri_active_sha': s['settings'].get('fri_active_sha') in (None, OLD_F, F),
-    'controller image': s['controller']['image'] in gene_images,
+    'controller image': s['controller']['image'] in controller_images,
     'red image': s['red']['image'] in gene_images,
     'fri image': s['fri_container']['image'] in (old['fri']['id'], new['fri']['id'], 'none'),
     'source': (s['source'], os.path.isdir(B+'/installed-source')) in ((baseline['source'], False), (G, True), ('missing', True)),
@@ -580,10 +589,11 @@ PY
 probe_fri() {  # sha image_id: 4 consecutive good samples within 180 s
   local deadline=$(( SECONDS + PROBE_WINDOW )) good=0 reason=''
   while (( SECONDS < deadline )); do
-    if reason=$(python3 - "$(state)" "$1" "$2" "$BASELINE" "$FRI_HEALTH" <<'PY'
+    if reason=$(python3 - "$(state)" "$1" "$2" "$BASELINE" "$FRI_HEALTH" "$(controller_is_fri && echo 1 || echo 0)" <<'PY'
 import json, sys
 s, sha, image, base = json.loads(sys.argv[1]), sys.argv[2], sys.argv[3], json.load(open(sys.argv[4]))
-checks = {'image': s['fri_container']['running'] and s['fri_container']['image'] == image,
+checks = {'controller': sys.argv[6] != '1' or (s['controller']['health'] == 'healthy' and s['controller']['http'] == '200'),
+          'image': s['fri_container']['running'] and s['fri_container']['image'] == image,
           'sha': s['fri']['sha'] == sha, 'connected': s['fri']['guild_connected'] is True,
           'guild': s['fri']['guild_id'] == base['fri']['guild_id'], 'presence': s['fri']['presence'] == base['fri']['presence'],
           'running': s['fri']['running'] is True, 'not_failed': not s['fri']['failed'], 'fresh': s['fri']['age'] < 30}
@@ -883,11 +893,12 @@ restore_host_venv() {
 check_manifest() {  # Every phase after baseline runs against the same G, F and images.
   [[ -f $MANIFEST ]] || die 'no manifest; run baseline'
   [[ $(jget "$MANIFEST" gene) == "$G" && $(jget "$MANIFEST" fri) == "$F" ]] || die 'manifest is for a different G/F'
-  python3 - "$MANIFEST" "${BATCH_TARGET_TOPOLOGY:-}" <<'PY' || die 'invalid target topology'
+  python3 - "$MANIFEST" "${BATCH_TARGET_TOPOLOGY:-}" "$LIVE_TOPOLOGY" <<'PY' || die 'invalid topology'
 import json, sys
 m = json.load(open(sys.argv[1]))
-t = m.get('target_topology', 'separate')
-if t not in ('separate', 'embedded') or sys.argv[2] not in ('', t) or (t == 'embedded' and (m['gene'] != m['old_gene'] or m['fri'] == m['old_fri'])):
+s, t = m.get('source_topology', 'separate'), m.get('target_topology', 'separate')  # embedded -> separate is never valid
+if ((s, t) not in (('separate', 'separate'), ('separate', 'embedded'), ('embedded', 'embedded')) or sys.argv[2] not in ('', t)
+        or s != sys.argv[3] or (s != t and (m['gene'] != m['old_gene'] or m['fri'] == m['old_fri']))):
     sys.exit(1)
 PY
   local kind name
@@ -908,11 +919,14 @@ PY
 }
 
 baseline() {
-  local tool
-  if [[ ${BATCH_TARGET_TOPOLOGY:-separate} == embedded ]]; then
-    [[ $G == "$OLD_G" && $F != "$OLD_F" ]] || die 'embedded target requires a same-Gene Fri change'
+  local tool target=${BATCH_TARGET_TOPOLOGY:-$LIVE_TOPOLOGY}
+  [[ $target == separate || $target == embedded ]] || die 'unknown target topology'
+  [[ $target == embedded || $LIVE_TOPOLOGY == separate ]] || die 'an embedded host never goes back to a separate controller here'
+  if [[ $target == embedded ]]; then
+    [[ $LIVE_TOPOLOGY == embedded || ( $G == "$OLD_G" && $F != "$OLD_F" ) ]] || die 'embedded target requires a same-Gene Fri change'
     w5_masked || die 'development units must be masked and inactive'
-  elif [[ ${BATCH_TARGET_TOPOLOGY:-separate} != separate ]]; then die 'unknown target topology'; fi
+  fi
+  if [[ $LIVE_TOPOLOGY == embedded ]]; then w5_db_owner; embedded_check "$OLD_G" || die 'the live embedded topology is not as recorded'; fi
   for tool in docker flock python3 sha256sum tar cmp; do command -v "$tool" > /dev/null || die "$tool is missing"; done
   [[ $OLD_G =~ ^[0-9a-f]{40}$ && $OLD_F =~ ^[0-9a-f]{40}$ ]] || die 'the release.env files do not name the live Gene and Fri'
   gene_changes || fri_changes || die "Gene ${G:0:7} and Fri ${F:0:7} are already live; nothing to release"
@@ -929,14 +943,15 @@ baseline() {
   fri_tag=$(jget <(echo "$snapshot") fri_env.FRI_RUNTIME_IMAGE)
   python3 - "$snapshot" "$OLD_G" "$OLD_F" "$(image_id "$runtime_tag")" "$(image_id "$fri_tag")" \
     "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$runtime_tag")" \
-    "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$fri_tag")" <<'PY'
+    "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$fri_tag")" "$LIVE_TOPOLOGY" <<'PY'
 import json, sys
-s, old_g, old_f, runtime_id, fri_id, runtime_label, fri_label = json.loads(sys.argv[1]), *sys.argv[2:8]
+s, old_g, old_f, runtime_id, fri_id, runtime_label, fri_label, live = json.loads(sys.argv[1]), *sys.argv[2:9]
 checks = {
     'active_sha': s['settings'].get('active_sha') == old_g, 'previous_sha': len(s['settings'].get('previous_sha') or '') == 40,
     'gene_env': s['gene_env']['GENE_RELEASE_SHA'] == old_g, 'runtime_label': runtime_label == old_g,
     'worker_pin': s['worker_pin'] == 'gene-worker:'+old_g, 'source': s['source'] in ('unmarked', old_g),
-    'controller': s['controller']['health'] == 'healthy' and s['controller']['http'] == '200' and s['controller']['image'] == runtime_id,
+    'controller': s['controller']['health'] == 'healthy' and s['controller']['http'] == '200'
+                  and s['controller']['image'] == (fri_id if live == 'embedded' else runtime_id),
     'red': s['red']['running'] and s['red']['image'] == runtime_id,
     'gene_health': s['gene']['sha'] == old_g and s['gene']['age'] < 25 and s['gene']['guild_connected'] is True
                    and s['gene']['controls_running'] is True and s['gene']['presence'] is not None,
@@ -954,12 +969,12 @@ PY
   if [[ ! -f $BASELINE ]]; then
     echo "$snapshot" > "$BASELINE"
     python3 - "$MANIFEST" "$G" "$F" "$OLD_G" "$OLD_F" "$runtime_tag" "$(image_id "$runtime_tag")" "gene-worker:$OLD_G" \
-      "$(image_id "gene-worker:$OLD_G")" "$fri_tag" "$(image_id "$fri_tag")" "${BATCH_TARGET_TOPOLOGY:-separate}" <<'PY'
+      "$(image_id "gene-worker:$OLD_G")" "$fri_tag" "$(image_id "$fri_tag")" "$LIVE_TOPOLOGY" "$target" <<'PY'
 import json, os, sys
-path, g, f, old_g, old_f, rt, rid, wt, wid, ft, fid, topology = sys.argv[1:13]
+path, g, f, old_g, old_f, rt, rid, wt, wid, ft, fid, source, topology = sys.argv[1:14]
 fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
 with os.fdopen(fd, 'w') as out:
-    json.dump({'gene': g, 'fri': f, 'old_gene': old_g, 'old_fri': old_f, 'target_topology': topology,
+    json.dump({'gene': g, 'fri': f, 'old_gene': old_g, 'old_fri': old_f, 'source_topology': source, 'target_topology': topology,
                'old': {'runtime': {'tag': rt, 'id': rid}, 'worker': {'tag': wt, 'id': wid}, 'fri': {'tag': ft, 'id': fid}}},
               out, indent=1)
 PY
@@ -1039,7 +1054,8 @@ PYARCHIVE
     if ! cmp -s "$ROOT/source/uv.lock" "$STAGE/gene-src/uv.lock" || [[ $install_change == 3 ]]; then
       build_host_venv "${disk[@]}"
     fi
-    for file in ops/compose.yml ops/fri-compose.yml ops/gene-worker.service ops/gene-deployer.service; do
+    for file in ops/compose.yml ops/fri-compose.yml ops/gene-worker.service ops/gene-deployer.service \
+        $(steady && echo ops/fri-embedded.yml ops/red-embedded.yml); do
       if ! cmp -s "$ROOT/source/$file" "$STAGE/gene-src/$file"; then
         diff -u "$ROOT/source/$file" "$STAGE/gene-src/$file" || true
         [[ ${ALLOW_OPS_DIFF:-} == 1 ]] || die "$file changed; review the diff, then rerun with ALLOW_OPS_DIFF=1"
@@ -1117,8 +1133,8 @@ print("fri accepts the contract")' "$contract"
   mark staged
 }
 
-w5_rehearse() {  # The core opens a copy of the live DB (and its outside listener serves only Red's routes); the old Gene reopens it.
-  local test=$STAGE/dbtest owner run
+w5_rehearse() {  # [steady]: the core opens a copy of the live DB (and its outside listener serves only Red's routes); the old controller reopens it.
+  local test=$STAGE/dbtest owner run open env
   [[ ! -e $test ]] || die 'rehearsal directory already exists'
   trap "rm -rf '$test'" EXIT
   owner=$(db_owner)
@@ -1126,9 +1142,10 @@ w5_rehearse() {  # The core opens a copy of the live DB (and its outside listene
   db_copy "$test" forward.sqlite3
   run=(forward_docker run --rm --network none --user "$owner" --read-only --tmpfs /tmp --cap-drop ALL
        --security-opt no-new-privileges:true -v "$test:/controller-data")
-  "${run[@]}" -e GENE_DB=/controller-data/forward.sqlite3 -e FRI_DATA=/data \
-    -e GENE_RUNTIME_TOKEN=synthetic-runtime-token-0000000000000000 -e GENE_FRI_TOKEN=synthetic-fri-token-0000000000000000000000 \
-    -e GENE_GUILD_ID=444 -e GENE_OWNER_ID=555 "$(jget "$MANIFEST" new.fri.id)" python -c '
+  env=(-e GENE_DB=/controller-data/forward.sqlite3 -e FRI_DATA=/data
+    -e GENE_RUNTIME_TOKEN=synthetic-runtime-token-0000000000000000 -e GENE_FRI_TOKEN=synthetic-fri-token-0000000000000000000000
+    -e GENE_GUILD_ID=444 -e GENE_OWNER_ID=555)
+  open='
 from fastapi.testclient import TestClient
 from fri.state.api import create_app
 from fri.state.embed import settings_from_env
@@ -1138,18 +1155,24 @@ inside, outside = TestClient(app), TestClient(Allowlist(app))
 if inside.get("/health").status_code != 200 or outside.get("/health").status_code != 200 or any(
         inside.post(path).status_code == 404 or outside.post(path).status_code != 404 for path in ("/worker/claim", "/deploy/claim")):
     raise SystemExit("embedded rehearsal failed")'
+  "${run[@]}" "${env[@]}" "$(jget "$MANIFEST" new.fri.id)" python -c "$open"
+  if [[ ${1:-} == steady ]]; then "${run[@]}" "${env[@]}" "$(jget "$MANIFEST" old.fri.id)" python -c "$open"; return; fi  # the old Fri reopens it
   "${run[@]}" --env-file "$ROOT/secrets/controller.env" -e GENE_DB=/controller-data/forward.sqlite3 "$(jget "$MANIFEST" old.runtime.id)" python -c '
 from fastapi.testclient import TestClient
 from gene.api import create_app
 if TestClient(create_app()).get("/health").status_code != 200: raise SystemExit("old controller rehearsal failed")'
 }
 
-embedded() { [[ $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("target_topology", "separate"))' "$MANIFEST") == embedded ]]; }
+topo() { python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get(sys.argv[2]+"_topology", "separate"))' "$MANIFEST" "$1"; }
+embedded() { [[ $(topo target) == embedded ]]; }
+steady() { [[ $(topo source) == embedded ]]; }  # embedded -> embedded: the controller already lives in Fri
+w5_cutover() { embedded && ! steady; }  # separate -> embedded
 
 rehearse() {  # Migrate copies of the live DB with G, then start the exact rollback image on them.
   need staged; check_manifest
   has rehearsed && { log 'already rehearsed'; return; }
-  if embedded; then (w5_rehearse); mark rehearsed; return; fi
+  if steady; then mset downgrades ''; { ! fri_changes || (w5_rehearse steady); }; mark rehearsed; return; fi  # Red alone moves with Gene
+  if w5_cutover; then (w5_rehearse); mark rehearsed; return; fi
   if ! gene_changes; then
     log "Gene stays at ${G:0:7}: no database migration to rehearse"
     mset downgrades ''
@@ -1349,6 +1372,7 @@ gene() {
     die 'the window closed before the Gene switch; nothing switched, development resumed at the old release'
   fi
   mark gene_attempted
+  if steady; then claim_embedded_owner; fi
   SWITCHING=1
   trap on_gene_error ERR
   gene_disk
@@ -1373,12 +1397,14 @@ gene() {
   sed -i "s|^GENE_WORKER_IMAGE=.*|GENE_WORKER_IMAGE=gene-worker:$G|" "$ROOT/secrets/worker.env"
   [[ $(grep -Fxc -- "GENE_WORKER_IMAGE=gene-worker:$G" "$ROOT/secrets/worker.env" || true) == 1 ]] || die 'worker image not pinned'
   [[ $(stat -c %a:%u:%g "$ROOT/secrets/worker.env") == $(stat -c %a:%u:%g "$B/worker.env") ]] || die 'worker.env mode changed'
-  local started
+  local started services=(controller red) ctl_image
   started=$(epoch)
+  ctl_image=$(jget "$MANIFEST" new.runtime.id)
+  if steady; then services=(red) ctl_image=$(jget "$MANIFEST" old.fri.id); fi  # the controller is Fri's, and stays up
   mark intent:start_new
   repair_sidecars
-  compose_gene up -d --no-deps --force-recreate controller red
-  probe_gene "$G" "$started" "$(jget "$MANIFEST" new.runtime.id)"
+  compose_gene up -d --no-deps --force-recreate "${services[@]}"
+  probe_gene "$G" "$started" "$(jget "$MANIFEST" new.runtime.id)" "$ctl_image"
   RESTART_S=$(since "$stopped")
   mark intent:record
   settings_transition "$OLD_G" "$(jget "$BASELINE" settings.previous_sha)" "$G" "$OLD_G" maintainer_deployed
@@ -1412,6 +1438,8 @@ old_fri_pinned() {  # The old Fri's exact pins and record are in place and its i
   local B
   B=$(backup_dir)
   cmp -s "$B/fri-release.env" "$FRI_ROOT/release.env" && cmp -s "$B/fri-release.json" "$FRI_ROOT/release.json" || return 1
+  # Embedded: Fri carries the controller. Its mount is instant metadata, so no startup race (probe_fri waits for health).
+  [[ $LIVE_TOPOLOGY != embedded ]] || [[ " $(docker inspect -f '{{range .Mounts}}{{.Destination}} {{end}}' "$FRI" 2>/dev/null)" == *' /controller-data '* ]] || return 1
   python3 - "$(state)" "$OLD_F" "$(jget "$MANIFEST" old.fri.id)" <<'PY'
 import json, sys
 s, old_f, image = json.loads(sys.argv[1]), sys.argv[2], sys.argv[3]
@@ -1437,7 +1465,113 @@ if result is not None:
     print(result)
 PY
 }
-w5_owned() { [[ -e $FRI_ROOT/w5-owner.json || -L $FRI_ROOT/w5-owner.json ]]; }
+w5_owned() { [[ $TOPOLOGY == w5_*_self ]]; }  # this batch's own cutover owns the topology (W5_OWNED=1 once its authority holds)
+controller_is_fri() {  # The controller is inside Fri's container: embedded, or this cutover's own switched state
+  [[ $LIVE_TOPOLOGY == embedded ]] || { [[ ${W5_OWNED:-0} == 1 ]] && has done:w5_embedded_healthy && ! has intent:w5_old_start; }
+}
+topology_state() {  # separate | embedded_settled | <w5|embedded>_<active|settled>_<self|other>, from w5-owner.json and its stage's journal
+  # The file stays while the host is embedded. Active: its stage's switch or rollback is unfinished, so that stage owns recovery.
+  python3 - "$FRI_ROOT/w5-owner.json" "$ROOT/staging" "$STAGE" <<'PY'
+import json, os, re, stat, sys
+path, staging, mine = sys.argv[1:4]
+def read(file):  # a regular file only: a symlink or FIFO fails closed without hanging
+    with os.fdopen(os.open(file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            raise ValueError
+        return f.read()
+if not os.path.lexists(path):
+    print('separate')
+    sys.exit(0)
+try:
+    owner = json.loads(read(path))
+    steady = set(owner) == {'topology', 'stage'} and owner['topology'] == 'embedded'
+    stage = owner['stage']
+    if not isinstance(stage, str) or not os.path.isabs(stage) or os.path.islink(stage) or not os.path.basename(stage).startswith('batch-') \
+            or os.path.dirname(os.path.realpath(stage)) != os.path.realpath(staging):
+        raise ValueError
+    manifest, lines = json.loads(read(stage+'/manifest.json')), read(stage+'/journal').split('\n')
+    if steady:  # a separate -> separate batch is never a steady owner
+        valid = 'intent:embedded_claim' in lines and manifest.get('source_topology') == 'embedded'
+    else:
+        valid = (set(owner) == {'stage', 'manifest', 'bundle'} and owner['manifest'] == stage+'/manifest.json'
+                 and manifest.get('source_topology', 'separate') == 'separate' and manifest.get('target_topology') == 'embedded'
+                 and owner['bundle'] == manifest.get('w5_original') and re.fullmatch(r'[0-9a-f]{64}', owner['bundle']))
+    if not valid:
+        raise ValueError
+except (OSError, ValueError, KeyError, TypeError):
+    sys.exit('invalid topology owner')
+marks = [line for line in lines if line in ('intent:embedded_claim', 'intent:rollback', 'resumed', 'resumed_old')]
+active = (not marks or marks[-1].startswith('intent:')) if steady else ('resumed' not in lines or 'intent:rollback' in lines)
+print('embedded_settled' if steady and not active else ('embedded' if steady else 'w5')+('_active' if active else '_settled')
+      +('_self' if os.path.realpath(stage) == os.path.realpath(mine) else '_other'))
+PY
+}
+claim_embedded_owner() {  # Before any live switching of an embedded -> embedded batch: this stage owns the topology, durably
+  mark intent:embedded_claim
+  python3 - "$FRI_ROOT" "$STAGE" <<'PY'
+import json, os, sys, tempfile
+root, stage = sys.argv[1:3]
+fd, tmp = tempfile.mkstemp(dir=root, prefix='.w5-owner.')  # 0600
+with os.fdopen(fd, 'w') as out:
+    json.dump({'topology': 'embedded', 'stage': stage}, out)
+    out.flush()
+    os.fsync(out.fileno())
+os.replace(tmp, root+'/w5-owner.json')
+directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+os.fsync(directory)
+os.close(directory)
+PY
+}
+embedded_check() {  # gene_sha: Fri answers as the controller, the old controller is down, and Red is on it with that Gene's cogs
+  local src=$ROOT/source/src  # mid-recovery the tree may sit in the backup
+  [[ -d $src ]] || src=$(backup_dir)/installed-source/src
+  PYTHONPATH=$src "$ROOT/venv/bin/python" - "$FRI_ROOT" "$ROOT" "$1" <<'PY'
+import sys
+from gene.fri_release import FriRelease
+release = FriRelease(*sys.argv[1:3])
+release.pins = {'gene': sys.argv[3]}  # w5_isolated takes Red's cogs from the pins, and they must be this Gene's
+controller, red, fri = (release.containers().get(name) for name in release.NAMES)
+if (controller and controller['State']['Running']) or not all(c and c['State']['Running'] and not c['State'].get('Restarting') for c in (red, fri)):
+    raise SystemExit('the embedded topology is not running')
+release.w5_isolated(fri, 'embedded')
+release.w5_isolated(red, 'red')
+if release.w5_url(red) != release.NEW_URL:
+    raise SystemExit('Red is not on the embedded controller')
+release.run(['curl', '-fsS', '-o', '/dev/null', '-m', '5', 'http://127.0.0.1:8787/health'])
+PY
+}
+fri_write() {  # env|record: Fri's pins or release record for F, through FriRelease's private atomic write
+  PYTHONPATH="$ROOT/source/src" "$ROOT/venv/bin/python" - "$FRI_ROOT" "$ROOT" "$1" "$F" "$OLD_F" "$STAGE" <<'PY'
+import json, sys, time
+from gene.fri_release import FriRelease
+root, gene, what, new, old, stage = sys.argv[1:7]
+release = FriRelease(root, gene)
+if what == 'env':
+    release.write(release.env, release.environment(new))
+else:
+    release.write(release.record, json.dumps({'sha': new, 'previous': old, 'legacy_sha': None, 'backup': stage, 'at': time.time()}).encode())
+release.sync(release.root)
+PY
+}
+embedded_fri_switch() {  # Fri only, controller inside it: stop it, repin, start the new one on the same database, record it
+  local D new
+  new=$(jget "$MANIFEST" new.fri.id)
+  lock_fri; w5_db_owner; w5_masked || die 'development units must be masked and inactive'
+  w5 embedded_input || die 'embedded private input refused'
+  [[ $(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$new") == "$F" ]] || die 'new Fri revision changed'
+  D=$FRI_ROOT/backups/$(date +%s%N)-$F  # gene.fri_release's disaster-recovery snapshot, never restored automatically
+  mkdir -m 700 "$D"; backup_db "$D"
+  claim_embedded_owner
+  fri_compose stop runtime
+  ! container_running "$FRI" || die 'Fri did not stop'
+  tar -C "$ROOT/data" -czf "$D/fri-data.tar.gz" fri
+  fri_write env
+  fri_compose up -d --no-deps --pull never --force-recreate runtime
+  probe_fri "$F" "$new"
+  embedded_check "$G" || die 'embedded Fri isolation failed; the journal owns recovery'
+  set_fri_active "$F"
+  fri_write record
+}
 w5_masked() {  # gene-worker and gene-deployer are masked and inactive; this switch never starts either
   local unit shown
   for unit in gene-worker gene-deployer; do
@@ -1598,6 +1732,7 @@ restore_old_fri() {
   if old_fri_pinned; then log "Fri $OLD_F is pinned and running; its health is checked once Gene is restored"; return 0; fi
   local B
   B=$(backup_dir)
+  if steady; then w5_db_owner; w5 embedded_input || die 'embedded private input refused'; fi
   log "restoring Fri $OLD_F from the switch backup"
   mark intent:fri_restore
   restore_file "$B/fri-release.env" "$FRI_ROOT/release.env"
@@ -1649,11 +1784,12 @@ rollback_gene() {
   fi
   (( checked == 0 )) || exit 1
   mark intent:restore  # From here it restores: a later stop is no longer one after only a fence (fenced_by_rollback).
+  if steady; then claim_embedded_owner; fi
   log 'rollback: Fri first'
   restore_old_fri
   if has intent:start_new && ! has done:downgrade; then
     log 'rollback: stop the new controller and Red, then downgrade the database with G tools'
-    compose_gene stop controller red
+    compose_gene stop $(steady && echo red || echo controller red)  # the embedded controller stays
     if container_running "$CONTROLLER" || container_running "$RED"; then die 'controller or Red still running'; fi
     repair_sidecars
     local run=(docker run --rm --network none --user "$owner" --read-only --tmpfs /tmp --cap-drop ALL
@@ -1681,15 +1817,16 @@ rollback_gene() {
   fi
   [[ $(source_state) == "$(jget "$BASELINE" source)" ]] || die 'old source not in place'
   log 'rollback: old controller and Red'
-  if [[ $(container_image "$CONTROLLER") == "$old_id" && $(container_image "$RED") == "$old_id" ]] \
-     && container_running "$CONTROLLER" && container_running "$RED" && probe_gene "$OLD_G" 0 "$old_id"; then
+  local ctl=$CONTROLLER ctl_image=$old_id services=(controller red) started
+  if steady; then ctl=$FRI ctl_image=$(jget "$MANIFEST" old.fri.id) services=(red); fi  # Fri is back already
+  if [[ $(container_image "$ctl") == "$ctl_image" && $(container_image "$RED") == "$old_id" ]] \
+     && container_running "$ctl" && container_running "$RED" && probe_gene "$OLD_G" 0 "$old_id" "$ctl_image"; then
     log 'old controller and Red already running'
   else
-    local started
     started=$(epoch)
     repair_sidecars
-    compose_gene up -d --no-deps --force-recreate controller red
-    probe_gene "$OLD_G" "$started" "$old_id"
+    compose_gene up -d --no-deps --force-recreate "${services[@]}"
+    probe_gene "$OLD_G" "$started" "$old_id" "$ctl_image"
   fi
   log 'rollback: release settings'
   settings_transition "$G" "$OLD_G" "$OLD_G" "$prev" maintainer_rollback
@@ -1702,7 +1839,7 @@ rollback_gene() {
 fri() {
   need gene_recorded; check_manifest
   no_rollback
-  if embedded; then w5_forward; return; fi
+  if w5_cutover; then w5_forward; return; fi
   if has fri_switched || ! fri_changes; then
     probe_fri "$F" "$(jget "$MANIFEST" new.fri.id)"  # Unchanged: the live Fri, now against the new Gene.
     has fri_switched || mark fri_switched
@@ -1729,7 +1866,7 @@ fri() {
   mark intent:fri
   local switching
   switching=$(date +%s 2>/dev/null || true)
-  if ! "$ROOT/venv/bin/python" -m gene.fri_release "$F"; then
+  if steady; then embedded_fri_switch; elif ! "$ROOT/venv/bin/python" -m gene.fri_release "$F"; then
     repair_sidecars
     echo 'FAIL: Fri release failed. State for reconciliation:' >&2
     state
@@ -1740,7 +1877,7 @@ fri() {
     die 'workers stay stopped; gene.fri_release put the old Fri back if it could, and rollback-fri restores it from any partial state'
   fi
   repair_sidecars
-  probe_fri "$F" "$(jget "$MANIFEST" new.fri.id)"
+  steady || probe_fri "$F" "$(jget "$MANIFEST" new.fri.id)"  # embedded_fri_switch already probed it
   RESTART_S=$(since "$switching")
   mark fri_switched
 }
@@ -2024,7 +2161,8 @@ checks = {
     'release.env': s['gene_env'] == {'GENE_RELEASE_SHA': G, 'GENE_RUNTIME_IMAGE': runtime['tag']},
     'worker_pin': s['worker_pin'] == worker['tag'],
     'source': s['source'] == baseline['source'],
-    'controller_image': s['controller']['image'] == runtime['id'],
+    'controller_image': s['controller']['image'] in ((manifest['old']['fri']['id'], manifest['new']['fri']['id'], 'none')
+                                                     if manifest.get('source_topology') == 'embedded' else (runtime['id'],)),
     'red_image': s['red']['image'] == runtime['id'],
 }
 bad = [k for k, v in checks.items() if not v]
@@ -2050,6 +2188,7 @@ rollback_fri() {
     die "Gene moved during the fence; Fri was not changed and $(resumed_as)"
   fi
   mark intent:rollback  # From here on, only a repeat of rollback-fri finishes it. Every run journals it (as_is).
+  if steady; then claim_embedded_owner; fi
   restore_old_fri
   probe_fri "$OLD_F" "$(jget "$MANIFEST" old.fri.id)"
   verify old
@@ -2392,13 +2531,19 @@ batch_lock() {
   flock -n 8 || die "another batch-release command, or one a killed run left behind, still is running; find it with: fuser -v $ROOT/batch-release.lock"
 }
 
-if w5_owned && [[ ! $PHASE =~ ^(rollback-fri|status|evals|accept-evals|verify-off|resume)$ ]]; then
+TOPOLOGY=$(topology_state) || die 'Fri topology requires journal-owned recovery'
+case $TOPOLOGY in embedded_*|w5_settled_other) LIVE_TOPOLOGY=embedded ;; esac
+if [[ $TOPOLOGY == *_active_other ]] || { w5_owned && [[ ! $PHASE =~ ^(rollback-fri|status|evals|accept-evals|verify-off|resume|cleanup)$ ]]; } \
+   || { [[ $TOPOLOGY == embedded_active_self && ! $PHASE =~ ^(fri|evals|accept-evals|verify-off|resume|rollback-gene|rollback-fri|resume-old|status)$ ]]; }; then
   die 'Fri topology requires journal-owned recovery'  # Before anything queries Docker or logs an action.
 fi
 BEFORE_G=$(live_sha "$ROOT/release.env" GENE_RELEASE_SHA) BEFORE_F=$(live_sha "$FRI_ROOT/release.env" FRI_RELEASE_SHA)
 trap 'log_action $?' EXIT
 gate
-if [[ $PHASE != status ]] || w5_owned; then batch_lock; fi
+if [[ $PHASE != status ]] || w5_owned; then
+  batch_lock
+  [[ $(topology_state) == "$TOPOLOGY" ]] || die 'Fri topology requires journal-owned recovery'  # it can change until the lock is held
+fi
 if w5_owned; then
   lock_fri
   w5 authority "$G" "$F" || die 'invalid topology ownership'

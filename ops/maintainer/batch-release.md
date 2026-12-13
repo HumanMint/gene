@@ -7,6 +7,19 @@
 > batch holds the topology. It requires `gene-worker.service` and `gene-deployer.service`
 > to be masked and inactive, and never starts either. The step helpers are in
 > `src/gene/fri_release.py`. Without the variable the modes below apply unchanged.
+>
+> **Steady-state embedded releases.** Once the host is embedded (`w5-owner.json` exists),
+> `baseline` records `source_topology` and `target_topology` in the manifest, both
+> `embedded` (`separate` when absent; `embedded` back to `separate` is refused). The
+> Gene-only, Fri-only and combined modes then work as below, but the controller is Fri's:
+> Gene releases recreate only Red (overlay `ops/red-embedded.yml`) and never start
+> `gene-controller-1`, and Fri releases recreate Fri with `ops/fri-embedded.yml`. Rehearsal
+> reopens the migrated database copy with the old Fri image. `rollback-gene` and `rollback-fri`
+> restore the old pair the same way. `w5-owner.json` stays for as long as the host is
+> embedded, which keeps `gene.fri_release` from deploying over it. During a steady release it
+> holds `{"topology": "embedded", "stage": <stage>}` and the journal's `intent:embedded_claim`
+> mark. While another stage holds an unfinished claim every phase refuses. The stage that holds it accepts only `fri`, `evals`, `accept-evals`, `verify-off`, `resume`, `rollback-gene`, `rollback-fri`, `resume-old` and `status` (a W5 cutover's own stage: `rollback-fri`, the closing phases and `cleanup`), before anything touches Docker.
+> Image retention checks the owner file, the topology chain and the cutover's `w5-original.json` before it plans any removal, and refuses once a later embedded release has taken the owner file.
 
 `batch-release.sh` installs a reviewed Gene main (control plane plus cogs) and then a reviewed Fri main on the host, one phase at a time. It is the daily release's tool. Run it as root:
 

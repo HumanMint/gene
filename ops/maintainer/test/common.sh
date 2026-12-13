@@ -83,6 +83,21 @@ PY
 }
 prep() { run 0 baseline 0; upload; run 0 stage 0; run 0 rehearse 0; run 0 drain 0; }
 release() { prep; run 0 gene 0; run 0 fri 0; run 0 evals 0; run 0 verify-off 0; run 0 resume 0; }
+close_on() {  # tool condition: the next call of the mock tool (docker, sync, tar) whose "$@" satisfies the bash condition moves the window clock past the close
+  local day; read -r day _ < "$MOCK/clock"; day=$(TZ=America/Los_Angeles /bin/date -d "@$day" +%F)
+  printf '#!/usr/bin/env bash\n[[ %s ]] || exit 1\necho "$(TZ=America/Los_Angeles /bin/date -d "%s 07:30:05" +%%s) $(/bin/date +%%s)" > "%s/clock"\n' "$2" "$day" "$MOCK" > "$MOCK/on-$1"
+  chmod +x "$MOCK/on-$1"
+}
+host_is() {  # gene fri: Gene and Fri as released, Fri's container running that release, no standalone controller
+  python3 - "$(bash "$S" status "$G" "$F" 2>/dev/null | head -1)" "$1" "$2" "$MOCK/docker.json" <<'PY' || fail "the host is not on Gene ${1:0:7}, Fri ${2:0:7}"
+import json, sys
+s, g, f = json.loads(sys.argv[1]), sys.argv[2], sys.argv[3]
+image = json.load(open(sys.argv[4]))['images']['fri-runtime:'+f]['id']
+sys.exit(0 if (s['gene_env']['GENE_RELEASE_SHA'] == g and s['settings']['active_sha'] == g
+               and s['fri_env']['FRI_RELEASE_SHA'] == f and s['fri_record_sha'] == f
+               and s['fri_container']['running'] and s['fri_container']['image'] == image) else 1)
+PY
+}
 journal_has() { grep -qx -- "$1" "$JOURNAL" || fail "journal lacks $1"; }
 journal_lacks() { ! grep -qx -- "$1" "$JOURNAL" || fail "journal has $1"; }
 output_has() { grep -q -- "$1" "$MOCK/out-$RUNS-"* || fail "last output lacks: $1"; }

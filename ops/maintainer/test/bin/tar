@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Tests can arm $MOCK/on-tar: it gets these args and is used up once it exits 0 (1 leaves it armed).
+if [[ -x $MOCK/on-tar ]] && "$MOCK/on-tar" "$@"; then mv "$MOCK/on-tar" "$MOCK/on-tar.ran"; fi
+exec /usr/bin/tar "$@"

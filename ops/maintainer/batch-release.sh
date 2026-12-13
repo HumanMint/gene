@@ -1567,9 +1567,11 @@ embedded_fri_switch() {  # Fri only, controller inside it: stop it, repin, start
   mkdir -m 700 "$D"; backup_db "$D"
   if closed_during 'the Fri backup'; then fri_window_recover; fi  # the backup can outlast the window; nothing has switched yet
   mark intent:fri; claim_embedded_owner
+  if closed_during 'the embedded owner claim'; then eval_window_recover 'the window closed before the Fri switch; development resumed at the old release'; fi  # Fri is still running
   fri_compose stop runtime
   ! container_running "$FRI" || die 'Fri did not stop'
   tar -C "$ROOT/data" -czf "$D/fri-data.tar.gz" fri
+  if closed_during 'the Fri data copy'; then eval_window_recover 'the window closed before the Fri switch; development resumed at the old release'; fi  # the old Fri comes back; the new one never starts
   fri_write env
   fri_compose up -d --no-deps --pull never --force-recreate runtime
   probe_fri "$F" "$new"
@@ -1841,6 +1843,12 @@ rollback_gene() {
   log 'Gene rolled back. Workers stay stopped and development stays paused; run resume-old when settled.'
 }
 
+eval_window_recover() {  # [message]: the window closed mid-switch or mid-evals: roll back, then resume development at the old release
+  if [[ $W5_OWNED == 1 ]]; then w5_window_recover; fi
+  if gene_changes; then rollback_gene; else rollback_fri; fi
+  resume_old
+  die "${1:-the window closed before the evals finished; the release was rolled back and development resumed at the old release}"
+}
 fri_window_recover() { if gene_changes; then rollback_gene; fi; resume_old; die 'the window closed before the Fri switch; development resumed at the old release'; }
 
 fri() {
@@ -1890,12 +1898,7 @@ evals() {
   mark evals_started  # Whatever an earlier run passed or had accepted no longer counts.
   local suite failed=()
   for suite in requests sass controls; do
-    if closed_during "the evals (before $suite)"; then
-      if [[ $W5_OWNED == 1 ]]; then w5_window_recover; fi
-      if gene_changes; then rollback_gene; else rollback_fri; fi
-      resume_old
-      die 'the window closed before the evals finished; the release was rolled back and development resumed at the old release'
-    fi
+    if closed_during "the evals (before $suite)"; then eval_window_recover; fi
     if [[ $W5_OWNED == 1 ]]; then w5_ready; fi
     log "eval suite $suite"
     if docker exec "$FRI" python -m fri.fri_eval --suite "$suite" > "$STAGE/eval-$suite.jsonl" 2>&1; then
@@ -1916,7 +1919,7 @@ for line in open(sys.argv[1]):
           (row.get('error') or '')[:200], '|', (row.get('reply') or '')[:160].replace('\n', ' '))
 PY
   done
-  if [[ $W5_OWNED == 1 ]] && closed_during 'the evals (after the last suite)'; then w5_window_recover; fi
+  if [[ $W5_OWNED == 1 || $LIVE_TOPOLOGY == embedded ]] && closed_during 'the evals (after the last suite)'; then eval_window_recover; fi
   log 'fri health: heartbeat stages and rejected usage receipts'
   python3 - "$FRI_HEALTH" <<'PY'
 import json, sys

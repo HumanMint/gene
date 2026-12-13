@@ -1379,10 +1379,10 @@ gene() {
   mark intent:cogs
   rename_tree "$STAGE/cogs-ready" "$ROOT/releases/$G"
   quiet 0  # A fresh player snapshot right before Red stops.
-  if steady && closed_during 'the Gene pre-stop wait'; then eval_window_recover 'the window closed before the Gene switch; nothing switched, development resumed at the old release'; fi
   mark intent:red_stop
   local stopped
   stopped=$(date +%s 2>/dev/null || true)
+  if steady && closed_during 'the Gene pre-stop wait'; then eval_window_recover 'the window closed before the Gene switch; rolled back and development resumed at the old release'; fi
   compose_gene stop red
   ! container_running "$RED" || die 'Red did not stop'
   tar -C "$ROOT/data" -czf "$B/red.tar.gz" red
@@ -1403,8 +1403,8 @@ gene() {
   ctl_image=$(jget "$MANIFEST" new.runtime.id)
   if steady; then services=(red) ctl_image=$(jget "$MANIFEST" old.fri.id); fi  # the controller is Fri's, and stays up
   repair_sidecars
-  if steady && closed_during 'the Gene preparation'; then eval_window_recover 'the window closed before the new Gene started; rolled back and development resumed at the old release'; fi
   mark intent:start_new
+  if steady && closed_during 'the Gene preparation'; then eval_window_recover 'the window closed before the new Gene started; rolled back and development resumed at the old release'; fi
   compose_gene up -d --no-deps --force-recreate "${services[@]}"
   probe_gene "$G" "$started" "$(jget "$MANIFEST" new.runtime.id)" "$ctl_image"
   RESTART_S=$(since "$stopped")

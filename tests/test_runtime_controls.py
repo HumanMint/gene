@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import discord
 import pytest
 from discord.ext import commands as discord_commands
+from redbot.cogs.audio.audio_dataclasses import Query
 from redbot.core import commands
 from redbot.core.bot import Red
 
@@ -54,6 +55,9 @@ async def runtime():
         @commands.check(lambda ctx: ctx.author.voice is not None)
         @commands.cooldown(1, 60, commands.BucketType.user)
         async def play(self, ctx, *, query: str):
+            self.received.append(query)
+            query = Query.process_input(query, self.local_folder_current_path)  # Red's play does this first.
+            query = query.to_string_user()
             calls.append((ctx.author, query, ctx.message.id))
             await ctx.send(embed=discord.Embed(title='Track Enqueued', description=query))
 
@@ -81,6 +85,7 @@ async def runtime():
             raise AssertionError('Interactive reaction menu must not be opened')
 
     audio = Audio()
+    audio.received = []
     audio.local_folder_current_path = Path(EMPTY_LOCAL_FOLDER.name)
     audio.requires.ready_event.set()
     for cmd in audio.get_commands():
@@ -553,9 +558,20 @@ def run_play(value, setup=None):
 
 @pytest.mark.parametrize('value', ACCEPTED)
 def test_song_titles_reach_red_play_unchanged(value):
-    result, calls, api = run_play(value)
+    checked, audio_received = [], []
+    parse = Query.process_input
+
+    def spy(*args, **kwargs):
+        checked.append(parse(*args, **kwargs))
+        return checked[-1]
+
+    with patch.object(Query, 'process_input', side_effect=spy):
+        result, calls, api = run_play(value, lambda audio: setattr(audio, 'received', audio_received))
     assert 'Track Enqueued' in result['output']
-    assert [query for _, query, _ in calls] == [value]
+    assert audio_received[0] is checked[0]
+    # Red reads a leading 'list ' as its search-list prefix ('list of demands' plays 'of demands'); out of scope.
+    expected = Query.process_input(value, Path(EMPTY_LOCAL_FOLDER.name)).to_string_user()
+    assert [query for _, query, _ in calls] == [expected]
     api.assert_awaited_once()
 
 
@@ -590,3 +606,54 @@ def test_unusable_local_track_check_fails_closed():
     result, calls, api = run_play('daft punk', lambda audio: setattr(audio, 'local_folder_current_path', None))
     assert isinstance(result, Exception) and not calls  # No folder and no Red config to read one from.
     api.assert_not_awaited()
+
+
+def test_title_checked_before_start_is_what_red_plays_when_a_local_file_appears(tmp_path):
+    (tmp_path/'localtracks'/'AC').mkdir(parents=True)
+    value = 'AC/DC Back in Black.mp3'
+    checked = []
+    parse = Query.process_input
+
+    def spy(*args, **kwargs):
+        checked.append(parse(*args, **kwargs))
+        return checked[-1]
+
+    async def scenario():
+        bot, runner, cog, claim, member, channel, calls, message = await runtime()
+        member.voice = SimpleNamespace(channel=SimpleNamespace(id=8))
+        asks(claim, message, 'play', value, 'fri play '+value)
+        audio = bot.get_cog('Audio')
+        audio.local_folder_current_path = tmp_path
+        cog.api.side_effect = lambda *_: (tmp_path/'localtracks'/'AC'/'DC Back in Black.mp3').write_text('')
+        try:
+            with patch.object(Query, 'process_input', side_effect=spy):
+                return await runner.execute(cog, claim), calls, audio.received
+        finally:
+            await runner.close()
+            await bot.close()
+    result, calls, received = asyncio.run(scenario())
+    assert 'Track Enqueued' in result['output'] and len(calls) == 1
+    assert received[0] is checked[0]
+    assert checked[0].is_search and checked[0].is_youtube and not checked[0].is_local
+    assert Query.process_input(value, tmp_path).is_local  # A fresh parse now would pick the local file.
+
+
+def test_runtime_blocks_non_youtube_sources_even_without_the_argument_check():
+    with patch('gene.runtime_controls.arguments'):
+        for value in ('https:/\t/soundcloud.com/artist/song', 'spotify:track:x', 'sc Back in Black'):
+            result, calls, api = run_play(value)
+            assert result == {'blocked': 'Local files and source prefixes cannot be selected through Fri'}, value
+            assert not calls
+            api.assert_not_awaited()
+        result, calls, api = run_play('https://www.youtube.com/watch?v=dQw4w9WgXcQ')
+    assert 'Track Enqueued' in result['output'] and len(calls) == 1
+
+
+@pytest.mark.parametrize('value', ACCEPTED)
+def test_red_reads_every_accepted_value_as_a_youtube_search_or_url(value):
+    query = Query.process_input(value, Path(EMPTY_LOCAL_FOLDER.name))
+    assert not query.is_local
+    if value.startswith('https://www.youtube.com/watch?'):
+        assert query.is_url and query.is_youtube
+    else:
+        assert query.is_search and query.is_youtube

@@ -1,5 +1,7 @@
 import asyncio
 import copy
+import tempfile
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -10,7 +12,9 @@ from redbot.core import commands
 from redbot.core.bot import Red
 
 from gene.runtime_controls import ControlRunner
-from tests.test_gene_controls import control_body
+from tests.test_gene_controls import ACCEPTED, REFUSED, control_body
+
+EMPTY_LOCAL_FOLDER = tempfile.TemporaryDirectory()  # Red's local-tracks folder, holding no tracks.
 
 
 class OfflineRed(discord_commands.Bot):
@@ -77,6 +81,7 @@ async def runtime():
             raise AssertionError('Interactive reaction menu must not be opened')
 
     audio = Audio()
+    audio.local_folder_current_path = Path(EMPTY_LOCAL_FOLDER.name)
     audio.requires.ready_event.set()
     for cmd in audio.get_commands():
         cmd.requires.ready_event.set()
@@ -525,3 +530,63 @@ def test_legacy_correction_and_grounded_payloads_still_run():
                 await runner.close()
                 await bot.close()
     asyncio.run(scenario())
+
+
+def run_play(value, setup=None):
+    async def scenario():
+        bot, runner, cog, claim, member, channel, calls, message = await runtime()
+        member.voice = SimpleNamespace(channel=SimpleNamespace(id=8))
+        asks(claim, message, 'play', value, 'fri play '+value)
+        if setup:
+            setup(bot.get_cog('Audio'))
+        try:
+            try:
+                result = await runner.execute(cog, claim)
+            except Exception as exc:
+                result = exc
+            return result, calls, cog.api
+        finally:
+            await runner.close()
+            await bot.close()
+    return asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('value', ACCEPTED)
+def test_song_titles_reach_red_play_unchanged(value):
+    result, calls, api = run_play(value)
+    assert 'Track Enqueued' in result['output']
+    assert [query for _, query, _ in calls] == [value]
+    api.assert_awaited_once()
+
+
+@pytest.mark.parametrize('value', REFUSED)
+def test_local_paths_and_source_prefixes_never_reach_red(value):
+    result, calls, api = run_play(value)
+    assert isinstance(result, ValueError)
+    assert not calls
+    api.assert_not_awaited()
+
+
+@pytest.mark.parametrize('value', ['Back in Black', 'AC/DC Back in Black'])
+def test_titles_matching_an_existing_local_track_are_blocked(value, tmp_path):
+    (tmp_path/'localtracks'/'AC').mkdir(parents=True)
+    (tmp_path/'localtracks'/'Back in Black').write_text('')
+    (tmp_path/'localtracks'/'AC'/'DC Back in Black').write_text('')
+    result, calls, api = run_play(value, lambda audio: setattr(audio, 'local_folder_current_path', tmp_path))
+    assert result == {'blocked': 'Local files and source prefixes cannot be selected through Fri'}
+    assert not calls
+    api.assert_not_awaited()
+    empty = tmp_path/'empty'
+    empty.mkdir()
+    result, calls, api = run_play(value, lambda audio: setattr(audio, 'local_folder_current_path', empty))
+    assert 'Track Enqueued' in result['output'] and [query for _, query, _ in calls] == [value]
+
+
+def test_unusable_local_track_check_fails_closed():
+    with patch('redbot.cogs.audio.audio_dataclasses.Query.process_input', side_effect=RuntimeError('parser')):
+        result, calls, api = run_play('daft punk')
+    assert isinstance(result, RuntimeError) and not calls
+    api.assert_not_awaited()
+    result, calls, api = run_play('daft punk', lambda audio: setattr(audio, 'local_folder_current_path', None))
+    assert isinstance(result, Exception) and not calls  # No folder and no Red config to read one from.
+    api.assert_not_awaited()

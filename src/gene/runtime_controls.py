@@ -5,6 +5,7 @@ import copy
 import logging
 import os
 import time
+from pathlib import Path
 
 import discord
 from redbot.core import commands
@@ -63,6 +64,8 @@ class ControlRunner:
                     lavalink.get_player(ctx.guild.id).store('notify_channel', ctx.channel.id)
                 except (lavalink.NodeNotFound, lavalink.PlayerNotFound):
                     pass  # A newly created player will use this command's channel.
+            if isinstance(ctx, ControlContext) and getattr(ctx, 'gene_play_query', None) is not None:
+                ctx.kwargs['query'] = ctx.gene_play_query
         self.before = before
         bot.before_invoke(before)
 
@@ -188,6 +191,14 @@ class ControlRunner:
         expected = self.bot.get_command(name)
         if ctx.command is not self.bot.get_command(name.split()[0]) or expected is None:
             return {'blocked': 'Gene did not resolve the expected command.'}
+        if action == 'play':  # Red plays an existing path under its local-tracks folder as a local track.
+            from redbot.cogs.audio.audio_dataclasses import Query
+            audio = self.bot.get_cog('Audio')
+            folder = audio.local_folder_current_path or Path(await audio.config.localpath())
+            query = Query.process_input(argument.strip(), folder)
+            if query.is_local or ('://' not in argument and not (query.is_search and query.is_youtube)):
+                return {'blocked': 'Local files and source prefixes cannot be selected through Fri'}
+            ctx.gene_play_query = query  # Red's play keeps a Query it is given: no second look at the disk.
         await cog.api('POST', '/runtime/controls/'+claim['id']+'/start', {'lease': claim['lease']})
         if action in ('queue', 'now_playing'):
             # Red's text views wait for reaction menus. Preserve prepare/cleanup (including

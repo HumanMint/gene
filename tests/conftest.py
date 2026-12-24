@@ -12,6 +12,22 @@ from gene.config import Settings
 from gene.reviews import request_reference
 from gene.store import Store
 
+
+def pytest_collection_modifyitems(config, items):
+    """GENE_SHARD=i/n keeps every n-th collected test from the i-th, so the n shards together run each test once."""
+    spec = os.environ.get('GENE_SHARD', '')
+    if not spec:
+        return
+    try:
+        index, count = (int(part) for part in spec.split('/'))
+    except ValueError:
+        index = count = 0
+    if not 0 <= index < count:
+        raise pytest.UsageError(f'GENE_SHARD must be i/n with 0 <= i < n, not {spec!r}')
+    config.hook.pytest_deselected(items=[item for position, item in enumerate(items) if position % count != index])
+    items[:] = items[index::count]
+
+
 gene_test_config = TemporaryDirectory(prefix='gene-test-config-')
 os.environ['XDG_CONFIG_HOME'] = gene_test_config.name
 # Tomorrow's window, not a fixed date: gene #65 allows one deployment per local day, counted from rows the store

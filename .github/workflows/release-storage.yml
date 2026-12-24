@@ -159,4 +159,6 @@ jobs:
       # and the rollback tests' history lookups would skip.
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - run: uv sync --frozen --extra red
-      - run: uv run pytest -q
+      # The skipped file only compares text validators and never opens a database; the `tests` job runs it on every
+      # code change.
+      - run: uv run pytest -q --ignore=tests/test_fri_memory_main_bound.py

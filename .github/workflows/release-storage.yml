@@ -128,8 +128,20 @@ jobs:
           name: release-mock-logs
           path: mock-logs/
   sqlite-tests:
+    # Green only when every shard passed.
+    needs: [paths, sqlite-shard]
+    if: always() && needs.paths.outputs.storage == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: test "${{ needs.sqlite-shard.result }}" = success
+  sqlite-shard:
     needs: paths
     if: needs.paths.outputs.storage == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     runs-on: ubuntu-latest
     container:
       image: python:3.11-bookworm
@@ -137,6 +149,7 @@ jobs:
       options: --tmpfs /tmp:rw,exec,size=2g,mode=1777
     timeout-minutes: 180
     env:
+      GENE_SHARD: ${{ matrix.shard }}/4
       # Keep uv on the container interpreter that supplies production's SQLite version.
       UV_PYTHON: /usr/local/bin/python
       UV_PYTHON_DOWNLOADS: never

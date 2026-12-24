@@ -59,6 +59,20 @@ jobs:
           print('Source-only rebuilds share production and worker dependency layers')
           PY
   tests:
+    # Green only when every shard passed.
+    needs: test-shard
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: test "${{ needs.test-shard.result }}" = success
+  test-shard:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    env:
+      GENE_SHARD: ${{ matrix.shard }}/4
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -80,10 +94,14 @@ jobs:
           restore-keys: uv-${{ runner.os }}-
       - run: uv sync --frozen --extra red
       - run: uv run --no-sync pytest -q
-      - run: uv run --no-sync ruff check .
-      - run: uv run --no-sync python scripts/build_audio_plugin.py
-      - run: docker build -f ops/Dockerfile.audio --target node -t gene-audio:check .
-      - run: >-
+      - if: matrix.shard == 0
+        run: uv run --no-sync ruff check .
+      - if: matrix.shard == 0
+        run: uv run --no-sync python scripts/build_audio_plugin.py
+      - if: matrix.shard == 0
+        run: docker build -f ops/Dockerfile.audio --target node -t gene-audio:check .
+      - if: matrix.shard == 0
+        run: >-
           docker run --rm --network none --read-only --cap-drop ALL
           --security-opt no-new-privileges:true --memory 256m --cpus 1
           --tmpfs /tmp:rw,nosuid,nodev,exec,size=64m

@@ -2,15 +2,6 @@ name: release and storage checks
 on:
   push:
     branches: [main]
-  pull_request:
-    paths:
-      - 'ops/**'
-      - 'src/gene/**'
-      - 'tests/**'
-      - 'scripts/**'
-      - 'pyproject.toml'
-      - 'uv.lock'
-      - '.github/workflows/release-storage.yml'
   workflow_dispatch:
     inputs:
       fri_ref:

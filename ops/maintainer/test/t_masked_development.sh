@@ -9,7 +9,7 @@ owners_pause() {  # the only pause or resume the controller has recorded is the 
 print(sqlite3.connect(sys.argv[1]).execute("SELECT group_concat(actor||action) FROM audit WHERE action IN (\"pause\",\"resume\")").fetchone()[0])' \
     "$BATCH_ROOT/data/controller/gene.sqlite3") == 555pause ]] || fail "the owner's pause is not the latest"
 }
-owner_pauses
+owner_sets pause
 prep; for phase in gene fri evals verify-off; do run 0 "$phase" 0; done
 units_refused resume
 run 0 resume 0

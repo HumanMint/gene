@@ -40,14 +40,6 @@ setting() {  # key: the controller's setting, read as the DB owner
   as_owner "$GENE_PY" -c 'import sqlite3, sys; print(sqlite3.connect(sys.argv[1]).execute("SELECT value FROM settings WHERE key=?", (sys.argv[2],)).fetchone()[0])' \
     "$BATCH_ROOT/data/controller/gene.sqlite3" "$1"
 }
-owner_pauses() {  # the owner's /pause, written as Store.set_paused writes it
-  as_owner "$GENE_PY" - "$BATCH_ROOT/data/controller/gene.sqlite3" <<'PY'
-import sqlite3, sys, time
-with sqlite3.connect(sys.argv[1]) as db:
-    db.execute("UPDATE settings SET value='true' WHERE key='paused'")
-    db.execute("INSERT INTO audit(at,actor,action,target,detail) VALUES (?,'555','pause','','')", (time.time(),))
-PY
-}
 units_refused() {  # phase: it refuses while either development unit is enabled or running, and starts, stops or masks neither
   local unit list
   for unit in gene-worker gene-deployer; do

@@ -57,16 +57,6 @@ need() { local step; for step in "$@"; do has "$step" || die "phase needs '$step
 gene_changes() { [[ $G != "$OLD_G" ]]; }
 fri_changes() { [[ $F != "$OLD_F" ]]; }
 changes() { if [[ $1 == fri ]]; then fri_changes; else gene_changes; fi; }  # runtime|worker|fri: a new image
-pause_mark() {  # The journal's latest pause line, empty when this release never paused. skipped:pause: its
-  # fence found development already paused, by someone else, so that pause was never its own.
-  [[ -f $JOURNAL ]] || return 0
-  { grep -x -e intent:pause -e done:unpause -e skipped:pause "$JOURNAL" || true; } | tail -n 1
-}
-owns_pause() { [[ $(pause_mark) == intent:pause ]]; }  # This release paused development and has not unpaused it since.
-pause_id() {  # The audit id of this release's latest pause; empty when it was killed before journaling it
-  [[ -f $JOURNAL ]] || return 0
-  awk '$0 == "intent:pause" {id = ""} /^paused:[0-9]+$/ {id = substr($0, 8)} END {print id}' "$JOURNAL"
-}
 jget() {  # file dotted.key
   python3 -c 'import json, sys
 value = json.load(open(sys.argv[1]))
@@ -203,8 +193,7 @@ PY
 
 pause_development() {  # The writes Store.set_paused makes, without needing the controller, only if development
   # is still unpaused: checked and changed in one transaction, so an owner's /pause since the fence read the
-  # setting stays theirs. The audit row names this batch, and its id goes in the journal: unpause_if_ours
-  # lifts only that pause.
+  # setting stays theirs. The audit row names this batch, and its id goes in the journal. No phase lifts a pause.
   local id rc=0
   id=$(db_py "${STAGE##*/}" <<'PY'
 import sqlite3, sys, time
@@ -231,68 +220,6 @@ PY
   if (( rc != 0 )) || [[ ! $id =~ ^[0-9]+$ ]]; then die "could not pause development: ${id:-no answer from the controller DB}"; fi
   mark "paused:$id"
   log "development paused (audit $id)"
-}
-
-unpause_if_ours() {  # Unpause only while this batch's pause is still the latest pause or resume, checked and
-  # changed in one transaction, so a pause the owner made since (/pause) stays. Exit 3: left as it is, and why.
-  db_py "$(pause_id)" "${STAGE##*/}" <<'PY'
-import sqlite3, sys, time
-mine, stage = sys.argv[1:3]
-db = sqlite3.connect('/data/gene.sqlite3', timeout=30, isolation_level=None)
-db.execute('BEGIN IMMEDIATE')
-try:
-    latest = db.execute("SELECT id,action,actor,target FROM audit WHERE action IN ('pause','resume') "
-                        'ORDER BY id DESC LIMIT 1').fetchone()
-    # A repeat of a resume killed before its journal line: the latest resume is this batch's own.
-    if latest is not None and latest[1:4] == ('resume', 'maintainer:claude', stage):
-        db.execute('ROLLBACK')
-        print(f'development already resumed by this batch (audit {latest[0]})')
-        sys.exit(0)
-    if latest is None or latest[1] != 'pause':
-        ours = False
-    elif mine:
-        ours = latest[0] == int(mine)
-    else:  # No id journaled: a pause killed before its id reached the journal is known by the batch its row names.
-        ours = latest[2:4] == ('maintainer:claude', stage)
-    if not ours:
-        db.execute('ROLLBACK')
-        if latest is None:
-            print('no pause or resume is recorded, so development is left as it is')
-        elif latest[1] == 'pause':
-            print(f"development stays paused: the latest pause (audit {latest[0]}) is not this batch's")
-        else:
-            print(f'development was resumed (audit {latest[0]}) after this batch paused it, and is left as it is')
-        sys.exit(3)
-    if db.execute("UPDATE settings SET value='false' WHERE key='paused'").rowcount != 1:
-        raise SystemExit('the controller has no paused setting')
-    db.execute('INSERT INTO audit(at,actor,action,target,detail) VALUES (?,?,?,?,?)',
-               (time.time(), 'maintainer:claude', 'resume', stage, f'lifts the pause in audit {latest[0]}'))
-    db.execute('COMMIT')
-except BaseException:
-    if db.in_transaction:
-        db.execute('ROLLBACK')
-    raise
-print(f"development resumed: this batch's pause (audit {latest[0]}) was still the latest")
-PY
-}
-
-pause_kept() {  # Why development is still paused when this batch doesn't own the pause; nothing when it isn't
-  # paused. Reporting only: the pause stays, whoever made it.
-  db_py "$(pause_mark)" <<'PY'
-import sqlite3, sys
-from contextlib import closing
-with closing(sqlite3.connect('file:/data/gene.sqlite3?mode=ro', uri=True, timeout=30)) as db:
-    paused = db.execute("SELECT value FROM settings WHERE key='paused'").fetchone()
-    latest = db.execute("SELECT id FROM audit WHERE action='pause' ORDER BY id DESC LIMIT 1").fetchone()
-if paused is None or paused[0] != 'true':
-    sys.exit(0)
-if latest is None:
-    print('development stays paused: no pause is in the audit, and this batch never paused it')
-elif sys.argv[1] == 'skipped:pause':
-    print(f'development stays paused: someone else paused it first (audit {latest[0]}), so this batch never took a pause of its own')
-else:
-    print(f"development stays paused: the latest pause (audit {latest[0]}) is not this batch's")
-PY
 }
 
 set_fri_active() {  # sha [detail]: the controller's record of the active Fri
@@ -347,10 +274,7 @@ with sqlite3.connect('file:/data/gene.sqlite3?mode=ro', uri=True, timeout=30) as
     settings = dict(conn.execute("SELECT key,value FROM settings WHERE key IN "
                                  "('active_sha','previous_sha','paused','fri_active_sha')"))
     busy = conn.execute("SELECT count(*) FROM jobs WHERE state IN ('building','deploying')").fetchone()[0]
-    # The latest deployment the controller claimed, so pair_check can tell one that moved Gene from any other change.
-    latest = conn.execute('SELECT sha,previous_sha,state FROM deployments ORDER BY at DESC, rowid DESC LIMIT 1').fetchone()
-print(json.dumps({'settings': settings, 'busy_jobs': busy,
-                  'deployment': dict(zip(('sha', 'previous_sha', 'state'), latest)) if latest else None}))
+print(json.dumps({'settings': settings, 'busy_jobs': busy}))
 PY
   )
   python3 - "$db" "$GENE_HEALTH" "$FRI_HEALTH" "$ROOT/release.env" "$FRI_ROOT/release.env" "$FRI_ROOT/release.json" \
@@ -484,32 +408,8 @@ if gene:
             or (os.path.realpath(current) == manifest['host_venv'] and os.path.exists(saved_venv))
             or (not os.path.lexists(current) and os.path.exists(saved_venv)))
 bad = [k for k, v in checks.items() if not v]
-def fields(data):
-    return dict(line.split('=', 1) for line in data.decode(errors='replace').splitlines() if '=' in line)
-def deployed():  # The SHA a deployment moved Gene to from either recorded release, if one explains every change.
-    if 'release.env' not in bad or set(bad) - {'release.env', 'release settings'}:
-        return None
-    live = read(root+'/release.env') or b''
-    sha = fields(live).get('GENE_RELEASE_SHA', '')
-    for side, before in (('old', saved['release.env']), ('new', new_release)):
-        was = fields(before)
-        # Deployer.activate's exact file: the new SHA, while the runtime image and root are inherited.
-        written = f"GENE_RELEASE_SHA={sha}\nGENE_ROOT={was.get('GENE_ROOT')}\nGENE_RUNTIME_IMAGE={was.get('GENE_RUNTIME_IMAGE')}\n"
-        if (re.fullmatch('[0-9a-f]{40}', sha) and sha != was.get('GENE_RELEASE_SHA') and live == written.encode()
-                and active == (sha, was.get('GENE_RELEASE_SHA'))  # Store.finish_deploy's record of it
-                and s.get('deployment') == {'sha': sha, 'previous_sha': was.get('GENE_RELEASE_SHA'), 'state': 'deployed'}
-                and os.path.isfile(f'{root}/releases/{sha}/cogs/gene/__init__.py')  # the cogs it installed
-                and s['controller']['image'] == s['red']['image'] == manifest[side]['runtime']['id']):
-            return sha
-    return None
 if bad:
-    moved = deployed()
-    said = f'live {what} is outside the recorded old/new pair ('+', '.join(bad)+')'
-    if moved:  # 3: a deployment moved Gene, and nothing else changed
-        print(said+': a deployment moved Gene to '+moved[:7]+'; nothing was changed', file=sys.stderr)
-        sys.exit(3)
-    print(said+'; reconcile by hand, nothing was changed', file=sys.stderr)
-    sys.exit(1)
+    sys.exit(f'live {what} is outside the recorded old/new pair ('+', '.join(bad)+'); reconcile by hand, nothing was changed')
 print(f'live {what} is built from the recorded old and new releases')
 PY
 }
@@ -1105,7 +1005,6 @@ if failed:
 }
 
 topo() { python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get(sys.argv[2]+"_topology", "separate"))' "$MANIFEST" "$1"; }
-embedded() { [[ $(topo target) == embedded ]]; }
 
 rehearse() {  # The Fri that will be live, then the one a rollback returns to, open a copy of the live DB.
   need staged; check_manifest
@@ -1121,11 +1020,9 @@ state_value() {  # dotted.key of a fresh state read; use it in an assignment, so
   jget <(echo "$snapshot") "$1"
 }
 
-fence() {  # Pause new work, let current work finish, then stop the worker and deployer.
-  # Checked against the live setting every time, so a fence after resume pauses again. The intent
-  # line and the pause's audit id are the ownership record: resume unpauses only while the latest pause
-  # in the journal is ours and the controller has recorded no pause or resume after it. The pause itself
-  # rechecks the setting, so one made between this read and it is never taken for ours.
+fence() {  # Pause new work, let current work finish, and make sure the worker and deployer are stopped.
+  # Checked against the live setting every time, so a fence after the owner resumed development pauses again.
+  # The pause itself rechecks the setting, so one made between this read and it is never taken for ours.
   local paused busy waited=0
   paused=$(state_value settings.paused)
   [[ $paused == true || $paused == false ]] || die "unexpected paused setting: $paused"
@@ -1140,9 +1037,8 @@ fence() {  # Pause new work, let current work finish, then stop the worker and d
     log 'waiting for current work to finish'; sleep 30; waited=$(( waited + 30 ))
   done
   if ! touched; then
-    # Someone else paused development before this batch touched it, so that pause stays theirs (skipped:pause).
-    # The stop is journaled before it happens all the same: if the fence dies after it, resume-old starts the
-    # worker and deployer again and reports the pause it leaves (gene #94).
+    # Someone else paused development before this batch touched it, so that pause is theirs (skipped:pause). The
+    # fence is journaled all the same, so resume-old can close the batch if it stops here (gene #94).
     mark intent:pause; mark skipped:pause
   fi
   systemctl stop gene-worker gene-deployer || die 'the worker and deployer did not stop'
@@ -1158,13 +1054,12 @@ drain() {
   fence
   if ! has drained; then
     local used
-    # The fence waits out a deployment claimed before the pause, and that one used today's batch. This
-    # batch changed nothing but the fence, and the deployment may have moved Gene, so development
-    # resumes as it is, without the old-pair check resume-old makes. The batch never goes forward.
+    # The gate looked before this batch held the lock, so another one can have drained since. This batch
+    # changed nothing but the fence, and never goes forward.
     if [[ -z $EXCEPTION && -z $CRITICAL ]] && used=$(drained_today); then
       log "today's batch was used during the drain ($used)"
-      resume_as_is
-      die "today's batch was used during the drain ($used); $(resumed_as), and this pair waits for a later day"
+      resume_old
+      die "today's batch was used during the drain ($used); this pair waits for a later day"
     fi
     audit "$DRAINED" "${STAGE##*/}"  # Before the journal line, so a drained batch always holds the controller's claims.
     mark drained
@@ -1484,40 +1379,21 @@ rollback_gene() {
   # Reconciles from actual state, so it is safe to repeat. errexit stays on: any failure stops here.
   trap - ERR
   SWITCHING=0
-  aborting && die 'nothing was changed: an earlier rollback-gene stopped before it restored development, so run resume-old first'
-  local B prev old_id checked=0
+  local B prev old_id
   B=$(backup_dir)
   prev=$(jget "$BASELINE" settings.previous_sha)
   old_id=$(jget "$MANIFEST" old.runtime.id)
   repair_sidecars
   log 'rollback: check that live state is built from the recorded releases'
-  pair_check || checked=$?
-  if (( checked == 3 )) && fenced_by_rollback; then
-    # A deployment moved Gene, and an earlier run of this rollback only fenced: its fence timed out while the
-    # deployment ran, or found another change beside it that has been put back since. Either way this rollback
-    # changed nothing but its fence, so development goes back as it is, as below.
-    resume_as_is
-    die "Gene moved after an earlier rollback-gene fenced development; nothing was rolled back and $(resumed_as)"
-  fi
-  (( checked == 0 )) || exit 1
-  # From here the forward phases refuse: a half-done rollback is finished by repeating rollback-gene. Every run
-  # journals its start, so resume-old can tell a rollback ran after an earlier stop (as_is).
+  pair_check || exit 1
+  # From here the forward phases refuse: a half-done rollback is finished by repeating rollback-gene.
   mark intent:rollback
   log 'rollback: fence development'
   fence
   lock_fri
   # The fence can wait for work that finishes a deployment, so check again with nothing left running.
   log 'rollback: check again with development fenced and Fri releases locked out'
-  pair_check || checked=$?
-  if (( checked == 3 )); then
-    # A deployment the fence waited out moved Gene, and it explains every change (pair_check): this rollback
-    # changed nothing but its fence, so development goes back as it is (gene #93). The stop is journaled first,
-    # as the drain's is: if restoring stops, resume-old replays it. Any other change keeps the fence (exit 1).
-    resume_as_is
-    die "Gene moved during the fence; nothing was rolled back and $(resumed_as)"
-  fi
-  (( checked == 0 )) || exit 1
-  mark intent:restore  # From here it restores: a later stop is no longer one after only a fence (fenced_by_rollback).
+  pair_check || exit 1
   claim_embedded_owner
   log 'rollback: Fri first'
   restore_old_fri
@@ -1659,83 +1535,10 @@ accept_evals() {  # The eval rule kept a release whose suites had failures (know
   log "evals accepted: $EVALS_ACCEPTED"
 }
 
-development_masked() {
-  [[ $(systemctl is-enabled gene-worker 2>/dev/null || true) == masked &&
-     $(systemctl is-enabled gene-deployer 2>/dev/null || true) == masked ]]
-}
-
-development_ready() {
-  if development_masked; then
-    ! systemctl is-active -q gene-worker && ! systemctl is-active -q gene-deployer
-  else
-    systemctl is-active -q gene-worker && systemctl is-active -q gene-deployer
-  fi
-}
-
-resume_services() {  # gene_sha
-  if embedded; then  # An embedded batch never starts the worker or deployer.
-    w5_masked || die 'development units must be masked and inactive'
-    NOTE='maintainer releases only: worker and deployer remain masked and stopped'
-    log "$NOTE"
-    return
-  fi
-  if development_masked; then
-    development_ready || die 'masked development units are still running'
-    NOTE='maintainer releases only: worker and deployer remain masked and stopped'
-    log "$NOTE"
-    return
-  fi
-  systemctl start gene-worker gene-deployer || die 'the worker and deployer did not start'
-  systemctl is-active -q gene-worker || die 'gene-worker did not start'
-  systemctl is-active -q gene-deployer || die 'gene-deployer did not start'
-  local said rc=0
-  if owns_pause; then
-    said=$(unpause_if_ours) || rc=$?
-    case $rc in
-      0) mark done:unpause; log "$said" ;;
-      3) NOTE=$said; log "$said" ;;  # The log line and the exit message carry it too.
-      *) die "could not resume development: ${said:-no answer from the controller DB}" ;;
-    esac
-  elif said=$(pause_kept); then  # Someone else's pause stays, and is said the same way.
-    if [[ -n $said ]]; then NOTE=$said; log "$said"; fi
-  else
-    NOTE='development was left as it was, and whether it is still paused could not be read'
-    log "WARN: $NOTE"
-  fi
-  audit maintainer_services_resumed "$1"
-}
-resume_as_is() {  # After a fence that Gene may have moved under (a deployment landing during its wait): this
-  # batch changed nothing but the fence, so development goes back as it is, without the old-pair check. The
-  # stop is journaled before anything is restored: if restoring stops, resume-old replays it, at any hour.
-  local live
-  aborting || mark intent:abort
-  live=$(live_sha "$ROOT/release.env" GENE_RELEASE_SHA)
-  log "resuming development as it is, at Gene ${live:0:7}"
-  resume_services "$live"
-  mark resumed_old
-}
-aborting() {  # A stop after a fence whose restore hasn't finished
-  [[ -f $JOURNAL && $({ grep -x -e intent:abort -e resumed_old "$JOURNAL" || true; } | tail -n 1) == intent:abort ]]
-}
-as_is() {  # The batch's latest stop came after a fence, and no rollback has started since (intent:rollback): it
-  # stays as it is.
-  [[ -f $JOURNAL && $({ grep -x -e intent:abort -e intent:rollback "$JOURNAL" || true; } | tail -n 1) == intent:abort ]]
-}
-fenced_by_rollback() {  # Since development last resumed, rollback-gene has started (intent:rollback) and restored
-  # nothing (none of the restore lines below): at most it fenced. A batch that never resumed is mid-switch, and never counts.
-  [[ -f $JOURNAL ]] && awk '
-    $0 == "resumed" || $0 == "resumed_old" {resumed = 1; started = 0; restored = 0}
-    $0 == "intent:rollback" {started = 1}
-    $0 ~ /^(intent:restore|intent:fri_restore|fri_restored|done:downgrade|gene_rolled_back|fri_rolled_back)$/ {restored = 1}
-    END {exit !(resumed && started && !restored)}' "$JOURNAL"
-}
-gene_moved() {  # The live Gene isn't the old release: before a batch drains, only a deployment moves it
-  local live
-  live=$(live_sha "$ROOT/release.env" GENE_RELEASE_SHA)
-  [[ $live =~ ^[0-9a-f]{40}$ && $live != "$OLD_G" ]]
-}
-resumed_as() {  # How development came back, for an exit message
-  if [[ -n $NOTE ]]; then echo "$NOTE"; else echo 'development resumed as it was'; fi
+stay_masked() {  # A batch never starts the worker or deployer, and leaves development paused.
+  w5_masked || die 'development units must be masked and inactive'
+  NOTE='maintainer releases only: worker and deployer remain masked and stopped'
+  log "$NOTE"
 }
 
 write_result() {  # The deployer's receipt for this release; a repeat accepts the same receipt.
@@ -1781,7 +1584,7 @@ resume() {
   no_rollback
   if has resumed; then
     verify new any-work
-    development_ready || die 'resumed earlier, but development units do not match their mask state'
+    w5_masked || die 'development units must be masked and inactive'
     log 'already resumed'
     return
   fi
@@ -1789,9 +1592,9 @@ resume() {
     verify new
     mark intent:services
   else
-    verify new any-work  # Resumed units may already be running jobs.
+    verify new any-work
   fi
-  resume_services "$G"
+  stay_masked
   write_result
   mark resumed
   state
@@ -1801,16 +1604,6 @@ resume_old() {
   check_manifest
   w5_masked || die 'development units must be masked and inactive'
   touched || die "phase needs 'drained' first"  # A drain that timed out after pausing still resumes here.
-  # A stop after a fence whose restore didn't finish, or a batch that never drained and whose Gene a deployment
-  # has moved since: the old pair is gone, and the batch changed nothing but its fence. That includes
-  # rollback-gene's stop, so this comes before its own check.
-  if aborting; then resume_as_is; return; fi
-  if as_is; then  # A repeat once that stop is restored: still as it is, at the live Gene (gene #95).
-    log 'this batch already resumed development as it is; starting it again at the live Gene'
-    resume_services "$(live_sha "$ROOT/release.env" GENE_RELEASE_SHA)"
-    return
-  fi
-  if ! has drained && gene_moved; then resume_as_is; return; fi
   if has gene_attempted && ! has gene_rolled_back; then die 'a Gene switch was attempted; run rollback-gene first'; fi
   if ! has intent:services_old; then
     verify old
@@ -1818,8 +1611,8 @@ resume_old() {
   else
     verify old any-work
   fi
-  resume_services "$OLD_G"
-  mark resumed_old  # Every time: a later rollback's fence reads the latest resume (see fenced_by_rollback).
+  stay_masked
+  mark resumed_old
 }
 
 gene_unmoved() {  # A Fri-only rollback puts Fri back beside the Gene it left alone, so that Gene must still be live.
@@ -1847,17 +1640,13 @@ rollback_fri() {
   # actual state through the backup the fri phase took, so it is safe to repeat.
   gene_changes && die 'this release changes Gene; rollback-gene puts the old Fri back first'
   need fri_backup; check_manifest
-  aborting && die 'nothing was changed: an earlier rollback-fri stopped before it restored development, so run resume-old first'
   fri_pair_check
   gene_unmoved || die 'nothing was changed'
   fence
   lock_fri
   fri_pair_check  # The fence can wait for a deployment that lands a third Fri,
-  if ! gene_unmoved; then  # or a Gene release: development goes back as it was, with Fri untouched.
-    resume_as_is
-    die "Gene moved during the fence; Fri was not changed and $(resumed_as)"
-  fi
-  mark intent:rollback  # From here on, only a repeat of rollback-fri finishes it. Every run journals it (as_is).
+  gene_unmoved || die 'nothing was changed but the fence'  # or a Gene moved by hand.
+  mark intent:rollback  # From here on, only a repeat of rollback-fri finishes it.
   claim_embedded_owner
   restore_old_fri
   probe_fri "$OLD_F" "$(jget "$MANIFEST" old.fri.id)"
@@ -1997,7 +1786,7 @@ CRITICAL=${CRITICAL_FIX:-}
 [[ $CRITICAL =~ [^[:space:]] ]] || CRITICAL=''  # A blank reason is no reason.
 DRAINED=batch_drained  # The controller's audit action for a drained batch: maintenance.DRAINED holds claims for the day.
 STARTED_AT=$(date +%s 2>/dev/null || true)  # Instrumentation only: an unreadable clock never blocks recovery.
-RESTART_S='' REFUSED='' NOTE=''  # NOTE: why resume_services left development as it was
+RESTART_S='' REFUSED='' NOTE=''  # NOTE: said last and in the log line
 now_epoch() { TZ=UTC date +%s; }  # The window's clock; the offline tests shift only this call.
 window() {  # epoch: "open|closed <local date> <local time>"; fails on an unknown zone or clock
   python3 - "$1" "$WINDOW_OPENS" "$WINDOW_CLOSES" <<'PY'
@@ -2101,10 +1890,9 @@ PY
     *) echo "today's batches could not be read"; return 0 ;;
   esac
 }
-touched() { has drained || has intent:pause || has intent:abort; }  # This batch has fenced development, or begun to.
+touched() { has drained || has intent:pause; }  # This batch has fenced development, or begun to.
 safe_path() {  # What this batch may do outside the window, from its journal.
   if ! touched; then echo 'Production is untouched; start again in the next window.'
-  elif aborting; then echo 'Run resume-old: it resumes development as it is, without the old-pair check.'
   elif has resumed || has resumed_old; then echo 'This batch has resumed; cleanup waits for the next window.'
   elif latest evaluated; then echo 'Its evals passed: verify-off, then resume, run at any hour (or roll back).'
   elif latest evals_ran; then echo 'Its evals ran with failures: under the eval rule, accept-evals (EVALS_ACCEPTED=<why>), verify-off and resume, or roll back.'
@@ -2126,9 +1914,6 @@ gate() {
   esac
   if has resumed_old && [[ $PHASE =~ ^(drain|gene|fri|evals|resume)$ ]]; then
     refuse 'this batch already resumed the old release; a retry is a new batch (BATCH_ATTEMPT) in a later window'
-  fi
-  if aborting && [[ $PHASE =~ ^(drain|gene|fri|evals|resume)$ ]]; then
-    refuse 'this batch stopped after its fence and has not restored development yet; a retry is a new batch (BATCH_ATTEMPT) in a later window'
   fi
   if [[ -n $EXCEPTION ]]; then log "maintenance exception: $EXCEPTION"; return 0; fi
   window_open || refuse "outside the maintenance window $WINDOW, or the clock or zone is unknown"
@@ -2239,4 +2024,4 @@ case $PHASE in
   resume-old) resume_old ;;
   *) die "unknown phase $PHASE" ;;
 esac
-if [[ -n $NOTE ]]; then log "$NOTE"; fi  # Development left as the owner set it: the last thing said.
+if [[ -n $NOTE ]]; then log "$NOTE"; fi

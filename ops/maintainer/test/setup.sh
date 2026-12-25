@@ -49,7 +49,7 @@ json.dump({'images': images, 'containers': containers}, open(M+'/docker.json', '
 PY
 # A Fri install the real FriRelease accepts, masked units, the overlays and the private input
 mkdir -p "$R/data/fri-auth"; cp "$REPO/ops/fri-embedded.yml" "$REPO/ops/red-embedded.yml" "$R/source/ops/"
-touch "$MOCK/masked"; : > "$MOCK/units"
+touch "$MOCK/units" "$MOCK/enabled"
 echo FRI_WEB_SEARCH_ENABLED=true >> "$R/secrets/controller.env"
 grep '^GENE_RUNTIME_TOKEN=' "$R/secrets/controller.env" > "$R/secrets/runtime.env"
 printf 'GENE_GUILD_ID=444\nGENE_FRI_TOKEN=%s\n' "$(sed -n 's/^GENE_FRI_TOKEN=//p' "$R/secrets/controller.env")" > "$R/secrets/fri.env"

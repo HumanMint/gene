@@ -6,10 +6,10 @@
 DB=$BATCH_ROOT/data/controller/gene.sqlite3
 H=$(printf 'e%.0s' {1..40})
 release
-fenced() {  # the rollback stopped with development fenced and nothing resumed as it is
+fenced() {  # the rollback stopped with development fenced and nothing resumed
   units down
   [[ $(setting paused) == true ]] || fail 'development is not paused'
-  journal_lacks intent:abort
+  journal_lacks resumed_old
 }
 # A deployment in flight fails, and release.env is left naming another runtime image under the same Gene.
 deployment_in_flight job-1 "$H" "$G"

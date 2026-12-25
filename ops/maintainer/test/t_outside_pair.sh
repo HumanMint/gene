@@ -1,5 +1,6 @@
 # shellcheck shell=bash
-# Live state outside the recorded pair (a third Gene release appeared): rollback refuses and changes nothing.
+# Live state outside the recorded pair (a third Gene release appeared): rollback refuses and changes
+# nothing: Fri and Red keep running (docker.json).
 . "$(dirname "$0")/common.sh"
 prep
 run 0 gene 1

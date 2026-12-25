@@ -1283,7 +1283,8 @@ def test_persisted_fields_need_the_types_the_script_writes(batch_host, monkeypat
 
 JOURNALS = {
     'live': LIVE,
-    'aborted_restoring': LIVE + ['intent:abort'],  # rollback-fri found Gene moved, then its restore stopped
+    'untouched': ['baseline', 'staged', 'rehearsed'],
+    'aborted_restoring': LIVE + ['intent:abort'],  # an older script's rollback-fri found Gene moved, then its restore stopped
     'aborted_restored': LIVE + ['intent:abort', 'resumed_old'],
     'abort_again': ['baseline', 'intent:pause', 'drained', 'resumed_old', 'intent:abort'],
     'drain_aborting': ['baseline', 'staged', 'rehearsed', 'intent:pause', 'paused:7', 'intent:abort'],
@@ -1293,16 +1294,15 @@ JOURNALS = {
 
 
 @pytest.mark.parametrize('case', sorted(JOURNALS))
-def test_aborting_and_touched_match_the_release_script(tmp_path, case):
+def test_touched_matches_the_release_script_and_an_older_ones_stop_is_known(tmp_path, case):
     journal = tmp_path / 'journal'
     journal.write_bytes(b''.join(line.encode() + b'\n' for line in JOURNALS[case]))
     data = journal.read_bytes()
     lines = [line.decode('utf-8', 'surrogateescape') for line in data.split(b'\n')]
     record = {'marks': set(lines), 'lines': lines}
-    _, out = run_script(tmp_path, ['has', 'aborting', 'touched'],
-                        'if aborting; then echo aborting; fi; if touched; then echo touched; fi', {'JOURNAL': str(journal)})
-    assert ('aborting' in out.split()) == retention.aborting(record)
+    _, out = run_script(tmp_path, ['has', 'touched'], 'if touched; then echo touched; fi', {'JOURNAL': str(journal)})
     assert ('touched' in out.split()) == retention.touched(record)
+    assert retention.aborting(record) == (case in ('aborted_restoring', 'abort_again', 'drain_aborting'))
 
 
 def test_a_batch_stopped_after_its_fence_holds_retention_until_resume_old(batch_host):

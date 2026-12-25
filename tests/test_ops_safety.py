@@ -22,22 +22,22 @@ def test_embedded_archive_identity(tmp_path, commit):
     assert (result.returncode == 0) == (commit == 'a'*40)
 
 
-def test_masked_services_never_start_on_resume():
+@pytest.mark.parametrize('units, status', [('ActiveState=inactive UnitFileState=masked', 0),
+                                          ('ActiveState=active UnitFileState=masked', 90),
+                                          ('ActiveState=inactive UnitFileState=enabled', 90)])
+def test_resume_needs_masked_services_and_never_starts_one(units, status):
     text = SCRIPT.read_text()
-    functions = text[text.index('development_masked()'):text.index('write_result()')]
-    # Exercise the masked branch without any service, Docker or database access.
-    harness = '''
-log() { :; }
-die() { exit 90; }
-systemctl() {
+    functions = ''.join(text[text.index(name+'()'):].split('\n}\n')[0]+'\n}\n' for name in ('w5_masked', 'stay_masked'))
+    # Without any service, Docker or database access.
+    harness = f'''
+log() {{ :; }}
+die() {{ exit 90; }}
+systemctl() {{
   case $1 in
-    is-enabled) echo masked; return 1 ;;
-    is-active) return 3 ;;
-    *) echo unexpected-start; exit 91 ;;
+    show) echo {units} ;;
+    *) exit 91 ;;
   esac
-}
+}}
 '''
-    result = subprocess.run(['bash', '-c', harness+functions+'\nresume_services\ndevelopment_ready'],
-                            capture_output=True, text=True)
-    assert result.returncode == 0, result.stderr
-    assert 'unexpected-start' not in result.stdout
+    result = subprocess.run(['bash', '-c', harness+functions+'stay_masked'], capture_output=True, text=True)
+    assert result.returncode == status, result.stderr

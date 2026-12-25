@@ -5,7 +5,7 @@ from gene.fri_protocol import compatible, contract
 from gene.repair_policy import ACTOR
 from gene.requester_notices import claim, finish
 from gene.store import Conflict
-from tests.conftest import proposed
+from tests.controller import proposed
 from tests.test_api import headers
 from tests.test_repairs import payload, proposal, queued
 
@@ -190,7 +190,7 @@ def test_reports_from_member_dms_keep_their_dm_link(store):
 def test_a_feature_labelled_like_a_repair_does_not_qualify(store):
     job = store.request('123', '20', 'repair:123456', 'https://discord.com/channels/123/1/123456',
                         'Add a brand new command please')
-    from tests.conftest import request_reference
+    from gene.reviews import request_reference
     store.review_decision(job['id'], 'intake', request_reference(job), 'approve', 'owner')
     built = store.claim()
     store.finish_build(built['id'], built['lease'], {'sha': 'b'*40, 'base_sha': built['base_sha'],

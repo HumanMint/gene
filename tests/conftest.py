@@ -1,18 +1,15 @@
 import datetime as dt
+import itertools
 import os
 import subprocess
 import sys
-from pathlib import Path
 from tempfile import TemporaryDirectory
 from zoneinfo import ZoneInfo
 
+import discord
 import pytest
-from fastapi.testclient import TestClient
 
-from gene.api import create_app
-from gene.config import Settings
-from gene.reviews import request_reference
-from gene.store import Store
+from tests.controller import client, store  # noqa: F401 - fixtures; goes with Gene's own controller
 
 
 def pytest_cmdline_main(config):
@@ -66,42 +63,16 @@ def inside_maintenance_window(monkeypatch):
     monkeypatch.setattr('gene.maintenance.clock', inside_window)
 
 
-def ready_store(path):
-    """A controller database that can take jobs: a live release, a chosen model, development unpaused."""
-    result = Store(path)
-    result.bootstrap('a' * 40)
-    result.update_models([{'id': 'gpt-6-astra', 'name': 'GPT-6 Astra',
-                           'efforts': ['medium', 'high'], 'default_effort': 'medium'}])
-    result.select_model('gpt-6-astra', 'medium', 'owner')
-    result.set_paused(False, 'owner')
-    return result
+# Distinct synthetic events made in the same millisecond get distinct IDs, as Discord's own sequence bits do: two
+# sources sharing an ID are one message to Gene (its owner check refuses another member's press with it, #232).
+SEQUENCE = itertools.count(1)
 
 
-@pytest.fixture
-def store(tmp_path):
-    return ready_store(tmp_path / 'gene.sqlite3')
-
-
-@pytest.fixture
-def client(tmp_path):
-    settings = Settings(Path(tmp_path / 'api.sqlite3'), 'guild', 'owner',
-                        'runtime-' + 'x' * 32, 'worker-' + 'x' * 32, 'deploy-' + 'x' * 32,
-                        workshop_channel_id='workshop', fri_token='fri-' + 'x' * 32)
-    return TestClient(create_app(settings))
-
-
-def request(store, user='member', source='message-1'):
-    job = store.request('guild', user, source, 'https://discord.com/channels/1/2/3',
-                        'Add a useful feature for our server')
-    if job['state'] == 'awaiting_owner':
-        store.review_decision(job['id'], 'intake', request_reference(job), 'approve', 'owner')
-    return store.get(job['id'])
-
-
-def proposed(store, sha='b' * 40, source='message-1'):
-    request(store, source=source)
-    job = store.claim()
-    store.finish_build(job['id'], job['lease'], {
-        'sha': sha, 'base_sha': job['base_sha'], 'branch': 'codex/test',
-        'tests_passed': True, 'summary': 'A tested change'})
-    return store.get(job['id'])
+def control_body(**changes):
+    event_id = str(discord.utils.time_snowflake(dt.datetime.now(dt.timezone.utc))+next(SEQUENCE) % (1 << 22))
+    body = {'guild_id': '123', 'user_id': '20', 'channel_id': '1', 'conversation_id': 'public:1',
+            'source': {'kind': 'discord_message', 'id': event_id, 'user_id': '20', 'display_name': 'Nova',
+                       'channel_id': '1', 'guild_id': '123'},
+            'request_text': 'fri play Sad Machine', 'target_channel_id': '1',
+            'action': 'play', 'argument': 'Porter Robinson Sad Machine', 'revision': 0}
+    return {**body, **changes}

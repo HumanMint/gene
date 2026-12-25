@@ -12,14 +12,7 @@ combined() {  # gene fri: baseline to gene, one day after the last (a rolled-bac
   run 0 baseline 0; upload; for phase in stage rehearse drain gene; do run 0 "$phase" 0; done
 }
 combined "$NEW_G" "$F2"
-read -r base _ < "$MOCK/clock"; day=$(TZ=America/Los_Angeles /bin/date -d "@$base" +%F)
-at "${day}T07:29:00-07:00"
-cat > "$MOCK/on-docker" <<X
-#!/usr/bin/env bash
-[[ \$1 == run && \$* == *':/copy'* ]] || exit 1
-echo "\$(/bin/date -d ${day}T07:30:05-07:00 +%s) \$(/bin/date +%s)" > "$MOCK/clock"
-X
-chmod +x "$MOCK/on-docker"
+close_on docker '$1 == run && $* == *":/copy"*'
 stops=$(grep -c ' stop runtime' "$MOCK/docker.log")
 run 1 fri 0
 [[ -e $MOCK/on-docker.ran ]] || fail 'the backup never ran'

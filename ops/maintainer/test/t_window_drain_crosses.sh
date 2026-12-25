@@ -4,22 +4,8 @@
 . "$(dirname "$0")/common.sh"
 run 0 baseline 0; upload; run 0 stage 0; run 0 rehearse 0
 at 2026-10-28T07:29:00-07:00
-as_owner "$GENE_PY" - "$BATCH_ROOT/data/controller/gene.sqlite3" <<'PY'
-import sqlite3, sys, time
-with sqlite3.connect(sys.argv[1]) as db:
-    db.execute("INSERT INTO jobs(id,guild_id,user_id,source_id,source_url,body,state,created,updated) "
-               "VALUES ('job-b','444','1','src-b','','in flight','building',?,?)", (time.time(), time.time()))
-PY
-cat > "$MOCK/on-sleep" <<X
-#!/usr/bin/env bash
-# The job finishes, and by now it is past 07:30.
-setpriv --reuid=10001 --regid=10001 --clear-groups "$GENE_PY" -c '
-import sqlite3
-with sqlite3.connect("$BATCH_ROOT/data/controller/gene.sqlite3") as db:
-    db.execute("UPDATE jobs SET state=\"failed\" WHERE id=\"job-b\"")'
-echo "\$(/bin/date -d 2026-10-28T07:30:20-07:00 +%s) \$(/bin/date +%s)" > "$MOCK/clock"
-X
-chmod +x "$MOCK/on-sleep"
+job_in_flight job-b building
+on_sleep <<< 'job_fails job-b; at 2026-10-28T07:30:20-07:00'
 run 1 drain 2
 [[ -e $MOCK/on-sleep.ran ]] || fail 'the drain never waited'
 output_has 'the window closed during the drain'

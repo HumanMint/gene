@@ -5,21 +5,8 @@
 at 2026-10-28T07:20:00-07:00
 prep
 at 2026-10-28T07:29:00-07:00
-as_owner "$GENE_PY" - "$BATCH_ROOT/data/controller/gene.sqlite3" <<'PY'
-import sqlite3, sys, time
-with sqlite3.connect(sys.argv[1]) as db:
-    db.execute("INSERT INTO jobs(id,guild_id,user_id,source_id,source_url,body,state,created,updated) "
-               "VALUES ('job-g','444','1','src-g','','in flight','deploying',?,?)", (time.time(), time.time()))
-PY
-cat > "$MOCK/on-sleep" <<X
-#!/usr/bin/env bash
-setpriv --reuid=10001 --regid=10001 --clear-groups "$GENE_PY" -c '
-import sqlite3
-with sqlite3.connect("$BATCH_ROOT/data/controller/gene.sqlite3") as db:
-    db.execute("UPDATE jobs SET state=\"failed\" WHERE id=\"job-g\"")'
-echo "\$(/bin/date -d 2026-10-28T07:30:05-07:00 +%s) \$(/bin/date +%s)" > "$MOCK/clock"
-X
-chmod +x "$MOCK/on-sleep"
+job_in_flight job-g deploying
+on_sleep <<< 'job_fails job-g; at 2026-10-28T07:30:05-07:00'
 run 1 gene 2
 [[ -e $MOCK/on-sleep.ran ]] || fail 'the fence never waited'
 output_has 'the window closed before the Gene switch'

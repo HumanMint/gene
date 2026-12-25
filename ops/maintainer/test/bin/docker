@@ -8,7 +8,6 @@ give them. Anything this stub does not model is refused, not ignored.
 """
 import json, os, subprocess, sys, tempfile, time, uuid
 from datetime import datetime, timezone
-from pathlib import Path
 
 M, ROOT = os.environ['MOCK'], os.environ['BATCH_ROOT']
 GENE_PY, OLD_SRC, FRI_PY = os.environ['GENE_PY'], os.environ['OLD_SRC'], os.environ['FRI_PY']
@@ -82,15 +81,6 @@ def kill_batch_shell():
         pid = int(open(f'/proc/{pid}/stat').read().rsplit(')', 1)[1].split()[1])
     for shell in reversed(shells):  # the batch shell first, so nothing it runs next survives it
         os.kill(shell, 9)
-
-
-def w5_stand_in(kind):  # The Fri checkout lacks the embedded contract (embed.py): run a stand-in, and say so
-    fallback = not (Path(os.environ['FRI_REPO'])/'src/fri/state/embed.py').is_file()
-    open(M+'/w5-boundary.log', 'a').write(kind+(' fallback' if fallback else ' real')+'\n')
-    return fallback
-
-
-NOOP = 'import sqlite3, sys; sqlite3.connect(sys.argv[1]).execute("SELECT 1 FROM settings")'
 
 
 def run(rest):
@@ -178,8 +168,6 @@ def run(rest):
     if live and command[1:4] == ['-m', 'gene.fri_reply_checks', 'purge']:
         with open(M+'/purges', 'a') as out:
             out.write(' '.join(command)+'\n')
-    if tag.startswith('fri-runtime:') and command[1:2] == ['-c'] and 'fri.state.embed' in command[2] and w5_stand_in('rehearsal'):
-        argv = [GENE_PY, '-c', NOOP, env['GENE_DB']]
     result = as_user(user, argv, env, stdin=script.encode() if script is not None else None)
     if (os.environ.get('MOCK_KILL_AFTER_PAUSE') and script and "SET value='true' WHERE key='paused'" in script
             and not os.path.exists(M+'/killed-after-pause')):
@@ -228,7 +216,7 @@ def compose(rest):
             env = env_file(os.environ['FRI_EMBEDDED_ENV']) | {
                 'GENE_DB': ROOT+'/data/controller/gene.sqlite3', 'FRI_DATA': ROOT+'/data/fri',
                 'GENE_FRI_TOKEN': env_file(ROOT+'/secrets/fri.env')['GENE_FRI_TOKEN']}
-            command = [GENE_PY, '-c', NOOP, env['GENE_DB']] if w5_stand_in('live') else [FRI_PY, '-c',
+            command = [FRI_PY, '-c',
                 'from fri.state.api import create_app; from fri.state.embed import settings_from_env; create_app(settings_from_env())']
             owner = '%d:%d' % (os.stat(ROOT+'/data/controller').st_uid, os.stat(ROOT+'/data/controller').st_gid)
             if as_user(owner, command, env).returncode:

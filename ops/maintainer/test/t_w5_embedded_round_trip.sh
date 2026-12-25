@@ -1,6 +1,6 @@
 # shellcheck shell=bash
-# The embedded-controller switch end to end with the real FriRelease on a mock host (FRI_REPO is the Fri checkout under test;
-# without src/fri/state/embed.py a stand-in opens the database): forward, evals, close, rollback, then a window close.
+# The embedded-controller switch end to end with the real FriRelease on a mock host (FRI_REPO is the Fri checkout under
+# test): forward, evals, close, rollback, then a window close.
 export MOCK_W5=1 MOCK_OLD_G=G BATCH_TARGET_TOPOLOGY=embedded
 . "$(dirname "$0")/common.sh"
 DB=$BATCH_ROOT/data/controller/gene.sqlite3
@@ -21,8 +21,6 @@ forward() { prep; run 0 gene 0; run 0 fri 0; for step in staged rehearsed done:w
 
 inode=$(stat -c %i "$DB")
 forward
-want=real; [[ -f $FRI_REPO/src/fri/state/embed.py ]] || want=fallback
-[[ $(tr '\n' ' ' < "$MOCK/w5-boundary.log") == "rehearsal $want live $want " ]] || fail 'real/stand-in boundary differs from the checkout'
 awk '/fri.state.embed/ {a = NR} /from gene.api import create_app/ && a {b = NR} END {exit !(a && b > a)}' "$MOCK/docker.log" || fail 'rehearsal order'
 pinned embedded red
 awk '/^stop / {n++} /fri-embedded\.yml/ && / up / {exit !(n == 3)}' "$MOCK/docker.log" || fail 'Red, Fri and the controller must stop before embedded Fri starts'

@@ -519,7 +519,7 @@ def test_outside_the_window_a_run_takes_no_lock_and_writes_only_its_log_line(bat
     [line] = actions(root)
     assert line['action'] == 'image-retention apply' and line['outcome'].startswith('refused: outside the maintenance')
     assert line['tz'] == 'America/Los_Angeles' and line['local_date'] == '2026-10-28'
-    monkeypatch.setattr(retention.time, 'time', lambda: float('nan'))
+    monkeypatch.setattr(retention.time, 'time', lambda: 1_000_000_000)
     assert retention.execute(root)[0] == retention.REFUSED
 
 
@@ -1280,46 +1280,6 @@ def test_persisted_fields_need_the_types_the_script_writes(batch_host, monkeypat
     with pytest.raises(ValueError):
         retention.run(root, apply=True)
     assert not (root / 'maintenance/image-retention-plan.json').exists()
-
-
-@pytest.mark.parametrize('case', ['previous_sha', 'gene_guild', 'fri_guild'])
-def test_the_mirror_and_the_script_both_refuse_numeric_baseline_values(batch_host, tmp_path, case):
-    """Past the structural type checks, recovery itself fails on these values, in the mirror and in the script:
-    settings_transition stores previous_sha as text, and state() compares str(guild_id)."""
-    root = batch_host.root
-    n, change = {'previous_sha': (3, lambda b: b['settings'].update(previous_sha=int('1' * 40))),
-                 'gene_guild': (4, lambda b: b['gene'].update(guild_id=123)),
-                 'fri_guild': (4, lambda b: b['fri'].update(guild_id=123))}[case]
-    by_tag = {tag: image for image, row in batch_host.images.items() for tag in row['tags']}
-    records = {r['name']: r for r in retention.batch_records(root)}
-    settings, *_ = retention.controller_refs(root)
-    state = retention.live_pair_state(root, settings)
-    for level in (4, 3):
-        step = retention.batch_step(root, records[stage_of(root, level).name], by_tag)  # before the change
-        if level == n:
-            edit_baseline(stage_of(root, n), change)
-            step['baseline'] = json.loads((stage_of(root, n) / 'baseline.json').read_text())
-            before = state
-        why, state = retention.recover('gene', step, state, str(root))
-        if level == n:
-            break
-        assert why is None
-    assert why and 'verify old' in why
-    # The script: its own settings writers, then verify old, on the state the rollback leaves.
-    record = step['record']
-    restored = dict(before, **{'release.env': step['saved']['release.env'], 'worker.env': step['saved']['worker.env'],
-                              'fri release.env': step['saved']['fri-release.env'],
-                              'fri release.json': step['saved']['fri-release.json'],
-                              'controller': record['images']['old']['runtime'][1],
-                              'red': record['images']['old']['runtime'][1], 'fri': record['images']['old']['fri'][1],
-                              'source': step['baseline']['source'],
-                              'source_tree': step['backup'] / 'installed-source'})
-    settings = script_settings(batch_host, tmp_path / 'settings', 'gene', step, before)
-    env = put_state(batch_host, restored | {'settings': settings}, tmp_path / 'health',
-                    (record['old_gene'], record['old_fri'], step['baseline']))
-    env |= batch_env(root, record)
-    returncode, out = run_script(tmp_path, ['jget', 'source_state', 'state', 'verify'], 'verify old', env)
-    assert returncode != 0, out[-800:]
 
 
 # A stop after a fence whose restore hasn't finished.

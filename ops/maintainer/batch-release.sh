@@ -38,6 +38,7 @@ WAIT_WINDOW=${WAIT_WINDOW:-1800}
 # rollback removes it (downgrade_step has each command). Only a feature the old release lacks is removed:
 # the old release reads its own features' data correctly, and removing that would lose it.
 DOWNGRADE_MODULES=(gene.fri_reply_checks gene.profile_downgrade gene.fri_member_summary)
+SANDBOX=(--read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true)
 SWITCHING=0
 W5_OWNED=0  # 1 while this batch owns the embedded-controller topology (w5-owner.json)
 LIVE_TOPOLOGY=separate TOPOLOGY=separate  # embedded once the controller lives in Fri; TOPOLOGY: topology_state's word
@@ -182,8 +183,7 @@ db_py() {  # args: Python on stdin, as the DB owner, with only the controller da
     repair_sidecars
   fi
   owner=$(db_owner); image=$(db_image)
-  docker run -i --rm --network none --user "$owner" --read-only --tmpfs /tmp --cap-drop ALL \
-    --security-opt no-new-privileges:true "${mounts[@]}" "$image" python - "$@"
+  docker run -i --rm --network none --user "$owner" "${SANDBOX[@]}" "${mounts[@]}" "$image" python - "$@"
 }
 
 db_copy() {  # dir name: an online copy of the live DB at dir/name, made as the DB owner into a dir they own
@@ -191,8 +191,8 @@ db_copy() {  # dir name: an online copy of the live DB at dir/name, made as the 
   repair_sidecars
   owner=$(db_owner); image=$(db_image)
   [[ $(stat -c %u:%g "$1") == "$owner" ]] || die "$1 is not owned by the database owner"
-  docker run -i --rm --network none --user "$owner" --read-only --tmpfs /tmp --cap-drop ALL \
-    --security-opt no-new-privileges:true -v "$ROOT/data/controller:/data" -v "$1:/copy" "$image" python - "/copy/$2" <<'PY'
+  docker run -i --rm --network none --user "$owner" "${SANDBOX[@]}" \
+    -v "$ROOT/data/controller:/data" -v "$1:/copy" "$image" python - "/copy/$2" <<'PY'
 import sqlite3, sys
 src = sqlite3.connect('file:/data/gene.sqlite3?mode=ro', uri=True, timeout=30)
 dst = sqlite3.connect(sys.argv[1])
@@ -211,25 +211,20 @@ from_a, from_p, to_a, to_p, action = sys.argv[1:6]
 db = sqlite3.connect('/data/gene.sqlite3', timeout=30, isolation_level=None)
 keys = "SELECT key,value FROM settings WHERE key IN ('active_sha','previous_sha')"
 db.execute('BEGIN IMMEDIATE')
-try:
-    current = dict(db.execute(keys))
-    if current == {'active_sha': to_a, 'previous_sha': to_p}:
-        db.execute('ROLLBACK')
-        print('release settings already', current)
-        sys.exit(0)
-    if current != {'active_sha': from_a, 'previous_sha': from_p}:
-        raise SystemExit('unexpected release settings: '+repr(current))
-    for key, value, expected in (('previous_sha', to_p, from_p), ('active_sha', to_a, from_a)):
-        if db.execute('UPDATE settings SET value=? WHERE key=? AND value=?', (value, key, expected)).rowcount != 1:
-            raise SystemExit('setting not updated: '+key)
-    db.execute('INSERT INTO audit(at,actor,action,target,detail) VALUES (?,?,?,?,?)',
-               (time.time(), 'maintainer:claude', action, to_a,
-                'Chat-authorized batched maintainer release; from '+from_a))
-    db.execute('COMMIT')
-except BaseException:
-    if db.in_transaction:
-        db.execute('ROLLBACK')
-    raise
+current = dict(db.execute(keys))
+if current == {'active_sha': to_a, 'previous_sha': to_p}:
+    db.execute('ROLLBACK')
+    print('release settings already', current)
+    sys.exit(0)
+if current != {'active_sha': from_a, 'previous_sha': from_p}:
+    raise SystemExit('unexpected release settings: '+repr(current))
+for key, value, expected in (('previous_sha', to_p, from_p), ('active_sha', to_a, from_a)):
+    if db.execute('UPDATE settings SET value=? WHERE key=? AND value=?', (value, key, expected)).rowcount != 1:
+        raise SystemExit('setting not updated: '+key)
+db.execute('INSERT INTO audit(at,actor,action,target,detail) VALUES (?,?,?,?,?)',
+           (time.time(), 'maintainer:claude', action, to_a,
+            'Chat-authorized batched maintainer release; from '+from_a))
+db.execute('COMMIT')
 print('release settings recorded', dict(db.execute(keys)))
 PY
 }
@@ -243,21 +238,16 @@ pause_development() {  # The writes Store.set_paused makes, without needing the 
 import sqlite3, sys, time
 db = sqlite3.connect('/data/gene.sqlite3', timeout=30, isolation_level=None)
 db.execute('BEGIN IMMEDIATE')
-try:
-    row = db.execute("SELECT value FROM settings WHERE key='paused'").fetchone()
-    if row is None or row[0] not in ('true', 'false'):
-        raise SystemExit('unexpected paused setting: '+repr(row))
-    if row[0] == 'true':  # Paused since the fence looked: that pause is not this batch's.
-        db.execute('ROLLBACK')
-        sys.exit(3)
-    db.execute("UPDATE settings SET value='true' WHERE key='paused'")
-    audit = db.execute('INSERT INTO audit(at,actor,action,target,detail) VALUES (?,?,?,?,?)',
-                       (time.time(), 'maintainer:claude', 'pause', sys.argv[1], '')).lastrowid
-    db.execute('COMMIT')
-except BaseException:
-    if db.in_transaction:
-        db.execute('ROLLBACK')
-    raise
+row = db.execute("SELECT value FROM settings WHERE key='paused'").fetchone()
+if row is None or row[0] not in ('true', 'false'):
+    raise SystemExit('unexpected paused setting: '+repr(row))
+if row[0] == 'true':  # Paused since the fence looked: that pause is not this batch's.
+    db.execute('ROLLBACK')
+    sys.exit(3)
+db.execute("UPDATE settings SET value='true' WHERE key='paused'")
+audit = db.execute('INSERT INTO audit(at,actor,action,target,detail) VALUES (?,?,?,?,?)',
+                   (time.time(), 'maintainer:claude', 'pause', sys.argv[1], '')).lastrowid
+db.execute('COMMIT')
 print(audit)
 PY
   ) || rc=$?
@@ -476,53 +466,57 @@ print(which, 'release consistent')
 PY
 }
 
-pair_check() {  # Rollback only reconciles live states built from the recorded old and new releases.
-  python3 - "$(state)" "$MANIFEST" "$BASELINE" "$(backup_dir)" "$ROOT" "$FRI_ROOT" "$G" "$F" "$OLD_G" "$OLD_F" <<'PY'
+pair_check() {  # [fri]: rollback only reconciles live states built from the recorded old and new releases.
+  python3 - "$(state)" "$MANIFEST" "$BASELINE" "$(backup_dir)" "$ROOT" "$FRI_ROOT" "$G" "$F" "$OLD_G" "$OLD_F" "${1:-all}" <<'PY'
 import json, os, re, sys
 s, manifest, baseline = json.loads(sys.argv[1]), json.load(open(sys.argv[2])), json.load(open(sys.argv[3]))
-B, root, fri_root, G, F, OLD_G, OLD_F = sys.argv[4:11]
+B, root, fri_root, G, F, OLD_G, OLD_F, scope = sys.argv[4:12]
+gene, what = scope == 'all', 'state' if scope == 'all' else 'Fri'  # rollback-fri: only Fri's own checks
 def read(path):  # compared only, never printed: some of these hold secrets
     try:
         with open(path, 'rb') as handle:
             return handle.read()
     except FileNotFoundError:
         return None
-saved = {name: read(B+'/'+name) for name in ('release.env', 'worker.env', 'fri-release.env', 'fri-release.json')}
+saved = {name: read(B+'/'+name) for name in ('release.env', 'worker.env')*gene + ('fri-release.env', 'fri-release.json')}
 missing = [name for name, value in saved.items() if value is None]
-if missing or not os.path.isfile(B+'/db/controller.sqlite3'):
+if missing or gene and not os.path.isfile(B+'/db/controller.sqlite3'):
     sys.exit('the switch backup in '+B+' is incomplete: '+', '.join(missing or ['db/controller.sqlite3']))
-new_release = f'GENE_RELEASE_SHA={G}\nGENE_ROOT={root}\nGENE_RUNTIME_IMAGE=gene-runtime:{G}\n'.encode()
-new_worker = re.sub(rb'(?m)^GENE_WORKER_IMAGE=.*$', b'GENE_WORKER_IMAGE=gene-worker:'+G.encode(), saved['worker.env'])
 new_fri_env = saved['fri-release.env'].replace(OLD_F.encode(), F.encode())
 try:
     record = json.loads(read(fri_root+'/release.json') or b'null')
 except ValueError:
     record = None
 old, new = manifest['old'], manifest['new']
-gene_images = (old['runtime']['id'], new['runtime']['id'], 'none')
-controller_images = (old['fri']['id'], new['fri']['id'], 'none') if manifest.get('source_topology') == 'embedded' else gene_images
-active = (s['settings'].get('active_sha'), s['settings'].get('previous_sha'))
 checks = {
-    'release.env': read(root+'/release.env') in (saved['release.env'], new_release),
-    'worker.env': read(root+'/secrets/worker.env') in (saved['worker.env'], new_worker),
     'fri release.env': read(fri_root+'/release.env') in (saved['fri-release.env'], new_fri_env),
     'fri release.json': (read(fri_root+'/release.json') == saved['fri-release.json']
                          or (isinstance(record, dict) and record.get('sha') == F and record.get('previous') == OLD_F)),
-    'release settings': active in ((OLD_G, baseline['settings']['previous_sha']), (G, OLD_G)),
     'fri_active_sha': s['settings'].get('fri_active_sha') in (None, OLD_F, F),
-    'controller image': s['controller']['image'] in controller_images,
-    'red image': s['red']['image'] in gene_images,
     'fri image': s['fri_container']['image'] in (old['fri']['id'], new['fri']['id'], 'none'),
-    'source': (s['source'], os.path.isdir(B+'/installed-source')) in ((baseline['source'], False), (G, True), ('missing', True)),
 }
-if 'host_venv' in manifest:
-    current = root+'/venv'
-    saved_venv = B+'/installed-venv'
-    old_venv = manifest['old_host_venv']
-    checks['host venv'] = (
-        (os.path.realpath(current) == old_venv and os.path.exists(current))
-        or (os.path.realpath(current) == manifest['host_venv'] and os.path.exists(saved_venv))
-        or (not os.path.lexists(current) and os.path.exists(saved_venv)))
+if gene:
+    new_release = f'GENE_RELEASE_SHA={G}\nGENE_ROOT={root}\nGENE_RUNTIME_IMAGE=gene-runtime:{G}\n'.encode()
+    new_worker = re.sub(rb'(?m)^GENE_WORKER_IMAGE=.*$', b'GENE_WORKER_IMAGE=gene-worker:'+G.encode(), saved['worker.env'])
+    gene_images = (old['runtime']['id'], new['runtime']['id'], 'none')
+    controller_images = (old['fri']['id'], new['fri']['id'], 'none') if manifest.get('source_topology') == 'embedded' else gene_images
+    active = (s['settings'].get('active_sha'), s['settings'].get('previous_sha'))
+    checks |= {
+        'release.env': read(root+'/release.env') in (saved['release.env'], new_release),
+        'worker.env': read(root+'/secrets/worker.env') in (saved['worker.env'], new_worker),
+        'release settings': active in ((OLD_G, baseline['settings']['previous_sha']), (G, OLD_G)),
+        'controller image': s['controller']['image'] in controller_images,
+        'red image': s['red']['image'] in gene_images,
+        'source': (s['source'], os.path.isdir(B+'/installed-source')) in ((baseline['source'], False), (G, True), ('missing', True)),
+    }
+    if 'host_venv' in manifest:
+        current = root+'/venv'
+        saved_venv = B+'/installed-venv'
+        old_venv = manifest['old_host_venv']
+        checks['host venv'] = (
+            (os.path.realpath(current) == old_venv and os.path.exists(current))
+            or (os.path.realpath(current) == manifest['host_venv'] and os.path.exists(saved_venv))
+            or (not os.path.lexists(current) and os.path.exists(saved_venv)))
 bad = [k for k, v in checks.items() if not v]
 def fields(data):
     return dict(line.split('=', 1) for line in data.decode(errors='replace').splitlines() if '=' in line)
@@ -544,15 +538,16 @@ def deployed():  # The SHA a deployment moved Gene to from either recorded relea
     return None
 if bad:
     moved = deployed()
-    said = 'live state is outside the recorded old/new pair ('+', '.join(bad)+')'
+    said = f'live {what} is outside the recorded old/new pair ('+', '.join(bad)+')'
     if moved:  # 3: a deployment moved Gene, and nothing else changed
         print(said+': a deployment moved Gene to '+moved[:7]+'; nothing was changed', file=sys.stderr)
         sys.exit(3)
     print(said+'; reconcile by hand, nothing was changed', file=sys.stderr)
     sys.exit(1)
-print('live state is built from the recorded old and new releases')
+print(f'live {what} is built from the recorded old and new releases')
 PY
 }
+fri_pair_check() { pair_check fri; }
 
 probe_gene() {  # sha started_epoch image_id [controller_image_id]: 6 consecutive good 5 s samples within 180 s
   local deadline=$(( SECONDS + PROBE_WINDOW )) good=0 snapshot reason=''  # SECONDS: no clock read can fail
@@ -605,8 +600,6 @@ PY
       good=$(( good + 1 ))
       if (( good >= 4 )); then
         log "Fri healthy at $1"
-        python3 -c 'import json, sys; h = json.load(open(sys.argv[1]))
-print("  fri health keys:", sorted(h), "heartbeat keys:", sorted(h.get("agent_heartbeat") or {}))' "$FRI_HEALTH"
         return 0
       fi
     else
@@ -622,8 +615,8 @@ player_snapshot() {
   # The audio node's own counts from Lavalink's stats op. Lavalink 3.7 StatsCollector sums players
   # and playingPlayers over every connected client, so this probe session sees Red's players too.
   local config=$ROOT/secrets/audio.yml
-  docker run -i --rm --network "container:$AUDIO" --user "$(stat -c %u:%g "$config")" --read-only --tmpfs /tmp \
-    --cap-drop ALL --security-opt no-new-privileges:true -v "$config:/audio.yml:ro" "$(jget "$MANIFEST" old.runtime.id)" python - <<'PY'
+  docker run -i --rm --network "container:$AUDIO" --user "$(stat -c %u:%g "$config")" "${SANDBOX[@]}" \
+    -v "$config:/audio.yml:ro" "$(jget "$MANIFEST" old.runtime.id)" python - <<'PY'
 import asyncio, json, aiohttp, yaml
 config = yaml.safe_load(open('/audio.yml'))
 password = config['lavalink']['server']['password']
@@ -1096,8 +1089,7 @@ PYARCHIVE
   done
   open_for 'the isolated import checks'
   log 'isolated import checks'
-  local isolated=(forward_docker run --rm --network none --user 10001:10001 --read-only --tmpfs /tmp --cap-drop ALL
-                  --security-opt no-new-privileges:true)
+  local isolated=(forward_docker run --rm --network none --user 10001:10001 "${SANDBOX[@]}")
   if gene_changes; then
     "${isolated[@]}" "gene-runtime:$G" python -c 'import gene.api, gene.store, gene.runtime, gene.fri_release, gene.fri_reply_checks, gene.deploy, gene.provenance_downgrade; print("gene imports ok")'
     "${isolated[@]}" "gene-worker:$G" codex --version
@@ -1140,8 +1132,7 @@ w5_rehearse() {  # [steady]: the core opens a copy of the live DB (and its outsi
   owner=$(db_owner)
   install -d -m 700 -o "${owner%:*}" -g "${owner#*:}" "$test"
   db_copy "$test" forward.sqlite3
-  run=(forward_docker run --rm --network none --user "$owner" --read-only --tmpfs /tmp --cap-drop ALL
-       --security-opt no-new-privileges:true -v "$test:/controller-data")
+  run=(forward_docker run --rm --network none --user "$owner" "${SANDBOX[@]}" -v "$test:/controller-data")
   env=(-e GENE_DB=/controller-data/forward.sqlite3 -e FRI_DATA=/data
     -e GENE_RUNTIME_TOKEN=synthetic-runtime-token-0000000000000000 -e GENE_FRI_TOKEN=synthetic-fri-token-0000000000000000000000
     -e GENE_GUILD_ID=444 -e GENE_OWNER_ID=555)
@@ -1938,7 +1929,15 @@ PY
 }
 
 verify_off() {
-  verify_off_check
+  db_py <<'PY'
+import json, sqlite3
+with sqlite3.connect('file:/data/gene.sqlite3?mode=ro', uri=True, timeout=30) as db:
+    row = db.execute("SELECT json_extract(value,'$.reply_check_enabled') FROM agent_state WHERE key='config'").fetchone()
+    runs = db.execute('SELECT count(*) FROM fri_reply_check_runs').fetchone()[0]
+print(json.dumps({'reply_check_enabled': row[0] if row else None, 'reply_check_runs': runs}))
+if (row and row[0]) or runs:
+    raise SystemExit('reply checks are not off')
+PY
   if [[ -d $STAGE ]]; then
     if [[ $W5_OWNED == 1 || $LIVE_TOPOLOGY == embedded ]]; then mark verified_off; else has verified_off || mark verified_off; fi  # embedded: after the latest decision
   fi
@@ -1949,18 +1948,6 @@ accept_evals() {  # The eval rule kept a release whose suites had failures (know
   [[ -n ${EVALS_ACCEPTED:-} ]] || die 'set EVALS_ACCEPTED to why the eval rule keeps this release'
   latest evaluated || mark evaluated
   log "evals accepted: $EVALS_ACCEPTED"
-}
-
-verify_off_check() {
-  db_py <<'PY'
-import json, sqlite3
-with sqlite3.connect('file:/data/gene.sqlite3?mode=ro', uri=True, timeout=30) as db:
-    row = db.execute("SELECT json_extract(value,'$.reply_check_enabled') FROM agent_state WHERE key='config'").fetchone()
-    runs = db.execute('SELECT count(*) FROM fri_reply_check_runs').fetchone()[0]
-print(json.dumps({'reply_check_enabled': row[0] if row else None, 'reply_check_runs': runs}))
-if (row and row[0]) or runs:
-    raise SystemExit('reply checks are not off')
-PY
 }
 
 development_masked() {
@@ -2126,38 +2113,6 @@ resume_old() {
   fi
   resume_services "$OLD_G"
   mark resumed_old  # Every time: a later rollback's fence reads the latest resume (see fenced_by_rollback).
-}
-
-fri_pair_check() {  # rollback-fri only reconciles a live Fri built from the recorded old and new releases.
-  python3 - "$(state)" "$MANIFEST" "$(backup_dir)" "$FRI_ROOT" "$F" "$OLD_F" <<'PY'
-import json, sys
-s, manifest = json.loads(sys.argv[1]), json.load(open(sys.argv[2]))
-B, fri_root, F, OLD_F = sys.argv[3:7]
-def read(path):  # compared only, never printed
-    try:
-        with open(path, 'rb') as handle:
-            return handle.read()
-    except FileNotFoundError:
-        return None
-saved = {name: read(B+'/'+name) for name in ('fri-release.env', 'fri-release.json')}
-if None in saved.values():
-    sys.exit('the Fri backup in '+B+' is incomplete')
-try:
-    record = json.loads(read(fri_root+'/release.json') or b'null')
-except ValueError:
-    record = None
-checks = {
-    'fri release.env': read(fri_root+'/release.env') in (saved['fri-release.env'], saved['fri-release.env'].replace(OLD_F.encode(), F.encode())),
-    'fri release.json': (read(fri_root+'/release.json') == saved['fri-release.json']
-                         or (isinstance(record, dict) and record.get('sha') == F and record.get('previous') == OLD_F)),
-    'fri_active_sha': s['settings'].get('fri_active_sha') in (None, OLD_F, F),
-    'fri image': s['fri_container']['image'] in (manifest['old']['fri']['id'], manifest['new']['fri']['id'], 'none'),
-}
-bad = [k for k, v in checks.items() if not v]
-if bad:
-    sys.exit('live Fri is outside the recorded old/new pair ('+', '.join(bad)+'); reconcile by hand, nothing was changed')
-print('live Fri is built from the recorded old and new releases')
-PY
 }
 
 gene_unmoved() {  # A Fri-only rollback puts Fri back beside the Gene it left alone, so that Gene must still be live.
@@ -2484,7 +2439,6 @@ since() {  # epoch: seconds from then to now, or nothing when either clock read 
   now=$(date +%s 2>/dev/null) || return 0
   if [[ $1 =~ ^[0-9]+$ && $now =~ ^[0-9]+$ ]]; then echo $(( now - $1 )); fi
 }
-elapsed() { since "$STARTED_AT"; }
 log_action() {  # rc: this command's line in the production-action log; it never changes the outcome
   trap - ERR; set +e
   local rc=$1 outcome=ok
@@ -2492,7 +2446,7 @@ log_action() {  # rc: this command's line in the production-action log; it never
   if [[ -n $REFUSED ]]; then outcome="refused: $REFUSED"; elif (( rc )); then outcome="failed: exit $rc"; fi
   python3 - "$ACTIONS" "$(now_epoch)" "$PHASE" "$(basename "$STAGE")" "$BEFORE_G" "$BEFORE_F" \
     "$(live_sha "$ROOT/release.env" GENE_RELEASE_SHA)" "$(live_sha "$FRI_ROOT/release.env" FRI_RELEASE_SHA)" \
-    "$(elapsed)" "$RESTART_S" "$outcome" "$EXCEPTION${CRITICAL:+${EXCEPTION:+; }critical fix: $CRITICAL}" "${SUDO_USER:-$(id -un)}" \
+    "$(since "$STARTED_AT")" "$RESTART_S" "$outcome" "$EXCEPTION${CRITICAL:+${EXCEPTION:+; }critical fix: $CRITICAL}" "${SUDO_USER:-$(id -un)}" \
     "${BATCH_TRIGGER:-maintainer}" "$G" "$F" "$NOTE" <<'PY' || echo 'WARN: the production-action log was not written' >&2
 import datetime as dt, fcntl, json, os, sys
 (path, now, phase, stage, before_g, before_f, after_g, after_f, duration, restart, outcome, exception, actor,

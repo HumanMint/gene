@@ -44,7 +44,7 @@ echo '{"sha": "$(printf 'f%.0s' {1..40})", "previous": "$OLD_F"}' > "$BATCH_FRI_
 X
 run 1 rollback-gene 3
 [[ -e $MOCK/on-sleep.ran ]] || fail 'the deployment never finished during the fence'
-output_has 'outside the recorded old/new pair (release.env, fri release.json, release settings); reconcile by hand'
+output_has 'outside the recorded old/new pair (fri release.json, release.env, release settings); reconcile by hand'
 fenced
 cat "$MOCK/fri-record" > "$BATCH_FRI_ROOT/release.json"  # The operator puts the Fri record back.
 run 1 rollback-gene 3

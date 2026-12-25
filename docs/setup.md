@@ -113,7 +113,8 @@ For coding jobs, once the steps above are done:
    configuration. Never disable host key checking.
 2. Build `ops/Dockerfile` target `worker` as `gene-worker:bootstrap`, the tag `install_host.py`
    writes to `worker.env`.
-3. Sign in with `sudo -u gene-coder env CODEX_HOME=/srv/gene/codex
+3. Create the `gene-coder` account, `/srv/gene/codex` owned by it, and the pinned Codex CLI under
+   `/srv/gene/tools`; the installer does none of this. Sign in with `sudo -u gene-coder env CODEX_HOME=/srv/gene/codex
    /srv/gene/tools/node_modules/.bin/codex login --device-auth`. Never copy or display another
    machine's auth cache. Keep the refreshed cache between jobs.
 4. Enable the `gene-worker` and `gene-deployer` systemd units after checks pass. New jobs start

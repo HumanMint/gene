@@ -6,8 +6,8 @@
 > `GENE_CONTROLLER_URL=http://embedded-controller:8787`. `gene-worker.service` and
 > `gene-deployer.service` are masked. The cutover to this topology, and its rollback, run
 > through `ops/maintainer/batch-release.sh` with `BATCH_TARGET_TOPOLOGY=embedded`. Image
-> retention, audio, the download relay, the Red playback adapter and recovery below are live;
-> the rest is the historical separate-controller runbook, for the `v1.0.9` rollback topology.
+> retention, audio, the download relay, the Red playback adapter, maintainer releases, recovery and
+> privacy below are live; the rest is the historical separate-controller runbook, for the `v1.0.9` rollback topology.
 
 For a new installation, start with [setup](setup.md). Fri runs from
 [its own repository](https://github.com/HumanMint/fri).
@@ -108,7 +108,7 @@ docker compose --env-file /srv/gene/audio-release.env \
 `GENE_AUDIO_SHA` pins that project independently of feature releases. Its node joins the
 existing private `gene_default` network as `gene-audio`; no host/public port is published.
 The resolver shares the node's network namespace and listens on port 2334 of that private
-network (`GENE_RESOLVER_BIND=0.0.0.0`). Both containers
+network: set `GENE_RESOLVER_BIND=0.0.0.0` in `audio-resolver.env`. Both containers
 share only the dedicated media volume (read-only for Java). The node's password and
 resolver token are separate; the Mac relay has another token.
 

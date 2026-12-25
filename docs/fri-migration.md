@@ -334,7 +334,7 @@ the previous compatible independent image. A failed recovery needs maintainer at
 Rolling back Fri alone needs no cleanup: the newer controller keeps enforcing
 provenance on everything already saved.
 
-Rolling the controller back below `member-profiles` also needs one step, because an older
+Rolling the controller back below `member-profiles` needs one step, because an older
 controller can neither show nor edit profile notes. With the controller stopped and backed up,
 run this from the current release, in the controller's environment (it reads `FRI_CHANNEL_IDS`
 and `FRI_HISTORY_CHANNEL_IDS`; `--channels 1,2,3` adds more), before starting the older controller:

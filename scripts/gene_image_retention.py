@@ -46,6 +46,7 @@ W5_FILES = ('gene_compose', 'fri_compose', 'gene_env', 'fri_env', 'fri_record', 
 TOPOLOGIES = (('separate', 'separate'), ('separate', 'embedded'), ('embedded', 'embedded'))  # (source, target); never back
 BACKUP_FILES = ('release.env', 'worker.env', 'fri-release.env', 'fri-release.json', 'db/controller.sqlite3',
                 'installed-source/ops/compose.yml', 'installed-source/ops/fri-compose.yml')
+GENE_PINS, FRI_PINS = ('GENE_RELEASE_SHA', 'GENE_RUNTIME_IMAGE'), ('FRI_RELEASE_SHA', 'FRI_RUNTIME_IMAGE')
 SAVED_GENE = ('release.env', 'worker.env', 'fri-release.env', 'fri-release.json')  # what rollback-gene restores
 SAVED_FRI = ('fri-release.env', 'fri-release.json')  # what rollback-fri restores
 DOWNGRADES = re.compile(r'(?:gene\.[a-z_]+(?: gene\.[a-z_]+)*)?')
@@ -71,7 +72,7 @@ RELEASE = RELEASE if SHA.fullmatch(RELEASE) else None
 CONTAINER = 'used by a container (running or stopped)'
 CURRENT = 'current Gene release (pins or a running service)'
 ROLLBACK = 'rollback release'
-RECENT = 'recent batch release (batch cleanup keeps these)'
+RECENT = 'recent batch release'
 UNFINISHED = 'unfinished batch release'
 FRI_LIVE = 'live Fri release'
 PENDING = 'tagged with the current, previous, a rollback or a pending release SHA'
@@ -416,27 +417,34 @@ def batch_evidence(root, record, by_tag):
         release, workers = (backup / 'release.env').read_bytes(), (backup / 'worker.env').read_bytes()
     except OSError:
         return []
-    if (gene_pins(release) != {'GENE_RELEASE_SHA': old_gene, 'GENE_RUNTIME_IMAGE': old['runtime'][0]}
+    if (pins(release, *GENE_PINS) != {'GENE_RELEASE_SHA': old_gene, 'GENE_RUNTIME_IMAGE': old['runtime'][0]}
             or worker_pin(workers, old_gene) != old['worker'][0]):
         return []
     return [old['runtime'][0], old['worker'][0]]
 
 
-def batch_step(root, record, by_tag):
-    """One batch as a complete rollback level: everything its rollback-gene and resume-old read.
+def intact(record, marks, by_tag, incomplete):
+    """What any rollback needs of its record: the old pair, the journal's marks and every image still under its tag."""
+    if not record['old_pair']:
+        # batch-release.sh reads OLD_G and OLD_F from the manifest; only the older script it came from could roll it back.
+        raise incomplete('its manifest names no old pair, so this batch-release.sh cannot roll it back')
+    missing = sorted(marks - record['marks'])
+    if missing:
+        raise incomplete('its journal has no ' + ', '.join(missing))
+    # check_manifest: every recorded tag still names the exact recorded image.
+    for kind in ('old', 'new'):
+        for role, (tag, iid) in sorted(record['images'][kind].items()):
+            if by_tag.get(tag) != iid:
+                raise incomplete(f'{kind} {role} image {tag} is missing or changed')
 
-    Returns its old Fri and the previous_sha its rollback restores from baseline.json.
-    """
+
+def batch_step(root, record, by_tag):
+    """One batch as a complete rollback level: everything its rollback-gene and resume-old read."""
     name, old, new = record['name'], record['images']['old'], record['images']['new']
 
     def incomplete(why):
         return ValueError(f'Batch {name} is not a complete rollback configuration: {why}')
-    if not record['old_pair']:
-        # batch-release.sh reads OLD_G and OLD_F from the manifest; only the older script it came from could roll it back.
-        raise incomplete('its manifest names no old pair, so this batch-release.sh cannot roll it back')
-    missing = sorted(LEVEL_MARKS - record['marks'])
-    if missing:
-        raise incomplete('its journal has no ' + ', '.join(missing))
+    intact(record, LEVEL_MARKS, by_tag, incomplete)
     if not isinstance(record['downgrades'], str) or not DOWNGRADES.fullmatch(record['downgrades']):
         raise incomplete('its manifest records no downgrades list')
     unknown = sorted(set(record['downgrades'].split()) - DOWNGRADE_STEPS)
@@ -444,11 +452,6 @@ def batch_step(root, record, by_tag):
         raise incomplete('downgrade_step has no step for ' + ', '.join(unknown))
     if new['runtime'][0] != 'gene-runtime:' + record['gene'] or new['worker'][0] != 'gene-worker:' + record['gene']:
         raise incomplete('its new Gene images are not tagged with its release')
-    # check_manifest: every recorded tag still names the exact recorded image.
-    for kind, entries in (('old', old), ('new', new)):
-        for role, (tag, iid) in sorted(entries.items()):
-            if by_tag.get(tag) != iid:
-                raise incomplete(f'{kind} {role} image {tag} is missing or changed')
     baseline = baseline_of(root, record, incomplete)
     backup = switch_backup(root, record)
     if backup is None:
@@ -478,20 +481,12 @@ def fri_step(root, record, by_tag, restores, source, gene_images, w5_owner=None,
 
     def incomplete(why):
         return ValueError(f'Batch {name} is not a complete Fri-only rollback: {why}')
-    if not record['old_pair']:
-        raise incomplete('its manifest names no old pair, so this batch-release.sh cannot roll it back')
-    missing = sorted((W5_MARKS if record['w5_cutover'] else FRI_ONLY_MARKS) - record['marks'])
-    if missing:
-        raise incomplete('its journal has no ' + ', '.join(missing))
+    intact(record, W5_MARKS if record['w5_cutover'] else FRI_ONLY_MARKS, by_tag, incomplete)
     if (record['fri'] == record['old_fri'] or new['runtime'] != old['runtime'] or new['worker'] != old['worker']
             or new['fri'] != ('fri-runtime:' + record['fri'], new['fri'][1])):
         raise incomplete('its images are not a Fri-only release')
     if gene_images is not None and (old['runtime'], old['worker']) != gene_images:
         raise incomplete('its Gene images are not the ones the Gene release it sits on put in service')
-    for kind, entries in (('old', old), ('new', new)):
-        for role, (tag, iid) in sorted(entries.items()):
-            if by_tag.get(tag) != iid:
-                raise incomplete(f'{kind} {role} image {tag} is missing or changed')
     baseline = baseline_of(root, record, incomplete)
     if baseline['settings']['previous_sha'] != restores:
         raise incomplete(f"its baseline.json previous_sha {baseline['settings']['previous_sha']} is not the Gene "
@@ -569,16 +564,10 @@ def source_state(tree):
     return 'unmarked' if tree.is_dir() else 'missing'
 
 
-def gene_pins(data):
-    """state()'s gene_env from release.env bytes, or None where state() itself would fail on them."""
+def pins(data, *keys):
+    """state()'s gene_env or fri_env from release.env bytes, or None where state() itself would fail on them."""
     values = release_values(data)
-    return None if values is None else {key: values.get(key) for key in ('GENE_RELEASE_SHA', 'GENE_RUNTIME_IMAGE')}
-
-
-def fri_pins(data):
-    """state()'s fri_env from Fri's release.env bytes, or None where state() itself would fail on them."""
-    values = release_values(data)
-    return None if values is None else {key: values.get(key) for key in ('FRI_RELEASE_SHA', 'FRI_RUNTIME_IMAGE')}
+    return None if values is None else {key: values.get(key) for key in keys}
 
 
 def worker_pin(data, *shas):
@@ -636,7 +625,7 @@ def pair_mirror(kind, step, state, root_text):
     else:
         checks |= {
             'active_sha': settings.get('active_sha') == G,
-            'release.env': gene_pins(state['release.env']) == {'GENE_RELEASE_SHA': G, 'GENE_RUNTIME_IMAGE': old['runtime'][0]},
+            'release.env': pins(state['release.env'], *GENE_PINS) == {'GENE_RELEASE_SHA': G, 'GENE_RUNTIME_IMAGE': old['runtime'][0]},
             'worker_pin': worker_pin(state['worker.env'], G, OLD_G) == old['worker'][0],
             'source': state['source'] == baseline['source'],
             'controller_image': embedded or state['controller'] == old['runtime'][1],
@@ -681,8 +670,7 @@ def restore_source(step, state):
             failing.append('installed-source has a symlink that would change meaning when moved')
         tree = installed
     source = source_state(tree)
-    # [[ $(source_state) == "$(jget "$BASELINE" source)" ]]: jget's print loses trailing newlines and NULs too.
-    if source != str(baseline['source']).replace('\0', '').rstrip('\n'):
+    if source != baseline['source']:
         failing.append('old source not in place')
     return failing, source, tree
 
@@ -696,11 +684,6 @@ def json_record(data):
     return value if isinstance(value, dict) else None
 
 
-def shell_text(value):
-    """What $(jget …) yields for a JSON value: print()'s text, less NUL bytes and trailing newlines."""
-    return str(value).replace('\0', '').rstrip('\n')
-
-
 def verify_mirror(step, state):
     """The record checks of verify old, which ends rollback-gene, rollback-fri and resume-old, on the state the
     rollback leaves, read as state() reads it. Health and idleness are the live release's own."""
@@ -711,18 +694,16 @@ def verify_mirror(step, state):
         'controller_image': state['controller'] == old['runtime'][1] if record['source_topology'] == 'separate'
                             else state['fri'] == old['fri'][1],
         'red_image': state['red'] == old['runtime'][1], 'fri_image': state['fri'] == old['fri'][1],
-        'gene_env': gene_pins(state['release.env'])
+        'gene_env': pins(state['release.env'], *GENE_PINS)
                     == {'GENE_RELEASE_SHA': record['old_gene'], 'GENE_RUNTIME_IMAGE': old['runtime'][0]},
         'worker_pin': worker_pin(state['worker.env'], record['gene'], record['old_gene']) == old['worker'][0],
         'source': state['source'] == baseline['source'],
-        'fri_env': fri_pins(state['fri release.env']) == {'FRI_RELEASE_SHA': record['old_fri'],
-                                                          'FRI_RUNTIME_IMAGE': old['fri'][0]},
+        'fri_env': pins(state['fri release.env'], *FRI_PINS)
+                   == {'FRI_RELEASE_SHA': record['old_fri'], 'FRI_RUNTIME_IMAGE': old['fri'][0]},
         'fri_record': fri_record is not None and fri_record.get('sha') == record['old_fri'],
         'release_settings': (settings.get('active_sha'), settings.get('previous_sha'))
                             == (record['old_gene'], baseline['settings']['previous_sha']),
-        'fri_active_sha': settings.get('fri_active_sha') in (record['old_fri'], baseline['settings'].get('fri_active_sha')),
-        # The baseline half of gene_health and fri_health: only values of the type state() reports can match.
-        'gene_health': baseline_health(baseline, 'gene'), 'fri_health': baseline_health(baseline, 'fri')}
+        'fri_active_sha': settings.get('fri_active_sha') in (record['old_fri'], baseline['settings'].get('fri_active_sha'))}
     return [name for name, passed in checks.items() if not passed]
 
 
@@ -750,8 +731,7 @@ def recover(kind, step, state, root_text):
         if failing:
             return f"its {what} would stop restoring the source ({', '.join(failing)})", None
         state.update(source=source, source_tree=tree)
-        # prev=$(jget "$BASELINE" settings.previous_sha), then settings_transition stores that text.
-        state['settings'].update(active_sha=record['old_gene'], previous_sha=shell_text(baseline['settings']['previous_sha']))
+        state['settings'].update(active_sha=record['old_gene'], previous_sha=baseline['settings']['previous_sha'])
     failing = verify_mirror(step, state)
     if failing:
         return f"its {what} would stop at verify old ({', '.join(failing)})", None
@@ -890,7 +870,6 @@ def snapshot(root, policy):
         if record['target_topology'] != topology[0]:
             raise ValueError(f"Batch {record['name']} ends {record['target_topology']}, but the release after it began {topology[0]}")
         topology[0] = record['source_topology']
-    # The images batch-release.sh cleanup keeps, so the two tools never disagree about a rollback.
     resumed = sorted((r for r in records if 'resumed' in r['words']), key=lambda r: r['at'], reverse=True)
     for reason, chosen in ((RECENT, resumed[:KEEP_RELEASES]), (UNFINISHED, [r for r in records if unfinished(r)])):
         for record in chosen:
@@ -1516,14 +1495,10 @@ def summary(result):
 
 
 def stamp(now):
-    """A record's time: local with its zone, else UTC. An unreadable clock falls back to the system's."""
+    """A record's time: local with its zone, else UTC."""
     moment = local(now)
     if moment is None:
-        try:
-            moment = dt.datetime.fromtimestamp(now, dt.timezone.utc)
-        except (ValueError, OverflowError, OSError):
-            moment = dt.datetime.now(dt.timezone.utc)
-        return {'at': moment.isoformat(), 'epoch': now if math.isfinite(now) else None,
+        return {'at': dt.datetime.fromtimestamp(now, dt.timezone.utc).isoformat(), 'epoch': now,
                 'tz': 'UTC (zone unavailable)'}
     return {'at': moment.isoformat(), 'epoch': now, 'tz': ZONE}
 

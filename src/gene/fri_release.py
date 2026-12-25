@@ -385,12 +385,10 @@ class FriRelease:
         with sqlite3.connect(self.db, timeout=30) as db:
             db.execute('INSERT INTO audit(at,actor,action,target,detail) VALUES (?,?,?,?,?)',
                 (time.time(), 'maintainer:codex', 'fri_release', sha, outcome))
-            if outcome == 'deployed':
+            active = sha if outcome == 'deployed' else rollback_to
+            if active:
                 db.execute('INSERT INTO settings VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
-                           ('fri_active_sha', sha))
-            elif rollback_to:
-                db.execute('INSERT INTO settings VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
-                           ('fri_active_sha', rollback_to))
+                           ('fri_active_sha', active))
             else:
                 db.execute("DELETE FROM settings WHERE key='fri_active_sha'")
 
@@ -445,9 +443,7 @@ class FriRelease:
             legacy_sha = health['sha']
         if not self.permitted():
             raise RuntimeError('The maintenance window closed before the Fri switch; nothing was changed')
-        stopped = False
         try:
-            stopped = True  # Even a partially failed stop needs recovery.
             if before:
                 self.compose('stop', 'runtime')
             elif legacy:
@@ -472,24 +468,22 @@ class FriRelease:
                 'legacy_sha': legacy_sha, 'backup': str(backup), 'at': time.time()})
             return {'sha': sha, 'backup': str(backup), 'success': True}
         except BaseException:
-            recovered = not stopped
-            if stopped:
-                # Stop a possibly started new singleton before starting the previous one.
-                with contextlib.suppress(Exception):
-                    self.compose('stop', 'runtime')
-                restored = time.time()
-                if old_env:
-                    self.write(self.env, old_env)
-                    self.compose('up', '-d', '--no-deps', '--force-recreate', 'runtime')
-                    recovered = self.healthy(before['sha'], restored)
-                elif legacy:
-                    self.env.unlink(missing_ok=True)
-                    self.run(['docker', 'update', '--restart=unless-stopped', legacy])
-                    self.run(['docker', 'start', legacy])
-                    recovered = self.healthy(legacy_sha, restored, legacy)
-                else:
-                    self.env.unlink(missing_ok=True)
-                    recovered = True  # First installation had no bot to restore.
+            # Even a partly failed stop needs recovery. Stop a possibly started new singleton before starting the old one.
+            with contextlib.suppress(Exception):
+                self.compose('stop', 'runtime')
+            restored = time.time()
+            if old_env:
+                self.write(self.env, old_env)
+                self.compose('up', '-d', '--no-deps', '--force-recreate', 'runtime')
+                recovered = self.healthy(before['sha'], restored)
+            elif legacy:
+                self.env.unlink(missing_ok=True)
+                self.run(['docker', 'update', '--restart=unless-stopped', legacy])
+                self.run(['docker', 'start', legacy])
+                recovered = self.healthy(legacy_sha, restored, legacy)
+            else:
+                self.env.unlink(missing_ok=True)
+                recovered = True  # First installation had no bot to restore.
             self.audit(sha, 'failed; current state preserved; recovered='+str(recovered),
                        rollback_to=before['sha'] if before else None)
             private_json(backup/'failure.json', {'recovered': recovered, 'state_restored': False})

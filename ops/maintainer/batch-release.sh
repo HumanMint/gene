@@ -1461,8 +1461,7 @@ w5_verified_off() {  # verify-off came after the latest eval decision
 }
 
 restore_old_fri() {
-  # Called with the Fri lock held. Before any Gene downgrade, the Fri that ran against the old
-  # controller must be back. This puts the pre-switch pins and record back byte for byte, so it
+  # Called with the Fri lock held. This puts the pre-switch pins and record back byte for byte, so it
   # also reconciles an interrupted Fri release, and it needs no healthy controller.
   if old_fri_pinned; then log "Fri $OLD_F is pinned and running; its health is checked once Gene is restored"; return 0; fi
   local B

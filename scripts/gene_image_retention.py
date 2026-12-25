@@ -278,7 +278,8 @@ def batch_lock(root):
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise Busy('A batch-release command or another retention run holds batch-release.lock') from None
+            raise Busy('A batch-release command or another retention run holds batch-release.lock; '
+                       'retry in the next window') from None
         DEADLINE = monotonic() + LOCK_BUDGET
         yield
     finally:

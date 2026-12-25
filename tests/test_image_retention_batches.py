@@ -504,6 +504,10 @@ def test_an_untagged_parent_of_a_kept_image_is_explained(batch_host):
     assert result['keep'][iid(302)]['reason'] == retention.KEPT_PARENT
 
 
+LOCK_HELD = ('skipped: A batch-release command or another retention run holds batch-release.lock; '
+             'retry in the next window')
+
+
 # The window: the run as the timer starts it.
 
 def actions(root):
@@ -579,8 +583,7 @@ def test_status_records_success_failure_and_skips(batch_host, monkeypatch):
         lock.close()
     record = retention.read_json(path)
     assert record['last_run']['outcome'] == 'skipped' and record['consecutive_failures'] == 2
-    assert actions(root)[-1]['outcome'] == ('skipped: A batch-release command or another retention run '
-                                                 'holds batch-release.lock')
+    assert actions(root)[-1]['outcome'] == LOCK_HELD
     monkeypatch.setattr(retention, 'command', systemctl())  # exit 4 counts as a successful service run
     report = retention.status(root, NOW + 60)
     assert report['status'] == 'failing' and not report['healthy']  # a skip clears no failure
@@ -783,7 +786,7 @@ def test_a_running_batch_command_skips_the_run_and_its_own_lock_check_is_untouch
         assert retention.execute(root, apply=True) == (retention.REFUSED, None)
     finally:
         handle.close()
-    assert actions(root)[-1]['outcome'] == 'skipped: A batch-release command holds its lock; retry in the next window'
+    assert actions(root)[-1]['outcome'] == LOCK_HELD
     assert not (root / 'maintenance/image-retention-plan.json').exists()
 
 

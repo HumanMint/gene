@@ -40,6 +40,17 @@ setting() {  # key: the controller's setting, read as the DB owner
   as_owner "$GENE_PY" -c 'import sqlite3, sys; print(sqlite3.connect(sys.argv[1]).execute("SELECT value FROM settings WHERE key=?", (sys.argv[2],)).fetchone()[0])' \
     "$BATCH_ROOT/data/controller/gene.sqlite3" "$1"
 }
+units_refused() {  # phase: it refuses while either development unit is enabled or running, and starts, stops or masks neither
+  local unit list
+  for unit in gene-worker gene-deployer; do
+    for list in enabled units; do
+      echo "$unit" > "$MOCK/$list"
+      run 1 "$1" 0; output_has 'development units must be masked and inactive'
+      [[ $(cat "$MOCK/$list") == "$unit" ]] || fail "$1 changed $unit"
+      : > "$MOCK/$list"
+    done
+  done
+}
 job_in_flight() {  # job state: a feature job is building or deploying
   as_owner "$GENE_PY" - "$BATCH_ROOT/data/controller/gene.sqlite3" "$@" <<'PY'
 import sqlite3, sys, time

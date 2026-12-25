@@ -275,53 +275,8 @@ def test_a_size_that_cant_be_measured_stops_the_switchs_disk_check(tmp_path, swi
     assert ('rolled-back' in out.stdout.split()) is (switching == '1')  # the main shell's rollback, not a subshell's
 
 
-@pytest.mark.parametrize('journal,mode', [
-    (['baseline', 'drained'], 'checked'),
-    (['baseline', 'intent:pause', 'intent:abort'], 'replays'),  # the drain's stop, its restore unfinished
-    (['baseline', 'intent:pause', 'intent:abort', 'resumed_old'], 'as-is'),  # gene #95: and once restored
-    # gene #93: rollback-gene's stop after its fence, restored, and then not
-    (['baseline', 'drained', 'resumed', 'intent:rollback', 'intent:abort', 'resumed_old'], 'as-is'),
-    (['baseline', 'drained', 'resumed', 'intent:rollback', 'intent:abort'], 'replays'),
-    # A rollback that ran after such a stop: what it restored is checked again.
-    (['baseline', 'drained', 'intent:abort', 'resumed_old', 'intent:rollback', 'fri_rolled_back'], 'checked'),
-    # A rollback's restore steps before its stop are older than the stop, and stay as it is.
-    (['baseline', 'drained', 'resumed', 'intent:rollback', 'intent:restore', 'intent:fri_restore', 'fri_restored',
-      'intent:rollback', 'intent:pause', 'intent:abort', 'resumed_old'], 'as-is'),
-    # A later rollback that only fenced, killed before it restored anything: still as it is.
-    (['baseline', 'drained', 'intent:abort', 'resumed_old', 'intent:pause', 'paused:7'], 'as-is'),
-])
-def test_resume_old_stays_as_it_is_after_a_stop_until_a_rollback_runs(tmp_path, journal, mode):
-    (tmp_path/'journal').write_text(''.join(line+'\n' for line in journal))
-    shell = (f'set -Eeuo pipefail\nJOURNAL={tmp_path}/journal\n' + functions('has', 'aborting', 'as_is')
-             + '\nif aborting; then echo replays; elif as_is; then echo as-is; else echo checked; fi\n')
-    out = subprocess.run(['bash', '-c', shell], capture_output=True, text=True, timeout=30)
-    assert out.returncode == 0 and out.stdout.split() == [mode], out.stderr
-
-
-@pytest.mark.parametrize('journal,fenced', [
-    (['baseline', 'drained', 'resumed'], False),  # no rollback has started since development resumed
-    (['baseline', 'drained', 'resumed', 'intent:rollback', 'intent:pause', 'paused:7'], True),  # its fence held
-    (['baseline', 'drained', 'resumed', 'intent:rollback', 'intent:pause', 'paused:7', 'intent:restore'], False),
-    (['baseline', 'drained', 'resumed', 'intent:rollback', 'intent:fri_restore'], False),
-    (['baseline', 'drained', 'resumed', 'intent:rollback', 'intent:abort', 'resumed_old'], False),  # resumed as it is
-    (['baseline', 'drained', 'gene_attempted', 'intent:rollback', 'intent:pause'], False),  # never resumed: mid-switch
-    # A second rollback after the first one finished and development resumed at the old release.
-    (['baseline', 'drained', 'resumed', 'intent:rollback', 'intent:restore', 'gene_rolled_back', 'resumed_old',
-      'intent:rollback', 'intent:pause', 'paused:9'], True),
-])
-def test_a_rollback_that_only_fenced_is_known_from_the_journal(tmp_path, journal, fenced):
-    (tmp_path/'journal').write_text(''.join(line+'\n' for line in journal))
-    shell = (f'set -Eeuo pipefail\nJOURNAL={tmp_path}/journal\n' + functions('fenced_by_rollback')
-             + '\nif fenced_by_rollback; then echo fenced; else echo not; fi\n')
-    out = subprocess.run(['bash', '-c', shell], capture_output=True, text=True, timeout=30)
-    assert out.returncode == 0 and out.stdout.split() == ['fenced' if fenced else 'not'], out.stderr
-
-
-H = 'e' * 40
-
-
 def pair_shell(tmp_path, changes):
-    """pair_check on a batch that switched to G and resumed, after the changes a rollback's fence waited out."""
+    """pair_check on a batch that switched to G and resumed, after these changes."""
     root, fri_root, backup = tmp_path/'srv', tmp_path/'fri', tmp_path/'backup'
     for path in root/'secrets', fri_root, backup/'db', backup/'installed-source':
         path.mkdir(parents=True)
@@ -332,27 +287,9 @@ def pair_shell(tmp_path, changes):
     (backup/'fri-release.json').write_text(json.dumps({'sha': OLD_F}))
     release = f'GENE_RELEASE_SHA={G}\nGENE_ROOT={root}\nGENE_RUNTIME_IMAGE=gene-runtime:{G}\n'
     settings = {'active_sha': G, 'previous_sha': OLD_G, 'fri_active_sha': F}
-    record, runtime, deployment = {'sha': F, 'previous': OLD_F}, 'new-runtime', None
-    if 'deployed' in changes:  # As the deployer and the controller leave a feature deployment of H from G.
-        release = release.replace(G, H, 1)
-        settings |= {'active_sha': H, 'previous_sha': G}
-        (root/f'releases/{H}/cogs/gene').mkdir(parents=True)
-        (root/f'releases/{H}/cogs/gene/__init__.py').touch()
-        deployment = {'sha': H, 'previous_sha': G, 'state': 'deployed'}
+    record = {'sha': F, 'previous': OLD_F}
     if 'runtime image' in changes:
         release = release.replace(f'gene-runtime:{G}', f'gene-runtime:{OLD_G}')
-    if 'extra line' in changes:
-        release += 'GENE_EXTRA=1\n'
-    if 'settings unchanged' in changes:
-        settings |= {'active_sha': G, 'previous_sha': OLD_G}
-    if 'no cogs' in changes:
-        (root/f'releases/{H}/cogs/gene/__init__.py').unlink()
-    if 'deployment failed' in changes:
-        deployment |= {'state': 'failed'}
-    if 'no deployment' in changes:
-        deployment = None
-    if 'red on the old image' in changes:
-        runtime = 'old-runtime'
     if 'fri record' in changes:
         record = {'sha': 'f' * 40, 'previous': F}
     (root/'release.env').write_text(release)
@@ -360,9 +297,9 @@ def pair_shell(tmp_path, changes):
     (fri_root/'release.env').write_text(f'FRI_RELEASE_SHA={F}\nFRI_RUNTIME_IMAGE=fri-runtime:{F}\n')
     (fri_root/'release.json').write_text(json.dumps(record))
     (tmp_path/'state.json').write_text(json.dumps({
-        'settings': settings, 'busy_jobs': 0, 'source': G, 'deployment': deployment,
+        'settings': settings, 'busy_jobs': 0, 'source': G,
         'controller': {'health': 'healthy', 'http': '200', 'image': 'new-fri'},
-        'red': {'image': runtime, 'running': True}, 'fri_container': {'image': 'new-fri', 'running': True}}))
+        'red': {'image': 'new-runtime', 'running': True}, 'fri_container': {'image': 'new-fri', 'running': True}}))
     (tmp_path/'manifest.json').write_text(json.dumps({
         'old': {'runtime': {'tag': f'gene-runtime:{OLD_G}', 'id': 'old-runtime'}, 'fri': {'id': 'old-fri'}},
         'new': {'runtime': {'tag': f'gene-runtime:{G}', 'id': 'new-runtime'}, 'fri': {'id': 'new-fri'}}}))
@@ -375,19 +312,10 @@ def pair_shell(tmp_path, changes):
 
 @pytest.mark.parametrize('changes,rc', [
     ((), 0),
-    (('deployed',), 1),  # Fri carries the controller, so even a deployment's change is left to the operator
-    # gene #121 round 1: any change no deployment explains keeps the fence (exit 1), release.env included.
     (('runtime image',), 1),  # the same Gene under another runtime image
-    (('deployed', 'fri record'), 1),  # a deployment, and a Fri record from outside the pair
-    (('deployed', 'runtime image'), 1),  # a deployment inherits the runtime image; it never picks one
-    (('deployed', 'extra line'), 1),
-    (('deployed', 'settings unchanged'), 1),  # release.env moved, but the controller recorded no deployment
-    (('deployed', 'no cogs'), 1),  # nothing installed the release's cogs
-    (('deployed', 'deployment failed'), 1),
-    (('deployed', 'no deployment'), 1),
-    (('deployed', 'red on the old image'), 1),
+    (('fri record',), 1),  # a Fri record from outside the pair
 ])
-def test_a_gene_that_moved_during_the_fence_is_left_to_the_operator(tmp_path, changes, rc):
+def test_a_rollback_refuses_anything_outside_the_recorded_pair(tmp_path, changes, rc):
     out = pair_shell(tmp_path, changes)
     assert out.returncode == rc, out.stderr
     assert ('outside the recorded old/new pair' in out.stderr) is (rc != 0), out.stderr
@@ -732,7 +660,6 @@ def test_baseline_outside_the_window_takes_no_lock_and_writes_no_staging(tmp_pat
     ('resume', ('baseline', 'drained', 'gene_recorded', 'fri_switched', 'evaluated', 'verified_off'), False),
     ('status', ('baseline', 'intent:pause'), False),
     ('verify-off', ('baseline', 'intent:pause'), True),
-    ('status', ('baseline', 'intent:abort'), False),  # gene #70: an abort's fence may have left development paused
     ('accept-evals', ('baseline', 'drained', 'evals_ran'), False),
     ('accept-evals', ('baseline', 'drained'), True),
     # Only the last evals run's result counts, and verify-off comes after it.
@@ -931,125 +858,45 @@ def test_missing_or_unreadable_deployment_history_holds_the_batch(tmp_path, hist
     assert path.exists() is (history != 'missing')  # read-only: a missing DB is never created
 
 
-def pausing(tmp_path, *steps):
-    """batch-release.sh's pause and resume on their own, against a controller DB at tmp_path/data, and the
-    paused setting after: each step is `ours` (the fence's pause), `lost-id` (that pause, killed before its
-    audit id reached the journal), `other-batch` (the same, by another batch), `owner-pause`, `owner-resume`, `resume`
-    (resume_services) or `lost-done` (that resume, killed before its journal line)."""
-    controller_db(tmp_path/'data/gene.sqlite3')
-    (tmp_path/'staging/batch-x').mkdir(parents=True)
-    (tmp_path/'owner.py').write_text('''import sqlite3, sys, time
-with sqlite3.connect(sys.argv[1]) as db:
-    db.execute("UPDATE settings SET value=? WHERE key='paused'", ('true' if sys.argv[2] == 'pause' else 'false',))
-    db.execute('INSERT INTO audit(at,actor,action,target,detail) VALUES (?,?,?,?,?)', (time.time(), '555', sys.argv[2], '', ''))
-''')
-    owner = f'"{sys.executable}" "{tmp_path}/owner.py" "$DATA/gene.sqlite3"'
-    calls = {
-        'ours': 'mark intent:pause; pause_development',
-        'lost-id': "mark intent:pause; pause_development; sed -i '/^paused:/d' \"$JOURNAL\"",
-        'other-batch': "mark intent:pause; STAGE=/staging/batch-y pause_development; sed -i '/^paused:/d' \"$JOURNAL\"",
-        'owner-pause': owner + ' pause',  # /pause, as the controller records it
-        'owner-resume': owner + ' resume',
-        'resume': 'resume_services ' + G,
-        'lost-done': "sed -i '/^done:unpause$/d' \"$JOURNAL\"",  # resume killed before its journal line
-    }
-    stubs = f'''
+def pausing(tmp_path, owner_first):
+    """batch-release.sh's pause on its own, against a controller DB at tmp_path/data: the audit's pauses and resumes,
+    and the journal after. owner_first: the owner's /pause lands between the fence's read and the batch's pause."""
+    db = sqlite3.connect(controller_db(tmp_path/'data/gene.sqlite3'))
+    if owner_first:
+        db.execute("UPDATE settings SET value='true' WHERE key='paused'")
+        db.execute("INSERT INTO audit(at,actor,action,target,detail) VALUES (1,'555','pause','','')")
+        db.commit()
+    shell = f'''
 set -Eeuo pipefail
-DATA={tmp_path}/data JOURNAL={tmp_path}/journal STAGE={tmp_path}/staging/batch-x NOTE=''
+DATA={tmp_path}/data JOURNAL={tmp_path}/journal STAGE={tmp_path}/staging/batch-x
 db_py() {{ local code; code=$(cat); "{sys.executable}" -c "${{code//\\/data\\//$DATA/}}" "$@"; }}
-systemctl() {{ :; }}
-audit() {{ :; }}
 die() {{ echo "FAIL: $*" >&2; exit 1; }}
-'''
-    body = functions('log', 'mark', 'pause_mark', 'owns_pause', 'pause_id', 'pause_development', 'unpause_if_ours',
-                     'pause_kept', 'resume_services')
-    out = subprocess.run(['bash', '-c', stubs + body + '\n' + '\n'.join(calls[step] for step in steps)],
-                         capture_output=True, text=True, timeout=60)
-    with sqlite3.connect(tmp_path/'data/gene.sqlite3') as db:
-        paused = db.execute("SELECT value FROM settings WHERE key='paused'").fetchone()[0]
-        events = db.execute("SELECT actor,action FROM audit WHERE action IN ('pause','resume') ORDER BY id").fetchall()
-        assert db.execute("SELECT value FROM settings WHERE key='active_sha'").fetchone() == ('',)  # only `paused` changed
-    journal = (tmp_path/'journal').read_text().split() if (tmp_path/'journal').exists() else []
-    return out, paused, events, journal
+''' + functions('log', 'mark', 'pause_development') + '\npause_development\n'
+    out = subprocess.run(['bash', '-c', shell], capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    assert dict(db.execute('SELECT key,value FROM settings')) == {'paused': 'true', 'active_sha': ''}
+    events = db.execute("SELECT id,actor,action,target FROM audit WHERE action IN ('pause','resume')").fetchall()
+    db.close()
+    return events, (tmp_path/'journal').read_text().split()
 
 
 @needs_bash4
-def test_resume_lifts_only_the_batchs_own_latest_pause(tmp_path):
-    out, paused, events, journal = pausing(tmp_path, 'ours', 'resume')
-    assert out.returncode == 0, out.stderr
-    assert paused == 'false' and events == [('maintainer:claude', 'pause'), ('maintainer:claude', 'resume')]
-    assert journal[-1] == 'done:unpause' and journal[1].startswith('paused:')
-    out, paused, events, journal = pausing(tmp_path/'repeat', 'ours', 'resume', 'lost-done', 'resume')
-    assert out.returncode == 0, out.stderr
-    assert paused == 'false' and events == [('maintainer:claude', 'pause'), ('maintainer:claude', 'resume')]
-    assert journal[-1] == 'done:unpause' and 'development already resumed by this batch' in out.stdout
-
-
-@needs_bash4
-def test_resume_leaves_a_pause_the_owner_made_after_the_batchs(tmp_path):
-    # gene #69: the owner paused through /pause while the fence waited.
-    out, paused, events, journal = pausing(tmp_path, 'ours', 'owner-pause', 'resume')
-    assert out.returncode == 0, out.stderr
-    assert paused == 'true' and events == [('maintainer:claude', 'pause'), ('555', 'pause')]
-    assert 'development stays paused: the latest pause' in out.stdout and 'done:unpause' not in journal
-
-
-@needs_bash4
-def test_resume_leaves_development_the_owner_resumed_after_the_batchs_pause(tmp_path):
-    out, paused, events, journal = pausing(tmp_path, 'ours', 'owner-resume', 'resume')
-    assert out.returncode == 0, out.stderr
-    assert paused == 'false' and events == [('maintainer:claude', 'pause'), ('555', 'resume')]
-    assert 'resumed (audit' in out.stdout and 'after this batch paused it' in out.stdout and 'done:unpause' not in journal
-
-
-@needs_bash4
-def test_a_pause_whose_id_never_reached_the_journal_is_known_by_its_batch(tmp_path):
-    out, paused, events, journal = pausing(tmp_path, 'lost-id', 'resume')
-    assert out.returncode == 0, out.stderr
-    assert paused == 'false' and journal == ['intent:pause', 'done:unpause']
-    out, paused, _, _ = pausing(tmp_path/'owner', 'lost-id', 'owner-pause', 'resume')
-    assert paused == 'true' and 'development stays paused' in out.stdout
-    out, paused, _, _ = pausing(tmp_path/'other', 'other-batch', 'resume')
-    assert paused == 'true' and "is not this batch's" in out.stdout
+def test_the_batch_records_its_own_pause(tmp_path):
+    events, journal = pausing(tmp_path, owner_first=False)
+    assert events == [(2, 'maintainer:claude', 'pause', 'batch-x')] and journal == ['paused:2']
 
 
 @needs_bash4
 def test_a_pause_the_owner_made_just_before_the_batchs_is_not_the_batchs(tmp_path):
     # gene #71 review S1: the owner paused after the fence read the setting and before the batch's pause.
-    out, paused, events, journal = pausing(tmp_path, 'owner-pause', 'ours', 'resume')
-    assert out.returncode == 0, out.stderr
-    assert paused == 'true' and events == [('555', 'pause')]
-    assert journal == ['intent:pause', 'skipped:pause']
-    # gene #78: the pause it kept is reported, though the batch never owned it.
-    assert 'development stays paused: someone else paused it first (audit' in out.stdout
-
-
-@needs_bash4
-def test_resume_reports_a_pause_from_before_the_batch_and_leaves_it(tmp_path):
-    out, paused, events, journal = pausing(tmp_path, 'owner-pause', 'resume')
-    assert out.returncode == 0, out.stderr
-    assert paused == 'true' and events == [('555', 'pause')] and journal == []
-    assert "development stays paused: the latest pause (audit" in out.stdout and "is not this batch's" in out.stdout
-    out, paused, _, _ = pausing(tmp_path/'resumed', 'owner-pause', 'owner-resume', 'resume')
-    assert out.returncode == 0, out.stderr
-    assert paused == 'false' and 'stays paused' not in out.stdout  # nothing to report once it is lifted
+    events, journal = pausing(tmp_path, owner_first=True)
+    assert events == [(2, '555', 'pause', '')] and journal == ['skipped:pause']
 
 
 @needs_bash4
 def test_a_batch_that_resumed_the_old_release_does_not_go_forward_again(tmp_path):
     out, _, _ = script(tmp_path, 'gene', '2026-10-29T04:10:00-07:00', ('baseline', 'drained', 'resumed_old'))
     assert out.returncode == 4 and 'already resumed the old release' in out.stderr
-
-
-@needs_bash4
-@pytest.mark.parametrize('phase', ['drain', 'gene', 'fri', 'evals'])
-def test_a_batch_that_stopped_after_its_fence_only_restores(tmp_path, phase):
-    # gene #70: a stop journaled before restoring services, whose restore didn't finish. Inside the window
-    # and under the cap, the forward phases still refuse and name resume-old, which replays it.
-    out, _, rows = script(tmp_path, phase, '2026-10-28T04:10:00-07:00', ('baseline', 'intent:pause', 'intent:abort'))
-    assert out.returncode == 4 and 'stopped after its fence' in out.stderr
-    assert 'Run resume-old: it resumes development as it is' in out.stderr
-    assert rows[-1]['action'] == 'batch-release '+phase and rows[-1]['outcome'].startswith('refused')
 
 
 @needs_bash4

@@ -364,8 +364,8 @@ def touched(record):
 
 
 def aborting(record):
-    """batch-release.sh's aborting(): a stop after a fence whose restore hasn't finished, by the later of the
-    journal's intent:abort and resumed_old lines. rollback-fri refuses then, and resume-old resumes as it is."""
+    """An older release script's stop after a fence whose restore hasn't finished, by the later of the journal's
+    intent:abort and resumed_old lines. The script no longer writes intent:abort."""
     latest = [line for line in record['lines'] if line in ('intent:abort', 'resumed_old')]
     return bool(latest) and latest[-1] == 'intent:abort'
 

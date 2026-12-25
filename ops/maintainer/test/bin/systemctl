@@ -1,17 +1,12 @@
 #!/usr/bin/env bash
-f=$MOCK/units; touch "$f"
+# Both development units are masked, but for the ones a test lists in $MOCK/enabled; $MOCK/units lists the running ones.
+f=$MOCK/units; touch "$f" "$MOCK/enabled"
 echo "$*" >> "$MOCK/systemctl.log"
 case $1 in
   show)  # show -p ActiveState -p UnitFileState <unit>
     if grep -qx "$6" "$f"; then echo ActiveState=active; else echo ActiveState=inactive; fi
-    if [[ -f $MOCK/masked ]]; then echo UnitFileState=masked; else echo UnitFileState=enabled; fi ;;
-  is-enabled) [[ -f $MOCK/masked ]] && { echo masked; exit 1; }; echo enabled ;;
-
-  stop)
-    shift; for u; do sed -i "/^$u$/d" "$f"; done ;;
-  start)
-    shift
-    [[ ! -f $MOCK/masked ]] || exit 1
-    for u; do grep -qx "$u" "$f" || echo "$u" >> "$f"; done ;;
+    if grep -qx "$6" "$MOCK/enabled"; then echo UnitFileState=enabled; else echo UnitFileState=masked; fi ;;
+  stop) shift; for u; do sed -i "/^$u$/d" "$f"; done ;;
   is-active) shift; [[ $1 == -q ]] && shift; grep -qx "$1" "$f" ;;
+  *) echo "mock systemctl: not modelled: $*" >&2; exit 2 ;;
 esac

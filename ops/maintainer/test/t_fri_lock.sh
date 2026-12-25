@@ -9,10 +9,9 @@ holder=$!
 /bin/sleep 0.5
 run 1 rollback-gene 1
 output_has 'a Fri release holds its lock'
-journal_lacks intent:fri_restore; journal_lacks done:downgrade; purges 0
+journal_lacks intent:fri_restore; journal_lacks done:downgrade
 [[ $(cat "$BATCH_ROOT/source/.release-sha" 2>/dev/null) == "$G" ]] || fail 'Gene was changed while the lock was held'
 kill "$holder"; wait "$holder" 2>/dev/null
 run 0 rollback-gene 2
-purges 1
-expect old true down
+expect old
 finish

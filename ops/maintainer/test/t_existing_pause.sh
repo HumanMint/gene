@@ -1,6 +1,7 @@
 # shellcheck shell=bash
 # The owner paused development before the release, and root-owned DB journal files are present when
 # drain starts. The release must not take ownership of that pause, so it stays paused afterwards.
+export MOCK_SEPARATE=1
 . "$(dirname "$0")/common.sh"
 run 0 baseline 0; upload; run 0 stage 0; run 0 rehearse 0
 DB=$BATCH_ROOT/data/controller/gene.sqlite3

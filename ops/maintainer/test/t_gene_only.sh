@@ -4,12 +4,12 @@
 export MOCK_OLD_F=F
 . "$(dirname "$0")/common.sh"
 release
-expect new false up
+expect new
 [[ ! -e $ST/fri.tar ]] || fail 'fri.tar was uploaded'
 ! grep -q -e '-t fri-runtime:' -e 'project-name fri' "$MOCK/docker.log" || fail 'a Gene-only release touched Fri'
 run 0 rollback-gene 3
-journal_lacks intent:fri_restore; purges 1
-expect old true down
+journal_lacks intent:fri_restore
+expect old
 run 0 resume-old 1
-expect old false up
+expect old
 finish

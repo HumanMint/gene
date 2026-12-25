@@ -15,6 +15,6 @@ PATH=$MOCK/killbin:$PATH run 137 gene 1
 journal_has intent:venv_swap
 run 0 rollback-gene 2
 [[ ! -L $BATCH_ROOT/venv && -x $BATCH_ROOT/venv/bin/python ]] || fail 'interrupted switch did not restore venv'
-expect old true down
+expect old
 run 0 rollback-gene 0
 finish

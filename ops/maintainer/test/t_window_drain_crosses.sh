@@ -10,7 +10,7 @@ run 1 drain 2
 [[ -e $MOCK/on-sleep.ran ]] || fail 'the drain never waited'
 output_has 'the window closed during the drain'
 journal_has drained; journal_has resumed_old; journal_lacks gene_attempted
-expect old false up
+expect old
 at 2026-10-29T04:05:00-07:00
 run 4 gene 1
 output_has 'already resumed the old release'

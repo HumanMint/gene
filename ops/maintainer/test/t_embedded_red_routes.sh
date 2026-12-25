@@ -1,10 +1,9 @@
 # shellcheck shell=bash
 # rehearse makes every call Red makes, on a copy of the live database, on the Fri that will be live and on the one a rollback
 # returns to. A Fri that lacks one of the routes stops the release before anything live changes, in a Gene-only release too.
-export MOCK_W5=1 MOCK_OLD_G=$(git -C "$(dirname "$0")/../../.." rev-parse HEAD~1) BATCH_TARGET_TOPOLOGY=embedded
+export MOCK_OLD_F=F MOCK_OLD_G=$(git -C "$(dirname "$0")/../../.." rev-parse HEAD~1)
 . "$(dirname "$0")/common.sh"
-NEW_G=$G G=$OLD_G ST=$BATCH_ROOT/staging/batch-$OLD_G-$F JOURNAL=$BATCH_ROOT/staging/batch-$OLD_G-$F/journal  # the cutover keeps Gene
-release; run 0 cleanup 0; OLD_F=$F
+NEW_G=$G
 stops() {  # fri fri-that-lacks-it: a batch of the new Gene and this Fri stops at rehearse, and goes on once the route is back
   G=$NEW_G F=$1 ST=$BATCH_ROOT/staging/batch-$NEW_G-$1 JOURNAL=$BATCH_ROOT/staging/batch-$NEW_G-$1/journal; next_day
   run 0 baseline 0; upload; run 0 stage 0

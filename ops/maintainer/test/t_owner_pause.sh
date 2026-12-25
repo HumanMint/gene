@@ -1,6 +1,7 @@
 # shellcheck shell=bash
 # gene #69: the batch lifts only its own pause, and only while it is still the latest pause or resume, so a
 # pause the owner makes through /pause during a release stays after resume.
+export MOCK_SEPARATE=1
 . "$(dirname "$0")/common.sh"
 prep
 owner_sets pause

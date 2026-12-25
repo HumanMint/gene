@@ -11,6 +11,6 @@ run 1 gene 1
 output_has 'the switch needs plain renames'
 journal_lacks gene_attempted
 [[ -z $(find "$BATCH_ROOT" -name '.rename-probe-*' 2>/dev/null) ]] || fail 'a rename probe was left behind'
-expect old true down
+expect old
 umount "$BATCH_ROOT/backups"
 finish

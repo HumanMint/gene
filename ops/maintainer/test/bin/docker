@@ -199,7 +199,7 @@ def compose(rest):
             if names[s] in st['containers']:
                 st['containers'][names[s]]['running'] = False
         save()
-        if os.environ.get('MOCK_KILL_AFTER_STOP') and project == 'gene' and set(services) == {'controller', 'red'}:
+        if os.environ.get('MOCK_KILL_AFTER_STOP') and project == 'gene' and 'red' in services:
             os.kill(os.getppid(), 9)  # The batch shell dies right after the rollback stops Gene.
         return 0
     if action != 'up' or rest[:3] != ['-d', '--no-deps', '--force-recreate']:
@@ -222,7 +222,7 @@ def compose(rest):
         st['containers']['fri-runtime-1'] = {'image': st['images'][resolve(tag)]['id'], 'running': True, 'health': 'healthy',
                                            'id': uuid.uuid4().hex*2, 'embedded': embedded}
         h = json.load(open(ROOT+'/data/fri/fri-health.json'))
-        h.update(sha=values['FRI_RELEASE_SHA'], at=time.time())
+        h.update(sha=values['FRI_RELEASE_SHA'], at=time.time(), guild_connected=os.environ.get('MOCK_BROKEN_SHA') != values['FRI_RELEASE_SHA'])
         json.dump(h, open(ROOT+'/data/fri/fri-health.json', 'w'))
         save()
         return 1 if embedded and os.environ.get('MOCK_W5_START_FAIL') == '1' else 0

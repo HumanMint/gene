@@ -22,7 +22,7 @@ run 1 drain 2
 [[ -e $MOCK/on-sleep.ran ]] || fail 'the deployment never finished during the fence'
 output_has 'an automatic deployment ran today: deploy feature job a1b2c3d4e5f6'
 journal_lacks drained; journal_has resumed_old
-expect old false up
+expect old
 [[ $(holds) == 0 ]] || fail 'a batch that never drained holds automatic claims'
 run 4 gene 1
 output_has 'already resumed the old release'

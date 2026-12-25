@@ -8,7 +8,7 @@ journal_has intent:rollback; journal_lacks gene_rolled_back
 run 1 resume 1
 output_has 'a rollback has started'
 run 0 rollback-gene 3
-expect old true down
+expect old
 run 0 resume-old 1
-expect old false up
+expect old
 finish

@@ -3,6 +3,7 @@
 # the controller claimed after its gate is still deploying, so development stays paused before `drained`.
 # The deployment then lands Gene H. The old pair is gone, and this batch changed nothing but its fence, so
 # after the window resume-old resumes development at H, where the deployment left Gene.
+export MOCK_SEPARATE=1
 . "$(dirname "$0")/common.sh"
 DB=$BATCH_ROOT/data/controller/gene.sqlite3
 H=$(printf 'e%.0s' {1..40})

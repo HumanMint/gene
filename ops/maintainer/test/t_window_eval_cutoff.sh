@@ -10,5 +10,5 @@ run 1 evals 3
 output_has 'the window closed before the evals finished'
 [[ $(grep -c 'python -m fri.fri_eval' "$MOCK/docker.log") == 1 ]] || fail 'a suite started after the close'
 journal_lacks evals_ran; journal_has gene_rolled_back; journal_has resumed_old
-expect old false up
+expect old
 finish

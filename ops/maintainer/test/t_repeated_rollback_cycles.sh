@@ -3,6 +3,7 @@
 # gives up while a deployment is still deploying, which then lands Gene H. Each successful resume-old is journaled,
 # so the retried rollback-gene sees development resumed after the second rollback's restore and resumes as it is,
 # at H, instead of refusing with development paused.
+export MOCK_SEPARATE=1
 . "$(dirname "$0")/common.sh"
 H=$(printf 'e%.0s' {1..40})
 release

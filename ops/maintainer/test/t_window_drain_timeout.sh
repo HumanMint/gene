@@ -13,5 +13,5 @@ at 2026-10-28T08:00:00-07:00
 run 4 drain 1
 output_has 'Run resume-old.'
 run 0 resume-old 1
-expect old false up
+expect old
 finish

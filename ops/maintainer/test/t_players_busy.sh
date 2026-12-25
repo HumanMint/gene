@@ -5,8 +5,8 @@ prep
 MOCK_PLAYERS=1 MOCK_PLAYING=0 run 1 gene 2
 output_has 'ask the owner'
 journal_lacks gene_attempted
-expect old true down
+expect old
 run 1 rollback-gene 1
 run 0 resume-old 1
-expect old false up
+expect old
 finish

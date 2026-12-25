@@ -25,6 +25,6 @@ run 0 stage 2
 [[ ! -f $MOCK/uv.log && $(sha256sum "$BATCH_ROOT/venv/bin/python") == "$old_python" ]] || fail "unchanged install rebuilt venv"
 output_has 'pyproject.toml differs only in metadata: project.description, project.license'
 run 0 rehearse 0; run 0 drain 0; run 0 gene 0; run 0 fri 0; run 0 evals 0; run 0 verify-off 0; run 0 resume 0
-expect new false up
+expect new
 cmp -s "$LIVE/pyproject.toml" <(git -C "$REPO" show "$G:pyproject.toml") || fail "the candidate's pyproject.toml is not the installed one"
 finish

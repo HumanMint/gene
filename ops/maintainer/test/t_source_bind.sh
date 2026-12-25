@@ -8,6 +8,6 @@ mount --bind "$BATCH_ROOT/source" "$BATCH_ROOT/source" || { echo 'no bind mounts
 run 1 gene 1
 output_has 'is a mount point in'
 journal_lacks gene_attempted
-expect old true down
+expect old
 umount "$BATCH_ROOT/source"
 finish

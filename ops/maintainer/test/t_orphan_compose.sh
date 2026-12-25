@@ -10,11 +10,11 @@ for _ in $(seq 300); do [[ -e $MOCK/up-started ]] && break; /bin/sleep 0.1; done
 kill -9 "$shell"; wait "$shell" 2>/dev/null
 run 1 rollback-gene 1
 output_has 'one a killed run left behind'
-journal_lacks done:downgrade; purges 0
+journal_lacks done:downgrade
 for _ in $(seq 300); do [[ -e $MOCK/up-finished ]] && break; /bin/sleep 0.1; done
 [[ -e $MOCK/up-finished ]] || fail 'the orphaned compose up never finished'
 /bin/sleep 0.3
 run 0 rollback-gene 3
-journal_has done:downgrade; purges 1
-expect old true down
+journal_has done:downgrade
+expect old
 finish

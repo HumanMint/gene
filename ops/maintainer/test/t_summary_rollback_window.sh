@@ -4,7 +4,7 @@
 # triggers retire, then and there, another member's reply depending on that summary with the question it left
 # pending, and that member's draft and reminder depending on it (gene #147, #161). Their own words and an ordinary
 # reply stay, and the old controller's start leaves the three triggers in place (gene #170 added the third).
-export MOCK_OLD_G=34dbbb3799715328772b0ae68ab2fb1d81a68fdb
+export MOCK_SEPARATE=1 MOCK_OLD_G=34dbbb3799715328772b0ae68ab2fb1d81a68fdb
 . "$(dirname "$0")/common.sh"
 DB=$BATCH_ROOT/data/controller/gene.sqlite3
 SETTINGS="Settings(Path(sys.argv[1]), '123', '9', 'runtime-'+'x'*32, 'worker-'+'x'*32, 'deploy-'+'x'*32,

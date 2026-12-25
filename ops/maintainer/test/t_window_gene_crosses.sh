@@ -11,6 +11,6 @@ run 1 gene 2
 [[ -e $MOCK/on-sleep.ran ]] || fail 'the fence never waited'
 output_has 'the window closed before the Gene switch'
 journal_lacks gene_attempted; journal_has resumed_old
-expect old false up
+expect old
 ! grep -q 'stop red' "$MOCK/docker.log" || fail 'Red was stopped'
 finish

@@ -1,11 +1,9 @@
 # shellcheck shell=bash
 # A steady embedded Gene + Fri release: the database backup crosses the close (Gene rolls back, Fri is never stopped), then the
 # retry switches Fri over a release.env with a trailing blank line, which rollback-gene still recognises, and audits the switch.
-export MOCK_W5=1 MOCK_OLD_G=$(git -C "$(dirname "$0")/../../.." rev-parse HEAD~2) BATCH_TARGET_TOPOLOGY=embedded
+export MOCK_OLD_F=F MOCK_OLD_G=$(git -C "$(dirname "$0")/../../.." rev-parse HEAD~2)
 . "$(dirname "$0")/common.sh"
-NEW_G=$G G=$OLD_G ST=$BATCH_ROOT/staging/batch-$OLD_G-$F JOURNAL=$BATCH_ROOT/staging/batch-$OLD_G-$F/journal  # the cutover keeps Gene
-run 0 baseline 0; upload; for phase in stage rehearse drain gene fri evals verify-off resume cleanup; do run 0 "$phase" 0; done
-FIRST_F=$F; OLD_F=$F; MID_G=$(git -C "$REPO" rev-parse HEAD~1); F2=1111111111111111111111111111111111111111; F3=2222222222222222222222222222222222222222
+NEW_G=$G MID_G=$(git -C "$REPO" rev-parse HEAD~1) F2=1111111111111111111111111111111111111111 F3=2222222222222222222222222222222222222222
 combined() {  # gene fri: baseline to gene, one day after the last (a rolled-back Gene's cogs stay, so a retry is another Gene)
   G=$1 F=$2 ST=$BATCH_ROOT/staging/batch-$1-$2; JOURNAL=$ST/journal; next_day
   read -r base _ < "$MOCK/clock"; at "$(TZ=America/Los_Angeles /bin/date -d "@$base" +%F)T04:05:00-07:00"

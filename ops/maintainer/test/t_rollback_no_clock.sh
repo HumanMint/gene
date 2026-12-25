@@ -6,5 +6,5 @@ release
 touch "$MOCK/date-broken"
 run 0 rollback-gene 1
 run 0 resume-old 1
-expect old false up
+expect old
 finish

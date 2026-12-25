@@ -123,13 +123,16 @@ journal_has() { grep -qx -- "$1" "$JOURNAL" || fail "journal lacks $1"; }
 journal_lacks() { ! grep -qx -- "$1" "$JOURNAL" || fail "journal has $1"; }
 output_has() { grep -q -- "$1" "$MOCK/out-$RUNS-"* || fail "last output lacks: $1"; }
 purges() { [[ $(cat "$MOCK/purges" 2>/dev/null | wc -l) == "$1" ]] || fail "expected $1 purges, saw $(cat "$MOCK/purges" 2>/dev/null | wc -l)"; }
-expect() {  # old|new paused(true|false) units(up|down): what is recorded, pinned, running and reported
-  local s
+expect() {  # old|new [paused(true|false) units(up|down)]: what is recorded, pinned, running and reported
+  # With the controller in Fri, development stays paused once a batch drained, and its units stay down.
+  local s embedded=0 paused=${2:-true} units=${3:-down}
+  [[ ! -e $BATCH_FRI_ROOT/w5-owner.json ]] || embedded=1
   s=$(bash "$S" status "$G" "$F" 2>/dev/null | head -1)
-  python3 - "$s" "$1" "$2" "$3" "$G" "$F" "$OLD_G" "$OLD_F" "$(tr '\n' ' ' < "$MOCK/units")" "$MOCK/docker.json" "$OLD_SOURCE" <<'PY' || fail "expected $1 release, paused=$2, units $3"
+  python3 - "$s" "$1" "$paused" "$units" "$G" "$F" "$OLD_G" "$OLD_F" "$(tr '\n' ' ' < "$MOCK/units")" "$MOCK/docker.json" "$OLD_SOURCE" "$embedded" <<'PY' || fail "expected $1 release, paused=$paused, units $units"
 import json, sys
-s, which, paused, units, G, F, OLD_G, OLD_F, running, docker, old_source = json.loads(sys.argv[1]), *sys.argv[2:12]
-images = json.load(open(docker))['images']
+s, which, paused, units, G, F, OLD_G, OLD_F, running, docker, old_source, embedded = json.loads(sys.argv[1]), *sys.argv[2:12], sys.argv[12] == '1'
+state = json.load(open(docker))
+images, containers = state['images'], state['containers']
 g, f = (G, F) if which == 'new' else (OLD_G, OLD_F)
 runtime, fri = images['gene-runtime:'+g]['id'], images['fri-runtime:'+f]['id']
 checks = {
@@ -139,7 +142,8 @@ checks = {
     'worker_pin': s['worker_pin'] == 'gene-worker:'+g,
     'source': s['source'] == (G if which == 'new' and G != OLD_G else old_source),
     'fri_env': s['fri_env'] == {'FRI_RELEASE_SHA': f, 'FRI_RUNTIME_IMAGE': 'fri-runtime:'+f}, 'fri_record': s['fri_record_sha'] == f,
-    'controller': s['controller']['health'] == 'healthy' and s['controller']['image'] == runtime,
+    'controller': s['controller']['health'] == 'healthy' and s['controller']['image'] == (fri if embedded else runtime),
+    'topology': containers['gene-controller-1']['running'] != embedded and bool(containers['gene-red-1'].get('red_embedded')) == embedded,
     'red': s['red']['running'] and s['red']['image'] == runtime,
     'fri_container': s['fri_container']['running'] and s['fri_container']['image'] == fri,
     'gene_health': s['gene']['sha'] == g and s['gene']['guild_connected'] is True, 'fri_health': s['fri']['sha'] == f,

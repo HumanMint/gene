@@ -3,7 +3,7 @@
 # the unfinished pair's manifest names, so its next phases still pass their image checks.
 . "$(dirname "$0")/common.sh"
 release
-expect new false up
+expect new
 # Another pair B is mid-release: staged and drained, with its own new images and an idle worker.
 B=$(printf 'd%.0s' {1..40})
 other=$BATCH_ROOT/staging/batch-$B-$F

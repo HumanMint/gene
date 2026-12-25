@@ -12,6 +12,5 @@ chmod +x "$MOCK/killbin/sed"
 PATH=$MOCK/killbin:$PATH run 137 gene 1
 journal_has intent:worker
 run 0 rollback-gene 3
-purges 0
-expect old true down
+expect old
 finish

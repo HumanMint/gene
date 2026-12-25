@@ -1,13 +1,16 @@
 # shellcheck shell=bash
 # Sourced by the tests with MOCK set: run batch-release.sh against a mock host.
 # Needs FRI_REPO (a fri checkout with its .venv) and this repo's .venv (uv sync --frozen --extra red).
-# The live release defaults to the one before the first batched release; MOCK_OLD_G / MOCK_OLD_F pick
-# another, and G or F there means the candidate itself is live.
+# The host runs the controller inside Fri, as the live server does, on the Gene release live in December 2026;
+# MOCK_OLD_G / MOCK_OLD_F pick another, and G or F there means the candidate itself is live.
+# MOCK_SEPARATE=1: a host from before that, with Gene's own controller, its worker and its deployer. Its Gene
+# defaults to the release before the first batched one.
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO=$(cd "$HERE/../../.." && pwd)
 G=$(git -C "$REPO" rev-parse HEAD) F=$(git -C "${FRI_REPO:?set FRI_REPO}" rev-parse HEAD)
-FIRST_G=f66700140d91dc80df0bca8ae29ca671ca67f80e
-OLD_G=${MOCK_OLD_G:-$FIRST_G} OLD_F=${MOCK_OLD_F:-6a1d410cbb7f04f36cd5be629cc48b05a221d653}
+FIRST_G=f66700140d91dc80df0bca8ae29ca671ca67f80e DEFAULT_G=8d3e4d4a0af086cc002aee805bb7c9e1a17e201a
+if [[ ${MOCK_SEPARATE:-} == 1 ]]; then DEFAULT_G=$FIRST_G; else export MOCK_W5=1; fi
+OLD_G=${MOCK_OLD_G:-$DEFAULT_G} OLD_F=${MOCK_OLD_F:-6a1d410cbb7f04f36cd5be629cc48b05a221d653}
 [[ $OLD_G == G ]] && OLD_G=$G
 [[ $OLD_F == F ]] && OLD_F=$F
 OLD_SOURCE=unmarked

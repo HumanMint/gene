@@ -1,17 +1,15 @@
 # shellcheck shell=bash
 # Gene releases on a host that is already embedded (the controller lives in Fri): only Red and the source move, the standalone
 # controller never starts, Fri is untouched by a Gene-only release, and a rollback puts Red back on the embedded controller.
-export MOCK_W5=1 MOCK_OLD_G=$(git -C "$(dirname "$0")/../../.." rev-parse HEAD~2) BATCH_TARGET_TOPOLOGY=embedded
+export MOCK_OLD_F=F MOCK_OLD_G=$(git -C "$(dirname "$0")/../../.." rev-parse HEAD~2)
 . "$(dirname "$0")/common.sh"
-NEW_G=$G MID_G=$(git -C "$REPO" rev-parse HEAD~1) G=$OLD_G ST=$BATCH_ROOT/staging/batch-$OLD_G-$F JOURNAL=$BATCH_ROOT/staging/batch-$OLD_G-$F/journal  # the cutover keeps Gene
+NEW_G=$G MID_G=$(git -C "$REPO" rev-parse HEAD~1)
 fri_id() { python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["containers"]["fri-runtime-1"]["id"])' "$MOCK/docker.json"; }
-cutover() { prep; run 0 gene 0; run 0 fri 0; run 0 evals 0; run 0 verify-off 0; run 0 resume 0; run 0 cleanup 0; }
 batch() {  # gene fri: the next day's batch for this pair, from baseline to resume
   G=$1 F=$2 ST=$BATCH_ROOT/staging/batch-$1-$2 JOURNAL=$BATCH_ROOT/staging/batch-$1-$2/journal; next_day
   run 0 baseline 0; upload; for phase in stage rehearse drain gene fri evals verify-off resume; do run 0 "$phase" 0; done
 }
-cutover; FIRST_F=$F; container=$(fri_id)
-next_day; OLD_F=$FIRST_F
+FIRST_F=$F; container=$(fri_id)
 batch "$MID_G" "$FIRST_F"  # embedded -> embedded, Gene only: Red and the source move, Fri's container is never recreated
 python3 -c 'import json, sys; m = json.load(open(sys.argv[1])); assert (m["source_topology"], m["target_topology"], m["downgrades"]) == ("embedded", "embedded", "")' "$ST/manifest.json" ||
   fail 'the manifest records no embedded -> embedded release'

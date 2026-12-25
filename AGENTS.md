@@ -25,10 +25,12 @@ job approvals or expand feature-job paths to the Fri repository.
 - Keep Discord tokens, Codex auth, raw history, databases, and private user context
   out of Git. Use `.secrets/`, `.state/`, and `.env.local` locally.
 - Use small imperative commits and `claude/`, `codex/` or `docs/` branch names.
-- Waiting: let the pull request's checks run the whole suites (20 to 30 minutes, over four runners).
-  Locally run the tests your change touches, and a whole suite only when the checks can't answer the
-  question. Wait with one command that ends when the job does, never a chain of fixed sleeps, and
-  don't send quick calls in the same batch as a slow one.
+- Waiting: let the pull request's checks run the whole suites. They skip docs-only changes, and
+  `release-storage.yml` runs only for the paths it lists. Locally run `ruff` and the tests your
+  change touches, and a whole suite only when the checks can't answer the question. Reviews,
+  `existing-features-v1` and candidate tests without network access keep the runs they ask for
+  below. Wait with one command that ends when the job does, never a chain of fixed sleeps, and don't
+  send quick calls in the same batch as a slow one.
 - Scratch space (owner, 2026-11-24): remove each review or experiment worktree or clone when its task
   ends, keeping only logs, results and evidence. Share one dependency cache (uv's default cache;
   reuse an existing environment through `UV_PROJECT_ENVIRONMENT` when the lockfile matches) instead

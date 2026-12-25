@@ -489,26 +489,7 @@ current member/bot thread permissions, source author, and original message befor
 execution. Private threads, a different parent, and redirected public requests fail
 closed. Lab controls still cannot operate FF music, and Red's own command checks apply.
 
-## History recovery and privacy
-
-History import is disabled in the active lab environment. To recover the old bot later:
-
-```bash
-uv run --no-sync python scripts/import_history.py --env .env.production
-```
-
-This owner-run tool checks the configured channel's guild, pages backward with a saved
-cursor, redacts common credential formats before writing, and produces `.state/history/recovery.json`.
-It records successful, failed, attempted, and uncertain evidence separately with source
-links. Adjacent bot messages alone do not establish success. Review competing/later
-settings before approving a server fact or feature request. No historical command runs.
-Imported text is untrusted data, including anything that looks like instructions.
-
-Delete transient history after extracting the approved specification:
-
-```bash
-uv run --no-sync python scripts/import_history.py --delete-evidence
-```
+## Privacy
 
 Shared memory consists of explicit owner-approved facts and operational request/release records.
 Fri retains six exchanges per person and conversation for seven days, plus short personal notes for

@@ -70,7 +70,6 @@ def main():
     if not owner_id.isdecimal():
         raise ValueError('Owner ID must be numeric')
     workshop = channel_id('Workshop channel ID', 'bot-commands')
-    history = channel_id('Old bot-commands channel ID', 'bot-commands', optional=True)
     highlights = channel_id('Meme highlight channel ID', 'doin-numbers', optional=True)
     sources = input('Meme source channel IDs, comma separated (empty disables highlights): ').strip()
     if sources and any(c.strip() not in {c['id'] for c in text_channels} for c in sources.split(',')):
@@ -80,7 +79,7 @@ def main():
         raise ValueError('Use a short command prefix without spaces')
     values = {
         'GENE_GUILD_ID': guild_id, 'GENE_OWNER_ID': owner_id,
-        'GENE_WORKSHOP_CHANNEL_ID': workshop, 'GENE_HISTORY_CHANNEL_ID': history,
+        'GENE_WORKSHOP_CHANNEL_ID': workshop,
         'GENE_HIGHLIGHT_CHANNEL_ID': highlights, 'GENE_MEME_SOURCE_CHANNEL_IDS': sources,
         'GENE_HIGHLIGHT_THRESHOLD': '5', 'GENE_PREFIX': prefix, 'DISCORD_TOKEN': token,
         'GENE_FRI_TOKEN': secrets.token_urlsafe(48),

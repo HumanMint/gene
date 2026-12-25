@@ -1,8 +1,8 @@
 # Saved answer ancestry
 
 > **Scope:** `saved-answer-ids` is an optional `gene-fri/1` capability
-> (`src/gene/fri_protocol.py`) of the legacy standalone controller in `src/gene/`, retained
-> for `v1.0.9` compatibility. In `v1.1.0`, Fri manages conversation and memory state in its
+> (`src/gene/fri_protocol.py`) of the legacy standalone controller in `src/gene/`, kept
+> for tests and local development. In `v1.1.0`, Fri manages conversation and memory state in its
 > embedded SQLite controller in `HumanMint/fri`. The specification below is unchanged.
 
 `GET /fri/contract` advertises `saved-answer-ids`. Saved context turns expose `answer_id`: the delivered Discord reply ID, or a stable random `turn:` identity when no delivered ID was recorded. Fri sends optional `carried_answers` on `/chat/turn` only with that capability, accumulating identities after withholding at every model request. These identities are metadata, never model instructions.

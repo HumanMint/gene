@@ -109,7 +109,7 @@ def test_failed_transfer_retries_once_with_fresh_metadata_and_no_partial_file(tm
 
 def test_recent_interrupted_downloads_count_toward_capacity(tmp_path):
     from fastapi import HTTPException
-    cache = MediaCache(tmp_path, max_bytes=30, track_bytes=20)
+    cache = MediaCache(tmp_path, max_bytes=4120, track_bytes=20)
     partial = tmp_path / 'download-interrupted'
     partial.mkdir()
     (partial / 'audio.webm.part').write_bytes(b'x' * 20)

@@ -221,7 +221,7 @@ def test_expiry_waits_for_active_playback_and_crashed_lease_eventually_expires(t
 
 
 def test_free_space_reserve_and_partial_bytes_prevent_new_download(tmp_path, monkeypatch):
-    disk = Mock(free=50)
+    disk = Mock(free=4146)
     monkeypatch.setattr('gene.audio_cache.shutil.disk_usage', lambda p: disk)
     cache = MediaCache(tmp_path, max_bytes=10000, track_bytes=20, reserve_bytes=40)
     producer = Mock()
@@ -232,7 +232,7 @@ def test_free_space_reserve_and_partial_bytes_prevent_new_download(tmp_path, mon
     partial = tmp_path / 'download-incomplete'
     partial.mkdir()
     (partial / 'part').write_bytes(b'x' * 60)
-    cache.max_bytes = 70
+    cache.max_bytes = 4166
     with pytest.raises(HTTPException):
         cache.get(ID, producer)
     producer.assert_not_called()

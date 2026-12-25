@@ -12,7 +12,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from gene import fri_release, maintenance
+from gene import maintenance
 from gene.deploy import Deployer
 from gene.gene_controls import COMMANDS
 from gene.store import Store
@@ -664,38 +664,6 @@ def test_the_log_keeps_its_newest_lines_within_its_bound(tmp_path, monkeypatch):
     assert [row['action'] for row in rows] == [f'action-{i}' for i in range(100-len(rows), 100)]
 
 
-def fri_root(tmp_path, record):
-    root = tmp_path/'fri'
-    root.mkdir()
-    (root/'release.json').write_text(json.dumps(record))
-    return root
-
-
-@pytest.mark.parametrize('when,sha,exception,allowed', [
-    ('2026-10-28T04:30:00-07:00', F, '', True),
-    ('2026-10-28T07:30:00-07:00', F, '', False),
-    ('2026-10-28T07:30:00-07:00', OLD_F, '', True),  # rolling back to the Fri this one replaced
-    ('2026-10-28T07:30:00-07:00', F, 'owner: emergency fix, 2026-10-28', True),
-])
-def test_fri_releases_start_only_in_the_window(tmp_path, monkeypatch, when, sha, exception, allowed):
-    clock(monkeypatch, when)
-    assert fri_release.permitted(sha, fri_root(tmp_path, {'sha': 'e'*40, 'previous': OLD_F}), exception) is allowed
-
-
-def test_a_refused_fri_release_changes_nothing_and_is_recorded(tmp_path, monkeypatch):
-    clock(monkeypatch, '2026-10-28T07:40:00-07:00')
-    root, gene_root = fri_root(tmp_path, {'sha': OLD_F, 'previous': None}), tmp_path/'gene'
-    gene_root.mkdir()
-    monkeypatch.setattr(sys, 'argv', ['fri_release', F, '--root', str(root), '--gene-root', str(gene_root)])
-    monkeypatch.delenv('MAINTENANCE_EXCEPTION', raising=False)
-    monkeypatch.setattr(fri_release, 'FriRelease', Mock(side_effect=AssertionError('no release object')))
-    with pytest.raises(SystemExit, match=re.escape('Outside the maintenance window [03:30, 07:30) America/Los_Angeles')):
-        fri_release.main()
-    row = json.loads((gene_root/'production-actions.jsonl').read_text())
-    assert row['outcome'].startswith('refused') and row['before'] == {'fri': OLD_F} == row['after']
-    assert json.loads((root/'release.json').read_text())['sha'] == OLD_F
-
-
 def controller_db(path):
     """The tables batch-release.sh reads and writes in the controller's database, without a controller. The release
     mocks run the script on the database Fri's own code creates."""
@@ -1125,16 +1093,6 @@ def test_the_deployer_takes_back_a_feature_whose_preparation_ran_past_the_close(
         worker.process({'id': 'job', 'kind': 'feature', 'proposal': {'sha': G, 'base_sha': OLD_G}})
     worker.compose.assert_not_called()
     assert not (tmp_path/'releases'/G).exists()
-
-
-def test_fri_release_rechecks_the_window_right_before_its_switch(tmp_path):
-    from tests.test_fri_split import installation
-    release, store, calls = installation(tmp_path)
-    release.permitted = lambda: False
-    with pytest.raises(RuntimeError, match='closed before the Fri switch'):
-        release.deploy('c'*40)
-    assert not [command for command in calls if command[:2] == ['docker', 'compose']]
-    assert json.loads(release.record.read_text())['sha'] == 'b'*40
 
 
 PYPROJECT = (Path(__file__).parents[1]/'pyproject.toml').read_text()

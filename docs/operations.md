@@ -4,10 +4,9 @@
 > `ops/fri-compose.yml` plus `ops/fri-embedded.yml`; Gene's Red container uses
 > `ops/compose.yml` plus `ops/red-embedded.yml`, with
 > `GENE_CONTROLLER_URL=http://embedded-controller:8787`. `gene-worker.service` and
-> `gene-deployer.service` are masked. The cutover to this topology, and its rollback, run
-> through `ops/maintainer/batch-release.sh` with `BATCH_TARGET_TOPOLOGY=embedded`. Image
+> `gene-deployer.service` are masked. Image
 > retention, audio, the download relay, the Red playback adapter, maintainer releases, recovery and
-> privacy below are live; the rest is the historical separate-controller runbook, for the `v1.0.9` rollback topology.
+> privacy below are live; the rest is the historical separate-controller runbook.
 
 For a new installation, start with [setup](setup.md). Fri runs from
 [its own repository](https://github.com/HumanMint/fri).

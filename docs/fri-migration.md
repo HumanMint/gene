@@ -315,21 +315,7 @@ The legacy companion sends no provenance and is unaffected.
 
 ## Release and recovery
 
-The trusted coordinator is `python -m gene.fri_release <full-reviewed-fri-sha>`.
-It uses `ops/fri-compose.yml`, `/srv/fri/install.json`, `/srv/fri/release.env` and a
-separate `fri` project. Runtime mounts are only the existing Fri data/auth directories.
-Its image label must match the reviewed SHA. The companion has no release API or
-host/Docker/GitHub credentials. Existing Gene job approvals cannot target Fri.
-
-The initial migration is complete. Releases restart only Fri. Gene/Red/controller/audio
-and active workers are left alone by this coordinator. Gene's normal cog deploy/rollback never touches
-Fri's pins or service.
-
-Backups capture current controller/data state for disaster recovery. Automatic Fri
-rollback changes only code/configuration and uses current state. It never restores a
-stale database, erasure revision, approval, sent receipt or rotating auth session.
-Failed first cutover restores the legacy process; failed subsequent release restores
-the previous compatible independent image. A failed recovery needs maintainer attention.
+Fri is released and rolled back with Gene's [batch release](../ops/maintainer/batch-release.md).
 
 Rolling back Fri alone needs no cleanup: the newer controller keeps enforcing
 provenance on everything already saved.

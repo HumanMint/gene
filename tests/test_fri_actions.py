@@ -1,18 +1,11 @@
-import asyncio
-import json
 import time
-from types import SimpleNamespace
 
-import httpx
-import pytest
 from fastapi.testclient import TestClient
 
 from gene.api import create_app
-from gene.fri_chat import Chat
 from tests.test_api import actor, headers
 from tests.test_fri_agent import finish, record
 from tests.test_fri_agent import setup_agent as setup_agent
-from tests.test_fri_chat import CONTEXT, response_event
 
 
 def test_owner_learning_endpoints_reject_other_roles_and_forged_owners(setup_agent):
@@ -72,20 +65,3 @@ def test_overview_uses_delivered_reports_and_respects_erasure(setup_agent):
     assert overview['summaries'][0]['body'] == 'Friends discussed music.'
     store.personal_control('person', 'disable')
     assert not agent.overview()['reports'] and not agent.overview()['summaries']
-
-
-@pytest.mark.parametrize('offered,reply,kind,expected', [
-    (True, '', 'read_recent', 'completed'),
-    (False, '', 'read_recent', 'invalid_output'),
-    (True, 'I already did it', 'read_recent', 'invalid_output'),
-    (True, '', 'shell', 'invalid_output'),
-])
-def test_action_parser_accepts_only_offered_complete_requests(offered, reply, kind, expected):
-    async def scenario():
-        output = {'reply': reply, 'notes': [], 'request_draft': None, 'action': {'kind': kind, 'channel_id': '1'}}
-        def handler(request):
-            return httpx.Response(200, text='data: '+json.dumps(response_event('completed', json.dumps(output)))+'\n\n')
-        chat = Chat(SimpleNamespace(access_token=lambda: 'test'), httpx.MockTransport(handler))
-        result = await chat.respond('look around', {**CONTEXT, 'actions': {'read_recent': {}} if offered else {}})
-        assert result.status == expected
-    asyncio.run(scenario())

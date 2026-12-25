@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from gene.api import create_app
 from gene.config import Settings
-from gene.fri_memory import memory_intent, personal_note, plainer
+from gene.fri_memory import personal_note, plainer
 from gene.store import Conflict, Store
 from tests.test_api import actor, headers
 from tests.test_fri_endings import source
@@ -1506,26 +1506,6 @@ def test_notes_expire_on_idle_health_and_erasure(store):
     assert not store.chat_context('guild', 'public:1', 'one')['personal_memory']['notes']
     store.erase_user('one')
     assert not store.chat_context('guild', 'public:1', 'one')['personal_memory']['enabled']
-
-
-@pytest.mark.parametrize('text,expected', [
-    ('Fri, forget me please', 'disable'), ('forget me, fri!', 'disable'), ('forget me ,, fri', 'disable'),
-    ('forget me\n\nfri', 'disable'), ('forget me \u2003 please', 'disable'), ('hey fri, show my memory, please.', 'show'),
-    ('what do you remember about me fri?', 'show'), ('remember me again , fri', 'enable'),
-    ('forget me fri please', None), ('please forget me', 'disable'), ('forget me, frien', None),
-    ('fri, forget me, friday', None), ('forget me lol', None), ('forget me pleasee', None),
-])
-def test_separator_runs_keep_the_same_decisions(text, expected):
-    assert memory_intent(text) == expected
-
-
-@pytest.mark.parametrize('separator', ['\u2003', ' ', ',', ', ', '\n'])
-def test_a_long_separator_run_is_crossed_once(separator):
-    # Discord's 4,000-character cap; each suffix strip used to retry from every spot inside the run (gene #87).
-    def read(text):
-        for _ in range(10):  # Microseconds each; ten make a read long enough to time.
-            assert memory_intent(text) is None
-    assert_linear(read, lambda length: 'x' + (separator * length)[:length - 2] + 'x')
 
 
 def test_controller_keeps_gene_production_and_fri_lab_authority_separate(tmp_path):

@@ -1,65 +1,8 @@
-import asyncio
-import json
-from types import SimpleNamespace
 
-import httpx
 import pytest
 
-from gene.fri_chat import Chat
-from gene.fri_web import cite_reply, lookup
 from gene.web_policy import public_query
 from tests.test_api import actor, headers
-from tests.test_fri_chat import CONTEXT, response_event
-
-
-def search_events(kind='completed', *, searched=True, cited=True):
-    source = {'type': 'url_citation', 'url': 'https://www.python.org/downloads/', 'title': 'Python'}
-    items = ([{'type': 'web_search_call', 'id': 'ws1', 'status': 'completed'}] if searched else [])
-    items += [{'type': 'message', 'id': 'msg1', 'content': [{'type': 'output_text',
-               'text': 'A sourced answer.', 'annotations': [source] if cited else []}]}]
-    return [{'type': 'response.output_item.done', 'item': i} for i in items] + [
-        {'type': 'response.'+kind, 'response': {'output': [], 'usage': {'input_tokens': 120, 'output_tokens': 40}}}]
-
-
-def transport(stream):
-    return httpx.MockTransport(lambda _: httpx.Response(200,
-        text=''.join('data: '+json.dumps(e)+'\n\n' for e in stream)))
-
-
-def test_live_lookup_uses_subscription_and_only_public_topic():
-    def handle(request):
-        data = json.loads(request.content)
-        assert request.headers['Authorization'] == 'Bearer plan-token'
-        assert data['tools'] == [{'type': 'web_search', 'external_web_access': True}]
-        assert data['store'] is False and data['stream'] is True
-        assert not set(data) & {'max_tool_calls', 'max_output_tokens', 'previous_response_id', 'temperature'}
-        assert len(data['input']) == 1 and 'Python release' in data['input'][0]['content']
-        return httpx.Response(200, text=''.join('data: '+json.dumps(e)+'\n\n' for e in search_events()))
-    chat = Chat(SimpleNamespace(access_token=lambda: 'plan-token'), httpx.MockTransport(handle))
-    result, counters, status = asyncio.run(lookup(chat, 'Python release', 'gpt-6.2-sol', 'high'))
-    assert status == 'completed' and result['live_access'] and counters['input_tokens'] == 120
-    assert result['sources'] == ['https://www.python.org/downloads/']
-    reply = cite_reply('x'*1800, result)
-    assert len(reply) <= 1800 and 'source 1' not in reply
-    assert result['sources'][0] in cite_reply('here you go', result, include_sources=True)
-
-
-@pytest.mark.parametrize('kind,searched,cited', [('failed', True, True), ('incomplete', True, True),
-    ('interrupted', True, True), ('completed', False, True), ('completed', True, False)])
-def test_web_requires_completed_search_and_provider_citation(kind, searched, cited):
-    chat = Chat(SimpleNamespace(access_token=lambda: 'plan'), transport(search_events(kind, searched=searched, cited=cited)))
-    result, _, status = asyncio.run(lookup(chat, 'Python', 'model', 'high'))
-    assert status != 'completed' and 'error' in result and 'answer' not in result
-
-
-def test_web_call_limit_and_denial_do_not_reveal_unverified_text():
-    stream = [{'type': 'response.output_item.added', 'item': {'id': str(i), 'type': 'web_search_call'}} for i in range(6)]
-    chat = Chat(SimpleNamespace(access_token=lambda: 'plan'), transport(stream+search_events()))
-    result, _, status = asyncio.run(lookup(chat, 'Python', 'model', 'high'))
-    assert status == 'incomplete' and 'answer' not in result
-    chat.transport = httpx.MockTransport(lambda _: httpx.Response(403, json={'error': {'message': 'private diagnostic'}}))
-    result, _, status = asyncio.run(lookup(chat, 'Python', 'model', 'high'))
-    assert status == 'failed' and 'private diagnostic' not in str(result)
 
 
 @pytest.mark.parametrize('query', ['member@private.com', 'owner 123456789012345678',
@@ -71,17 +14,9 @@ def test_web_queries_reject_private_identifiers_and_local_addresses(query):
 
 def test_web_query_cannot_export_a_fact_absent_from_current_message():
     assert not public_query('a saved private fact', 'fri tell me more')
+    assert not public_query('hello\nworld', 'hello\nworld') and not public_query('a'*241, 'a'*241)
     assert public_query('Python 3.15.0 release', 'fri what changed in Python 3.15.0 release')
     assert public_query('https://www.python.org/downloads/', 'check https://www.python.org/downloads/')
-
-
-def test_search_action_requires_availability_and_current_exact_topic():
-    content = json.dumps({'reply': '', 'request_draft': None, 'notes': [],
-                          'action': {'kind': 'web_search', 'query': 'Python release'}})
-    chat = Chat(SimpleNamespace(access_token=lambda: 'plan'), transport([response_event(content=content)]))
-    assert asyncio.run(chat.respond('Python release', CONTEXT)).status == 'invalid_output'
-    result = asyncio.run(chat.respond('Python release', {**CONTEXT, 'actions': {'web_search': {}}}))
-    assert result.action['query'] == 'Python release'
 
 
 @pytest.mark.parametrize('status', ['completed', 'failed', 'incomplete', 'interrupted', 'invalid_output'])

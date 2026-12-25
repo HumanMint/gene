@@ -72,10 +72,8 @@ job approvals or expand feature-job paths to the Fri repository.
   is shared across both routes (owner, 2026-10-27): a maintainer batch that drains or one
   automatic feature or repair deployment, whichever comes first; a critical (P0) fix is
   exempt from that cap, never from the window (`CRITICAL_FIX`, `gene.maintenance critical`),
-  and rollbacks never count. Code enforces it on both routes once a release includes it
-  (`ops/maintainer/batch-release.md`). Until that release is live, an approved job can
-  still deploy at any hour; don't stop or reconfigure live services outside the window
-  to cover that.
+  and rollbacks never count. Code enforces it on both routes
+  (`ops/maintainer/batch-release.md`).
 - The owner grants standing authorization for the controller's `existing-features-v1`
   repair policy. Fresh fault reports may enter isolated verification automatically.
   Before feature code changes, require a baseline test pass, a new regression failing
@@ -111,7 +109,7 @@ job approvals or expand feature-job paths to the Fri repository.
 - Report which workflows were verified and what remains untested. A passing test
   count, healthy heartbeat, or queued track alone does not prove user-facing success.
 - Never inject synthetic live-test dialogue into a real member's conversation.
-  Use `python -m gene.fri_eval` for isolated voice checks. Live conversation writes
+  Use `python -m fri.fri_eval` in the Fri repository for isolated voice checks. Live conversation writes
   require a matching Discord event; usage receipts are separate from chat history.
 - Gene's voice is concise, calm, and structured. Fri can be playful and lightly
   sarcastic. Neither should pretend a job or deployment has succeeded.

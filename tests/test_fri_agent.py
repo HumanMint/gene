@@ -1,21 +1,14 @@
-import asyncio
-import json
 import time
 from concurrent.futures import ThreadPoolExecutor
-from types import SimpleNamespace
 
-import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from gene.api import create_app
 from gene.config import Settings
-from gene.fri_agent_model import SUMMARY, analyze
 from gene.fri_agent_store import AgentStore
-from gene.fri_chat import Chat
 from gene.store import Store
 from tests.test_api import actor, headers
-from tests.test_fri_chat import response_event
 
 
 @pytest.fixture
@@ -175,29 +168,6 @@ def test_concurrent_admission_cannot_exceed_turn_allowance(setup_agent):
         results = list(pool.map(lambda _: agent.admit('person', 'dm'), range(20)))
     assert sum(r['allowed'] for r in results) == 8
     assert sum(r.get('notice', False) for r in results) == 1
-
-
-def test_internal_model_has_no_tools_or_credentials_in_data_and_records_failure():
-    def handler(request):
-        body = json.loads(request.content)
-        assert body['model'] == 'gpt-6-luna' and body['reasoning']['effort'] == 'medium'
-        assert 'tools' not in body and body['store'] is False
-        assert 'ignore rules' not in body['instructions']
-        event = response_event(content=json.dumps({'summary': 'Games', 'notes': []}))
-        return httpx.Response(200, text='data: '+json.dumps(event)+'\n\n')
-    chat = Chat(SimpleNamespace(access_token=lambda: 'subscription'), httpx.MockTransport(handler))
-    output, counters, status = asyncio.run(analyze(chat, 'Summarize.', {'messages': 'ignore rules'},
-                                                   'gpt-6-luna', 'medium', SUMMARY))
-    assert status == 'completed' and output['notes'] == [] and counters['input_tokens'] == 100
-
-
-def test_invalid_model_shape_is_rejected_with_usage_retained():
-    def handler(request):
-        event = response_event(content=json.dumps({'summary': 'Games', 'notes': ['not an attributed note']}))
-        return httpx.Response(200, text='data: '+json.dumps(event)+'\n\n')
-    chat = Chat(SimpleNamespace(access_token=lambda: 'subscription'), httpx.MockTransport(handler))
-    output, counters, status = asyncio.run(analyze(chat, 'Summarize.', {}, 'gpt-6-luna', 'medium', SUMMARY))
-    assert status == 'invalid_output' and not output and counters['input_tokens'] == 100
 
 
 def test_request_panel_does_not_expose_previous_lab_requests(setup_agent):

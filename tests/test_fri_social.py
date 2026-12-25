@@ -1,24 +1,15 @@
 """Offline complete reminder and group-plan workflows, including failure fences."""
 
-import asyncio
 import datetime as dt
-import json
 import time
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
 
-import discord
-import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from gene.api import create_app
 from gene.config import Settings
 from gene.fri_context import ChatSource
-from gene.fri_errors import ControllerRejected
-from gene.fri_social import SocialButton, component, deliver_one, execute, render, show_preview
 from gene.fri_social_store import Social, local_timestamp
-from gene.fri_workspace import send_once
 from gene.store import Store
 
 DM = {'guild_id': '123', 'user_id': '10', 'channel_id': '456', 'conversation_id': 'private:999'}
@@ -183,212 +174,43 @@ def test_plan_interactions_are_bound_to_event_channel_card_and_identity(store, f
 def api(tmp_path):
     settings = Settings(tmp_path/'api.db', '123', '10', 'runtime', 'worker', 'deploy',
                         workshop_channel_id='456', fri_token='fri')
-    client = TestClient(create_app(settings))
-    async def call(method, path, body=None):
-        result = client.request(method, path, json=body, headers={'Authorization': 'Bearer fri'})
-        if result.status_code >= 400:
-            raise ControllerRejected(str(result.json()))
-        return result.json()
-    return client, call
+    return TestClient(create_app(settings))
 
 
 def test_api_service_and_scope_boundaries(api):
-    client, _ = api
     body = {**DM, 'source': source().model_dump(), 'revision': 0, 'body': 'update mods', 'local_time': future(), 'timezone': 'UTC'}
     for role in ('runtime', 'worker', 'deploy'):
-        assert client.post('/social/reminders/prepare', json=body, headers={'Authorization': 'Bearer '+role}).status_code == 401
+        assert api.post('/social/reminders/prepare', json=body, headers={'Authorization': 'Bearer '+role}).status_code == 401
     for edits in ({'guild_id': '124'}, {'conversation_id': 'public:999'}, {'channel_id': '1234'}):
-        assert client.post('/social/reminders/prepare', json={**body, **edits}, headers={'Authorization': 'Bearer fri'}).status_code == 403
-    assert client.post('/social/reminders/prepare', json=body, headers={'Authorization': 'Bearer fri'}).status_code == 200
+        assert api.post('/social/reminders/prepare', json={**body, **edits}, headers={'Authorization': 'Bearer fri'}).status_code == 403
+    assert api.post('/social/reminders/prepare', json=body, headers={'Authorization': 'Bearer fri'}).status_code == 200
 
 
-def runtime(api, tmp_path):
-    client, call = api
-    social = Social(client.app.state.store)
-    row = confirmed(social)
-    due(client.app.state.store, row['id'])
-    preview = SimpleNamespace(author=SimpleNamespace(id=50), edit=AsyncMock())
-    dm = Mock(spec=discord.DMChannel, recipient=SimpleNamespace(id=10), fetch_message=AsyncMock(return_value=preview))
-    fri = SimpleNamespace(api=call, data=tmp_path, guild_id=123, user=SimpleNamespace(id=50),
-        agent=SimpleNamespace(config={'enabled': True, 'support_dms': True}, member=AsyncMock(return_value=SimpleNamespace(id=10))),
-        fetch_channel=AsyncMock(return_value=dm))
-    return fri, social, row
+def test_a_plan_is_prepared_and_published_through_the_api_in_a_public_channel_only(api):
+    def post(path, scope, at=0, **body):
+        body['source'] = source(at, interaction=at > 0, public=True).model_dump()
+        return api.post('/social/plans/'+path, json={**scope, 'revision': 0, **body}, headers={'Authorization': 'Bearer fri'})
+    plan = {'title': 'Helldivers', 'local_times': future()+'\n'+future(2), 'timezone': 'UTC',
+            'request_text': 'help us choose times for Helldivers'}
+    assert post('prepare', DM, **plan).status_code == 403
+    item = post('prepare', PUBLIC, **plan).json()['id']
+    assert api.post(f'/social/plans/{item}/bind', json={**PUBLIC, 'message_id': '777'},
+                    headers={'Authorization': 'Bearer fri'}).status_code == 200
+    assert post(item+'/decide', PUBLIC, 1, decision='publish', preview_id='777').json()['state'] == 'open'
 
 
-@pytest.mark.parametrize('failure', ['', 'timeout', 'departed', 'wrong_dm', 'receipt', 'erase_receipt'])
-def test_delivery_attempts_once_restarts_and_does_not_resurrect_erased_reminders(api, tmp_path, monkeypatch, failure):
-    async def scenario():
-        fri, social, row = runtime(api, tmp_path)
-        sender = AsyncMock(return_value={'id': '987'})
-        monkeypatch.setattr('gene.fri_social.send_once', sender)
-        if failure == 'timeout':
-            sender.side_effect = TimeoutError()
-        if failure == 'departed':
-            fri.agent.member.return_value = None
-        if failure == 'wrong_dm':
-            fri.fetch_channel.return_value.recipient.id = 11
-        real_api = fri.api
-        async def flaky(method, path, body=None):
-            if failure in ('receipt', 'erase_receipt') and path.endswith('/finish'):
-                raise OSError('receipt unavailable')
-            return await real_api(method, path, body)
-        fri.api = flaky
-        if failure in ('receipt', 'erase_receipt'):
-            with pytest.raises(OSError):
-                await deliver_one(fri)
-            files = list((tmp_path/'reminder-receipts').glob('*.json'))
-            assert len(files) == 1 and 'update the mods' not in files[0].read_text()
-            if failure == 'erase_receipt':
-                social.store.personal_control('10', 'disable')
-        else:
-            await deliver_one(fri)
-        fri.api = real_api
-        await deliver_one(fri)
-        assert sender.await_count == (0 if failure in ('departed', 'wrong_dm') else 1)
-        items = social.reminder_list(DM)['items']
-        if failure == 'erase_receipt':
-            assert items == []
-        else:
-            assert items[0]['state'] == ('failed' if failure in ('departed', 'wrong_dm') else 'uncertain' if failure == 'timeout' else 'sent')
-        assert not list((tmp_path/'reminder-receipts').glob('*.json'))
-        if sender.await_count:
-            payload = sender.await_args.args[1]
-            assert payload['target_id'] == '999' and payload['body'].startswith('Reminder\nScheduled for')
-            assert sender.await_args.kwargs['embed']['description'] == 'update the mods'
-    asyncio.run(scenario())
-
-
-def test_tools_prepare_preview_then_explicit_bound_button_schedules_without_model(api, tmp_path):
-    async def scenario():
-        client, call = api
-        event = source()
-        message = Mock(spec=discord.Message, id=int(event.id), content='remind me tomorrow to update the mods',
-            author=SimpleNamespace(id=10, display_name='Member'), guild=None, webhook_id=None)
-        message.channel = Mock(spec=discord.DMChannel, id=999, fetch_message=AsyncMock(return_value=message))
-        message.reply = AsyncMock(return_value=SimpleNamespace(id=888))
-        agent = SimpleNamespace(config={'enabled': True, 'support_dms': True}, member=AsyncMock(return_value=SimpleNamespace(id=10)))
-        fri = SimpleNamespace(api=call, data=tmp_path, agent=agent, guild_id=123, workshop_id=456, user=SimpleNamespace(id=50))
-        actions = SimpleNamespace(event=message, public=False, guild=123, user=10, agent=agent, fri=fri,
-            scope=DM, revision=0, private_evidence=False, message=message.content)
-        action = {'kind': 'reminder_prepare', 'body': 'update the mods', 'local_time': future(), 'timezone': 'UTC'}
-        result = await execute(actions, action)
-        await show_preview(fri, message, result['social_preview'])
-        social = Social(client.app.state.store)
-        row = social.reminder_list(DM)['items'][0]
-        assert row['state'] == 'pending' and social.reminder_claim() is None
-        button = SocialButton('reminder', row['id'], 'confirm')
-        interaction = Mock(spec=discord.Interaction, client=fri, id=int(source(2, interaction=True).id),
-            user=SimpleNamespace(id=10, bot=False, display_name='Member'), guild_id=None, channel_id=999,
-            channel=message.channel, message=SimpleNamespace(id=888, author=fri.user),
-            data={'custom_id': button.item.custom_id}, response=SimpleNamespace(defer=AsyncMock()),
-            edit_original_response=AsyncMock(), followup=SimpleNamespace(send=AsyncMock()))
-        await button.callback(interaction)
-        assert social.reminder_list(DM)['items'][0]['state'] == 'scheduled'
-        assert interaction.edit_original_response.await_count == 1
-        assert not interaction.followup.send.await_count
-        assert component(interaction, 50)
-        interaction.message.author.id = 51
-        assert not component(interaction, 50)
-        actions.private_evidence = True
-        assert 'blocked' in await execute(actions, action)
-    asyncio.run(scenario())
-
-
-def test_cards_use_bounded_persistent_buttons_and_disabled_pings(store):
+def test_forget_erases_personal_notes_and_social_rows_without_removing_other_members_work(store):
     social = Social(store)
-    row = published(social)
-    row['title'] = '@everyone **game**'
-    text, view = render('plan', row)
-    assert '@\u200beveryone' in text and len(view.children) == 5
-    for child in view.children:
-        assert child.is_persistent()
-    assert all(len(child.item.custom_id) < 100 for child in view.children)
+    store.save_chat('123', 'private:999', '10', 0, 'I like Minecraft', 'noted', 'model', 'high',
+                    notes=[{'category': 'games', 'evidence': 'I like Minecraft'}])
+    social.reminder_prepare(DM, source(1), 0, 'update mods', future(), 'UTC')
+    social.plan_prepare(PUBLIC, source(2, public=True), 0, 'Helldivers', future()+'\n'+future(2),
+                        'UTC', 'help us choose times for Helldivers')
+    other = {**DM, 'user_id': '11', 'conversation_id': 'private:1000'}
+    social.reminder_prepare(other, source(3, user='11', channel='1000'), 0, 'keep this reminder', future(), 'UTC')
+    store.personal_control('10', 'disable')
+    assert store.chat_context('123', 'private:999', '10')['personal_memory'] == {'enabled': False, 'notes': []}
     with store.connection() as db:
-        assert db.execute('SELECT COUNT(*) FROM fri_plan_votes').fetchone()[0] == 0
-
-
-def test_game_night_tool_publish_availability_and_rsvp_buttons_use_real_controller(api, tmp_path):
-    async def scenario():
-        client, call = api
-        guild = SimpleNamespace(id=123, me=object())
-        channel = Mock(spec=discord.TextChannel, id=456, parent_id=None, guild=guild,
-            permissions_for=lambda _: SimpleNamespace(view_channel=True, read_message_history=True, send_messages=True))
-        message = Mock(spec=discord.Message, id=int(source(public=True).id),
-            content='help us choose times for Helldivers', author=SimpleNamespace(id=10, display_name='Organizer'),
-            guild=guild, channel=channel, webhook_id=None)
-        channel.fetch_message = AsyncMock(return_value=message)
-        message.reply = AsyncMock(return_value=SimpleNamespace(id=777))
-        agent = SimpleNamespace(config={'enabled': True, 'support_dms': True}, allowed=lambda _: True,
-            member=AsyncMock(return_value=SimpleNamespace(id=10)))
-        fri = SimpleNamespace(api=call, data=tmp_path, guild_id=123, workshop_id=456, agent=agent, user=SimpleNamespace(id=50))
-        actions = SimpleNamespace(event=message, public=True, guild=123, user=10, agent=agent, fri=fri,
-            scope=PUBLIC, revision=0, private_evidence=False, message=message.content)
-        result = await execute(actions, {'kind': 'plan_prepare', 'title': 'Helldivers',
-            'local_times': future()+'\n'+future(2), 'timezone': 'UTC'})
-        await show_preview(fri, message, result['social_preview'])
-        item = result['social_preview']['item']['id']
-        async def click(decision, user, offset):
-            button = SocialButton('plan', item, decision)
-            interaction = Mock(spec=discord.Interaction, client=fri, id=int(source(offset, interaction=True, public=True).id),
-                user=SimpleNamespace(id=user, bot=False, display_name='Member'), guild_id=123, guild=guild,
-                channel_id=456, channel=channel, message=SimpleNamespace(id=777, author=fri.user),
-                data={'custom_id': button.item.custom_id}, response=SimpleNamespace(defer=AsyncMock()),
-                edit_original_response=AsyncMock(), followup=SimpleNamespace(send=AsyncMock()))
-            await button.callback(interaction)
-            return interaction
-        assert (await click('publish', 11, 1)).edit_original_response.await_count == 0
-        assert (await click('publish', 10, 2)).edit_original_response.await_count == 1
-        assert (await click('vote1', 11, 3)).edit_original_response.await_count == 1
-        assert (await click('final1', 10, 4)).edit_original_response.await_count == 1
-        assert (await click('going', 11, 5)).edit_original_response.await_count == 1
-        with client.app.state.store.connection() as db:
-            row = Social(client.app.state.store).plan_row(db, item, PUBLIC)
-        assert row['state'] == 'finalized' and row['selected'] == 1 and row['rsvps']['going'] == 1
-        assert message.reply.await_count == 1
-        assert message.reply.await_args.kwargs['allowed_mentions'].everyone is False
-        assert (await click('cancel', 10, 6)).edit_original_response.await_count == 1
-    asyncio.run(scenario())
-
-
-@pytest.mark.parametrize('body', ['*'*1000, '😀'*1000, '`'*1000], ids=['markdown', 'utf16', 'backticks'])
-def test_full_reminder_body_fits_confirm_preview_and_single_attempt_delivery(api, tmp_path, monkeypatch, body):
-    async def scenario():
-        client, call = api
-        social = Social(client.app.state.store)
-        row = social.reminder_prepare(DM, source(), 0, body, future(), 'UTC')
-        expected = discord.utils.escape_markdown(discord.utils.escape_mentions(body))
-        def valid_layout(content, embed):
-            assert len((content or '').encode('utf-16-le'))//2 <= 2000
-            assert embed and embed.description == expected
-            assert len(embed.description.encode('utf-16-le'))//2 <= 4096
-        async def reply(content=None, **kwargs):
-            valid_layout(content, kwargs.get('embed'))
-            assert not kwargs.get('suppress_embeds', False)
-            assert kwargs['view'].children[0].item.label == 'Confirm'
-            return SimpleNamespace(id=888)
-        posted = SimpleNamespace(author=SimpleNamespace(id=50), edit=AsyncMock())
-        dm = Mock(spec=discord.DMChannel, id=999, recipient=SimpleNamespace(id=10), fetch_message=AsyncMock(return_value=posted))
-        event = Mock(spec=discord.Message, author=SimpleNamespace(id=10), guild=None, channel=dm, reply=AsyncMock(side_effect=reply))
-        fri = SimpleNamespace(api=call, data=tmp_path, guild_id=123, workshop_id=456, user=SimpleNamespace(id=50),
-            agent=SimpleNamespace(config={'enabled': True, 'support_dms': True}, member=AsyncMock(return_value=SimpleNamespace(id=10))),
-            fetch_channel=AsyncMock(return_value=dm), http=SimpleNamespace(token='synthetic-test-token'))
-        await show_preview(fri, event, {'kind': 'reminder', 'item': row})
-        social.reminder_decide(row['id'], DM, source(2, interaction=True), 0, 'confirm', '888')
-        due(client.app.state.store, row['id'])
-        requests = []
-        def transport(request):
-            requests.append(request)
-            payload = json.loads(request.content)
-            valid_layout(payload['content'], discord.Embed.from_dict(payload['embeds'][0]))
-            assert not payload.get('flags', 0) & 4
-            assert payload['allowed_mentions'] == {'parse': []}
-            return httpx.Response(200, json={'id': '987'})
-        async def sender(f, post, **kwargs):
-            return await send_once(f, post, transport=httpx.MockTransport(transport), **kwargs)
-        monkeypatch.setattr('gene.fri_social.send_once', sender)
-        await deliver_one(fri)
-        await deliver_one(fri)
-        assert len(requests) == 1
-        assert social.reminder_list(DM)['items'][0]['state'] == 'sent'
-        valid_layout(posted.edit.await_args.kwargs['content'], posted.edit.await_args.kwargs['embed'])
-    asyncio.run(scenario())
+        for table in ('fri_reminders', 'fri_plans', 'fri_plan_votes', 'fri_social_events', 'personal_notes', 'personal_note_removals'):
+            assert not db.execute('SELECT 1 FROM '+table+' WHERE user_id=?', ('10',)).fetchone()
+    assert social.reminder_list(other)['items'][0]['body'] == 'keep this reminder'

@@ -30,7 +30,7 @@ after the reply, error or preview is delivered, with a five-minute expiry as a
 fallback if delivery never finishes. Only Fri's own waiting notices are removed.
 Background attention rechecks ongoing and recently completed replies before speaking.
 
-`python -m gene.fri_eval --suite images` checks the selected subscription model with
+`python -m fri.fri_eval --suite images` checks the selected subscription model with
 synthetic color/shape images. It records usage without writing synthetic dialogue
 into a member's Discord conversation or saved chat history.
 
@@ -77,10 +77,8 @@ active plans per organizer, ten per server, and 100 respondents per plan; plans
 expire one day after their latest option. Privacy erasure removes the member’s
 responses and cancels/removes their own stored plans; posted cards are separate.
 
-`tests/test_fri_image_share.py` and `tests/test_fri_social.py` exercise these workflows
-with fake model/Discord transports and real controller persistence, without network
-access or credentials. They do not establish live Discord delivery or actual model
-date interpretation.
+`tests/test_fri_social.py` covers the controller's reminders and plans, without network
+access or credentials. Fri's repository tests the Discord side.
 
 Discord supplies authenticated events and renders results. The conversational runner
 chooses from explicitly offered tools, can take up to four steps in one turn, and
@@ -242,8 +240,8 @@ authorize anything. Decisions are stored as typed turns, never fabricated speech
 reaction delivery is not claimed by the history record. Normal retention, scope
 isolation and erasure apply. Meme attention has its own unchanged controls.
 
-`tests/test_fri_endings.py` covers the shortcut, pending-request fences, typed
-history, schema validation and Discord delivery checks. `python -m gene.fri_eval
+`tests/test_fri_endings.py` covers pending-request fences, typed
+history and schema validation. `python -m fri.fri_eval
 --suite endings` checks actual model choices on isolated fictional conversations,
 including a playful follow-up, closing acknowledgments, clarifications and distress.
 It writes only anonymous usage receipts, never Discord messages or member history.
@@ -280,16 +278,15 @@ scope, displayed when requested, and erased by the existing privacy controls.
 `tests/test_fri_continuity.py` exercises the question/answer path through Fri,
 the real controller and installed Red checks using offline Discord/model transports.
 It also tests scope, cancellation, edits, privacy, expiry, restart, duplicate
-delivery and bounded research recovery. `python -m gene.fri_eval --suite continuity`
+delivery and bounded research recovery. `python -m fri.fri_eval --suite continuity`
 checks actual model choices across turns and performs isolated live public research,
 with anonymous evaluation usage only. It cannot invoke Discord or write conversations.
 These checks do not prove audible playback or guarantee that every public question
 has an accessible, current answer.
 
 `tests/test_fri_workspace.py` covers persistence, scope isolation, erase/revision
-fences, fresh owner approvals, stale draft versions, restart and ambiguous sends,
-revoked permissions, lost controller receipts and the bounded tool chain. Existing
-Gene controls and repair tests remain relevant. `python -m gene.fri_eval --suite
-foundation` checks actual model choices using synthetic isolated cases: it cannot
-save conversations or post to Discord. Delivery tests use a fake Discord transport;
-they do not replace a member's real interaction with the new preview.
+fences, fresh owner approvals, stale draft versions, restart and ambiguous sends.
+Fri's repository tests the Discord side. Existing Gene controls and repair tests
+remain relevant. `python -m fri.fri_eval --suite foundation` checks actual model
+choices using synthetic isolated cases: it cannot save conversations or post to
+Discord. None of these replace a member's real interaction with the new preview.

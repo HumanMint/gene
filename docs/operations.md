@@ -370,51 +370,9 @@ keeps the model and effort it started with, and an unavailable selection fails v
 pinned Codex CLI updated deliberately. Fri's models, failover and usage are in
 [Fri's operations guide](https://github.com/HumanMint/fri/blob/main/docs/operations.md).
 
-### Connect Fri on the personal VM
+### Connect Fri
 
-Create a distinct Discord bot application. Enable Message Content Intent so Fri can recognize
-her name in normal messages. Enable the application's Server Members Intent for complete
-role-roster REST reads used by archive rotation; Presence remains off. The runtime does not
-subscribe to Members/Presence gateway events. Run `scripts/configure_fri.py`
-locally, enter the bot token privately, and use its printed invite if Fri is not in the Lab.
-It writes `.secrets/fri.env`; Gene's existing bot identity is untouched.
-
-Run `uv run --no-sync python scripts/connect_fri_chatgpt.py`. This uses the official
-Sign in with ChatGPT flow for a personal self-hosted VM, with PKCE, nonce/state validation,
-signed ID-token checks, and the `chatgpt.tokens.use.direct` plan scope. The stable opaque
-VM identity is `.secrets/fri-hostinger-id.json`; reuse it when reconnecting this VM.
-No API key, copied Codex token, or private ChatGPT endpoint is used for chat.
-
-Transfer the verified session over SSH to `/srv/gene/secrets/fri-chatgpt/session.json`,
-mode 0600, with the containing directory owned by UID 10001 (0700). Only Fri mounts that
-directory, read/write, so it can atomically rotate refresh credentials under a lock.
-After transfer, the VM owns refreshes. Never overwrite a live rotated token with a stale
-local copy. Reconnection is a new interactive authorization; stop Fri before replacing
-its session and mark/remove the transferred local credential. Keep the host identity.
-
-Deploy Fri using the [separate Fri deployment guide](fri-migration.md#release-and-recovery).
-
-The runtime image pins Fri's trusted implementation under `src/gene/`; it does not mount
-mutable feature cogs, host files, the Docker socket, or development credentials. Fri's chat
-has no executable tools. Gene receives only its functional service credential. Owner UI
-callbacks and the controller enforce authorization independently of model text.
-
-### Original split deployment (before Fri attention)
-
-Only Gene's `runtime.env` uses the reviewed FF guild, workshop, highlight, and meme-source IDs
-from the private `.env.production` configuration. Set `GENE_PRESENCE=online` and
-`GENE_SHOW_FRI=false` there. Fri's `fri.env` and the controller's `GENE_GUILD_ID` and workshop
-remained the Lab IDs; Fri identified as invisible during that stage. In `controller.env`, set
-`GENE_RUNTIME_GUILD_ID` to FF so Gene's privacy endpoint accepts its users without extending
-Fri's request/chat/approval authority outside the Lab. Worker and deployer credentials stay distinct.
-Gene's saved Red settings remain per guild. Confirm FF text and voice permissions, fresh
-heartbeats with the exact guild/presence/SHA, and guild-only command registrations after switching.
-Remove the stale Lab Gene command after successful promotion, retaining its JSON for rollback.
-The original Lab stage kept Fri unannounced while they were under development.
-
-Sources: [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source),
-[self-hosted VMs](https://developers.openai.com/siwc/token-sharing-open-source/self-hosted-vms),
-[plan inference](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference).
+Install Fri from [its own guide](https://github.com/HumanMint/fri/blob/main/docs/operations.md#new-installations).
 
 ### Discord requests: approve and deploy
 
@@ -686,27 +644,7 @@ promoted into verified quotations. Previous bot replies and style examples never
 prove a member said something. The voice should stay brief for casual check-ins
 and verify disputed attribution rather than arguing from uncertain memory.
 
-Never call `Fri.talk` with fabricated owner messages for a live smoke test. Run
-`uv run python -m gene.fri_eval` for six isolated voice/attribution
-cases using fictional members. This evaluator calls `Chat.respond` directly with
-empty server facts, disabled personal memory and no actions. It has no conversation,
-note, settings, learning or Discord-message write path; only anonymous usage is
-saved under `evaluation`. Inspect the replies against the printed expectations.
-Keep evaluation output private. Production membership/permission checks are
-read-only; do not turn real users or channels into synthetic conversation fixtures.
-
-The October 2026 repair removed confirmed maintainer test rows and their observed
-contaminated replies from the active database, retaining a private pre-repair backup.
-Do not restore those rows into active chat context during rollback. Test scripts
-that previously injected owner conversations are retired; source receipts and the
-isolated evaluator are required for future validation.
-
-Fri now has a persistent Hostinger heartbeat and a Discord adapter. Gene's Red
-extensions and separate audio services are unchanged. Promote Fri and the
-controller's primary guild/workshop together to FF; preserve the prior Lab env
-and command registration for rollback. Set `FRI_PRESENCE=online` in fri.env for
-public presence (omitting it keeps new installations invisible). No global
-commands are registered.
+Never fake owner messages for a live smoke test: use Fri's isolated evaluator, `python -m fri.fri_eval`.
 
 ### Daily public statuses
 
@@ -740,7 +678,6 @@ Statuses use Discord's [custom activity state](https://docs.discord.com/develope
 The generator uses the existing subscription with [structured output](https://developers.openai.com/api/docs/guides/structured-outputs),
 local output validation, and no tools. No API key is needed. `fri-health.json` includes a
 status receipt; a sent gateway payload alone does not establish how every Discord client renders it.
-Use `python -m gene.fri_eval --suite pronouns` for isolated pronoun/voice checks.
 
 Set `FRI_CHANNEL_IDS` in both controller.env and fri.env to the explicit allowed
 channels. Set `FRI_HISTORY_CHANNEL_IDS` and `FRI_LEARNING_ROLE_ID` in controller.env.
@@ -1070,9 +1007,7 @@ actual result, distinguishing rejection, votes, enqueueing and confirmed complet
 
 `gene-health.json` reports `controls_running`; `/controls/catalog` (Fri credential)
 is fresh for 20 seconds after the last runtime poll. Deployment checks both readiness
-and the offered command catalog. `python -m gene.fri_eval --suite controls` tests model
-choices with fictional context and inert receipts: it never submits a Gene command,
-writes a member conversation, or sends a Discord message. Usage is recorded as evaluation.
+and the offered command catalog.
 
 ### Selected-track preparation and Fri request previews
 
@@ -1135,8 +1070,6 @@ With the standing repair policy enabled, the harness can submit the checked repo
 `/repairs`; an accepted receipt means verification was queued, not that a defect was
 confirmed or fixed. Current same-member, same-conversation repair receipts are available
 on follow-up diagnoses. Failed acknowledgements remain uncertain and never claim success.
-Run `python -m gene.fri_eval --suite diagnosis` for isolated model choices with
-fictional reports and inert evidence. It never writes member conversations or commands.
 
 Fri's request draft has a **Review request** button in the current chat, including DMs.
 The full preview offers **Submit & allow coding** only to the verified owner; other
@@ -1151,11 +1084,6 @@ same member and conversation, with current channel access rechecked. They distin
 an earlier enqueue from a later denied attempt; they never prove audible playback.
 Erasure removes these receipts. A proposal based on an older release gets an
 informational notice with its saved diff, without an active approval button.
-
-Attention still uses Luna. Investigations use `gpt-6.2-sol` at `xhigh`; the conversation
-and coding defaults remain `gpt-6.2-sol` at `high`. The investigation prompt still gets
-bounded error evidence and release state, with no added shell or log-reading authority.
-
 
 ## Verified automatic repairs
 

@@ -14,7 +14,7 @@ from gene.store import Store
 
 
 def pytest_collection_modifyitems(config, items):
-    """GENE_SHARD=i/n keeps every n-th collected test from the i-th, so the n shards together run each test once."""
+    """GENE_SHARD=i/n keeps every n-th test id from the i-th, sorted because each process may collect in another order."""
     spec = os.environ.get('GENE_SHARD', '')
     if not spec:
         return
@@ -24,8 +24,12 @@ def pytest_collection_modifyitems(config, items):
         index = count = 0
     if not 0 <= index < count:
         raise pytest.UsageError(f'GENE_SHARD must be i/n with 0 <= i < n, not {spec!r}')
-    config.hook.pytest_deselected(items=[item for position, item in enumerate(items) if position % count != index])
-    items[:] = items[index::count]
+    ids = sorted(item.nodeid for item in items)
+    if repeated := [one for one, following in zip(ids, ids[1:]) if one == following]:
+        raise pytest.UsageError(f'GENE_SHARD needs unique test ids, but {repeated[0]} repeats')
+    shard = set(ids[index::count])
+    config.hook.pytest_deselected(items=[item for item in items if item.nodeid not in shard])
+    items[:] = [item for item in items if item.nodeid in shard]
 
 
 gene_test_config = TemporaryDirectory(prefix='gene-test-config-')

@@ -1,5 +1,7 @@
 import datetime as dt
 import os
+import subprocess
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from zoneinfo import ZoneInfo
@@ -13,8 +15,31 @@ from gene.reviews import request_reference
 from gene.store import Store
 
 
+def pytest_cmdline_main(config):
+    """GENE_JOBS=n runs this run's tests in n processes side by side, each with its own share, and prints them in turn."""
+    jobs = int(os.environ.get('GENE_JOBS') or 1)
+    if jobs == 1:
+        return None
+    index, count = (int(part) for part in (os.environ.get('GENE_SHARD') or '0/1').split('/'))
+    with TemporaryDirectory(prefix='gene-test-jobs-') as folder:
+        running = []
+        for job in range(jobs):
+            output = Path(folder, str(job)).open('w+')
+            running.append((output, subprocess.Popen(
+                [sys.executable, '-m', 'pytest', *config.invocation_params.args], stdout=output, stderr=output,
+                env={**os.environ, 'GENE_JOBS': '1', 'GENE_SHARD': f'{index + count * job}/{count * jobs}'})))
+        codes = [process.wait() for _, process in running]
+        for output, _ in running:
+            output.seek(0)
+            print(output.read(), flush=True)
+            output.close()
+    failed = [code for code in codes if code not in (0, 5)]  # 5: a share without tests, as in a run of one small file.
+    return failed[0] if failed else min(codes)
+
+
 def pytest_collection_modifyitems(config, items):
-    """GENE_SHARD=i/n keeps every n-th test id from the i-th, sorted because each process may collect in another order."""
+    """GENE_SHARD=i/n keeps every n-th test function from the i-th, sorted because each process may collect in another
+    order. A function's cases stay together: they share what the first one works out (the note bounds' answers)."""
     spec = os.environ.get('GENE_SHARD', '')
     if not spec:
         return
@@ -24,12 +49,12 @@ def pytest_collection_modifyitems(config, items):
         index = count = 0
     if not 0 <= index < count:
         raise pytest.UsageError(f'GENE_SHARD must be i/n with 0 <= i < n, not {spec!r}')
-    ids = sorted(item.nodeid for item in items)
-    if repeated := [one for one, following in zip(ids, ids[1:]) if one == following]:
-        raise pytest.UsageError(f'GENE_SHARD needs unique test ids, but {repeated[0]} repeats')
-    shard = set(ids[index::count])
-    config.hook.pytest_deselected(items=[item for item in items if item.nodeid not in shard])
-    items[:] = [item for item in items if item.nodeid in shard]
+
+    def function(item):
+        return item.nodeid.split('[')[0]
+    shard = set(sorted({function(item) for item in items})[index::count])
+    config.hook.pytest_deselected(items=[item for item in items if function(item) not in shard])
+    items[:] = [item for item in items if function(item) in shard]
 
 
 gene_test_config = TemporaryDirectory(prefix='gene-test-config-')

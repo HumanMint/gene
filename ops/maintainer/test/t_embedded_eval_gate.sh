@@ -22,7 +22,10 @@ journal_has evaluated; run 1 resume 0; output_has 'verify-off must follow the la
 run 0 verify-off 0
 # A new decision (passing evals this time) invalidates that verify-off.
 run 0 evals 0; journal_has evaluated; run 1 resume 0; output_has 'verify-off must follow the latest eval decision'
-run 0 verify-off 0; run 0 resume 0; run 0 cleanup 0
+run 0 verify-off 0
+# A failed rerun cancels the earlier pass and its verify-off.
+MOCK_EVAL_FAIL=sass run 1 evals 0; run 1 verify-off 0; run 1 resume 0
+run 0 evals 0; run 0 verify-off 0; run 0 resume 0; run 0 cleanup 0
 journal_has resumed; units down
 # The window closes during the last suite: nothing is decided, the release is rolled back and development resumes at the old one.
 OLD_F=$F; F=2222222222222222222222222222222222222222; ST=$BATCH_ROOT/staging/batch-$G-$F; JOURNAL=$ST/journal; next_day

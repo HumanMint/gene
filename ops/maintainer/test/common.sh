@@ -40,6 +40,22 @@ setting() {  # key: the controller's setting, read as the DB owner
   as_owner "$GENE_PY" -c 'import sqlite3, sys; print(sqlite3.connect(sys.argv[1]).execute("SELECT value FROM settings WHERE key=?", (sys.argv[2],)).fetchone()[0])' \
     "$BATCH_ROOT/data/controller/gene.sqlite3" "$1"
 }
+job_in_flight() {  # job state: a feature job is building or deploying
+  as_owner "$GENE_PY" - "$BATCH_ROOT/data/controller/gene.sqlite3" "$@" <<'PY'
+import sqlite3, sys, time
+path, job, state = sys.argv[1:4]
+with sqlite3.connect(path) as db:
+    db.execute('INSERT INTO jobs(id,guild_id,user_id,source_id,source_url,body,state,created,updated) '
+               'VALUES (?,?,?,?,?,?,?,?,?)', (job, '444', '1', 'src-'+job, '', 'in flight', state, time.time(), time.time()))
+PY
+}
+job_fails() {  # job
+  as_owner "$GENE_PY" - "$BATCH_ROOT/data/controller/gene.sqlite3" "$1" <<'PY'
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    db.execute("UPDATE jobs SET state='failed' WHERE id=?", (sys.argv[2],))
+PY
+}
 deployment_in_flight() {  # job sha base: the controller has claimed a feature deployment of sha over base
   as_owner "$GENE_PY" - "$BATCH_ROOT/data/controller/gene.sqlite3" "$@" <<'PY'
 import sqlite3, sys, time
@@ -64,7 +80,7 @@ with sqlite3.connect(path) as db:
 PY
 }
 on_sleep() {  # < commands: run once at the script's next sleep (the fence's wait), with the helpers above
-  { echo '#!/usr/bin/env bash'; declare -f as_owner deployment_in_flight deployment_lands; cat; } > "$MOCK/on-sleep"
+  { echo '#!/usr/bin/env bash'; declare -f at as_owner job_fails deployment_in_flight deployment_lands; cat; } > "$MOCK/on-sleep"
   chmod +x "$MOCK/on-sleep"
 }
 units() {  # up|down: whether the worker and deployer are running
@@ -88,14 +104,19 @@ close_on() {  # tool condition: the next call of the mock tool (docker, sync, ta
   printf '#!/usr/bin/env bash\n[[ %s ]] || exit 1\necho "$(TZ=America/Los_Angeles /bin/date -d "%s 07:30:05" +%%s) $(/bin/date +%%s)" > "%s/clock"\n' "$2" "$day" "$MOCK" > "$MOCK/on-$1"
   chmod +x "$MOCK/on-$1"
 }
-host_is() {  # gene fri: Gene and Fri as released, Fri's container running that release, no standalone controller
-  python3 - "$(bash "$S" status "$G" "$F" 2>/dev/null | head -1)" "$1" "$2" "$MOCK/docker.json" <<'PY' || fail "the host is not on Gene ${1:0:7}, Fri ${2:0:7}"
+host_is() {  # gene fri [fri-container]: the host runs this pair embedded: Red on the embedded URL, no standalone controller
+  python3 - "$(bash "$S" status "$G" "$F" 2>/dev/null | head -1)" "$MOCK/docker.json" "$BATCH_ROOT" "$1" "$2" "${3:-}" <<'PY' || fail "the host is not embedded on Gene ${1:0:7}, Fri ${2:0:7}"
 import json, sys
-s, g, f = json.loads(sys.argv[1]), sys.argv[2], sys.argv[3]
-image = json.load(open(sys.argv[4]))['images']['fri-runtime:'+f]['id']
-sys.exit(0 if (s['gene_env']['GENE_RELEASE_SHA'] == g and s['settings']['active_sha'] == g
-               and s['fri_env']['FRI_RELEASE_SHA'] == f and s['fri_record_sha'] == f
-               and s['fri_container']['running'] and s['fri_container']['image'] == image) else 1)
+s, docker, root, gene, fri, container = json.loads(sys.argv[1]), json.load(open(sys.argv[2])), *sys.argv[3:7]
+containers, images = docker['containers'], docker['images']
+red, runtime = containers['gene-red-1'], containers['fri-runtime-1']
+sys.exit(0 if (s['gene_env']['GENE_RELEASE_SHA'] == gene and s['settings']['active_sha'] == gene
+               and s['fri_env']['FRI_RELEASE_SHA'] == fri and s['fri_record_sha'] == fri
+               and open(root+'/source/.release-sha').read().strip() == gene
+               and red['running'] and red['red_embedded'] and red['image'] == images['gene-runtime:'+gene]['id']
+               and runtime['running'] and runtime['image'] == images['fri-runtime:'+fri]['id']
+               and (not container or runtime['id'] == container)
+               and not containers['gene-controller-1']['running'] and s['controller']['http'] == '200') else 1)
 PY
 }
 journal_has() { grep -qx -- "$1" "$JOURNAL" || fail "journal lacks $1"; }

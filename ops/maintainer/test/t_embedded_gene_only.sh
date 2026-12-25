@@ -5,20 +5,6 @@ export MOCK_W5=1 MOCK_OLD_G=$(git -C "$(dirname "$0")/../../.." rev-parse HEAD~2
 . "$(dirname "$0")/common.sh"
 NEW_G=$G MID_G=$(git -C "$REPO" rev-parse HEAD~1) G=$OLD_G ST=$BATCH_ROOT/staging/batch-$OLD_G-$F JOURNAL=$BATCH_ROOT/staging/batch-$OLD_G-$F/journal  # the cutover keeps Gene
 fri_id() { python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["containers"]["fri-runtime-1"]["id"])' "$MOCK/docker.json"; }
-host_is() {  # gene fri [same-fri-container]: the host runs these as one embedded pair: Red on the embedded URL, no standalone controller
-  python3 - "$(bash "$S" status "$G" "$F" 2>/dev/null | head -1)" "$MOCK/docker.json" "$BATCH_ROOT" "$1" "$2" "${3:-}" <<'PY' || fail "the host is not embedded on Gene ${1:0:7}, Fri ${2:0:7}"
-import json, sys
-s, docker, root, gene, fri, container = json.loads(sys.argv[1]), json.load(open(sys.argv[2])), *sys.argv[3:7]
-containers, images = docker['containers'], docker['images']
-red = containers['gene-red-1']
-checks = (s['gene_env']['GENE_RELEASE_SHA'] == gene and s['settings']['active_sha'] == gene and s['fri_record_sha'] == fri
-          and open(root+'/source/.release-sha').read().strip() == gene)
-sys.exit(0 if (checks and red['running'] and red['red_embedded'] and red['image'] == images['gene-runtime:'+gene]['id']
-               and containers['fri-runtime-1']['image'] == images['fri-runtime:'+fri]['id']
-               and (not container or containers['fri-runtime-1']['id'] == container)
-               and not containers['gene-controller-1']['running'] and s['controller']['http'] == '200') else 1)
-PY
-}
 cutover() { prep; run 0 gene 0; run 0 fri 0; run 0 evals 0; run 0 verify-off 0; run 0 resume 0; run 0 cleanup 0; }
 batch() {  # gene fri: the next day's batch for this pair, from baseline to resume
   G=$1 F=$2 ST=$BATCH_ROOT/staging/batch-$1-$2 JOURNAL=$BATCH_ROOT/staging/batch-$1-$2/journal; next_day

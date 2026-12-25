@@ -8,25 +8,20 @@ ids() { python3 -c 'import json, sys; i = json.load(open(sys.argv[1]))["images"]
   "$MOCK/docker.json" "gene-runtime:$G" "gene-worker:$G" "fri-runtime:$F"; }
 recorded() { python3 -c 'import json, sys; m = json.load(open(sys.argv[1]))["new"]; print(" ".join(m[k]["id"] for k in ("runtime", "worker", "fri")))' \
   "$ST/manifest.json"; }
-close_on() {  # pattern: the window closes during the first docker command whose arguments match it
-  cat > "$MOCK/on-docker" <<X
-#!/usr/bin/env bash
-[[ \$* == $1 ]] || exit 1
-echo "\$(/bin/date -d 2026-10-28T07:30:05-07:00 +%s) \$(/bin/date +%s)" > "$MOCK/clock"
-X
-  chmod +x "$MOCK/on-docker"
-}
 run 0 baseline 0; upload
 at 2026-10-28T07:29:00-07:00
-close_on "run*'gene imports ok'*"
+close_on docker '$1 == run && $* == *"gene imports ok"*'
 run 1 stage 2
 output_has 'the window closed before the next stage container'
+! grep -q 'codex --version' "$MOCK/docker.log" || fail 'the worker check started after the close'
 first=$(ids)
 [[ $(recorded) == "$first" ]] || fail 'the first stage did not record its images'
 at 2026-10-29T07:29:00-07:00
-close_on 'build*'
+: > "$MOCK/docker.log"
+close_on docker '$1 == build'
 run 1 stage 2
 output_has 'the window closed before the Gene worker build'
+[[ $(grep -c '^build ' "$MOCK/docker.log") == 1 ]] || fail 'a build started after the close'
 journal_lacks staged
 [[ $(ids | cut -d' ' -f1) != $(recorded | cut -d' ' -f1) ]] || fail 'the rebuilt runtime image kept its ID; the test needs a new one'
 at 2026-10-30T04:05:00-07:00

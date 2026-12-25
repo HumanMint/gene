@@ -4,12 +4,7 @@
 . "$(dirname "$0")/common.sh"
 prep; run 0 gene 0; run 0 fri 0
 at 2026-10-28T07:28:00-07:00
-cat > "$MOCK/on-docker" <<X
-#!/usr/bin/env bash
-[[ \$1 == exec && \$5 == fri.fri_eval ]] || exit 1
-echo "\$(/bin/date -d 2026-10-28T07:30:10-07:00 +%s) \$(/bin/date +%s)" > "$MOCK/clock"
-X
-chmod +x "$MOCK/on-docker"
+close_on docker '$1 == exec && $5 == fri.fri_eval'
 run 1 evals 3
 [[ -e $MOCK/on-docker.ran ]] || fail 'no suite ran'
 output_has 'the window closed before the evals finished'

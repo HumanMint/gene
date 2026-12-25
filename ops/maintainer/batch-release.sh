@@ -1113,6 +1113,7 @@ w5_rehearse() {  # [steady]: Fri opens a copy of the live DB and answers every c
   trap "rm -rf '$test'" EXIT
   owner=$(db_owner)
   install -d -m 700 -o "${owner%:*}" -g "${owner#*:}" "$test"
+  open_for 'the database copy'
   db_copy "$test" forward.sqlite3
   run=(forward_docker run --rm --network none --user "$owner" "${SANDBOX[@]}" -v "$test:/controller-data")
   env=(-e GENE_DB=/controller-data/forward.sqlite3 -e FRI_DATA=/data
@@ -1131,10 +1132,11 @@ member, lease = {"guild_id": "444", "user_id": "0"}, {"lease": "0"*32}
 calls = [  # Every call Red makes, as tests/test_maintenance.py checks. No command has the ID none.
     ("GET", "/status", None),
     ("POST", "/runtime/health", {"guild_id": "444", "sha": "0"*40, "started": 0, "guild_connected": True, "controls_running": True}),
-    ("POST", "/runtime/controls/poll", {"actions": ["play"]}),
+    ("POST", "/runtime/controls/poll", {"actions": "play pause resume skip stop volume queue now_playing status version".split()}),
     ("POST", "/runtime/controls/none/start", lease),
     ("POST", "/runtime/controls/none/finish", lease | {"output": "rehearsal"}),
-    ("POST", "/privacy/erase", member)]
+    ("POST", "/privacy/erase", member),
+    ("POST", "/privacy/erase", member | {"source_id": "1420070400000"})]
 def answered(method, path, body):
     response = outside.request(method, path, json=body)
     if response.status_code == 200 or "/none/" not in path:

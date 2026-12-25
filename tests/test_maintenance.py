@@ -14,6 +14,7 @@ import pytest
 
 from gene import fri_release, maintenance
 from gene.deploy import Deployer
+from gene.gene_controls import COMMANDS
 from gene.store import Store
 from tests.conftest import proposed, ready_store
 
@@ -1286,13 +1287,17 @@ build_host_venv "docker=$ROOT:3221225472"
 
 
 def test_the_rehearsal_makes_every_call_red_makes():
-    root, calls = SCRIPT.parents[2], set()
-    for path in [*root.glob('cogs/**/*.py'), *root.glob('src/gene/runtime*.py')]:
+    root, calls, requests = SCRIPT.parents[2], set(), []
+    for path in [*root.glob('cogs/**/*.py'), *root.glob('src/gene/*.py')]:
         text = path.read_text()
+        requests += re.findall(r'\.session\.\w+\(', text)
         found = re.findall(r"\.api\('(GET|POST)',\s*'(/[^']*)'(?:\+claim\['id'\]\+'(/[^']*)')?", text)
         assert len(found) == text.count('.api('), path  # A call written another way would go unseen.
         calls |= {(method, start+('none'+end if end else '')) for method, start, end in found}
-    assert calls and calls == set(re.findall(r'\("(GET|POST)", "(/[^"]*)"', functions('w5_rehearse')))
+    assert sorted(requests) == ['.session.close(', '.session.request(']  # Every request goes through the cog's api().
+    rehearsed = functions('w5_rehearse')
+    assert calls and calls == set(re.findall(r'\("(GET|POST)", "(/[^"]*)"', rehearsed))
+    assert re.search(r'"actions": "([^"]*)"', rehearsed)[1].split() == list(COMMANDS)
 
 
 @pytest.mark.parametrize('free, admitted', [(6, False), (7, True)])

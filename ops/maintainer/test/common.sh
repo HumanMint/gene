@@ -28,6 +28,14 @@ run() {  # expected_rc phase [lines of output to show]
   [[ $rc == "$want" ]] || { tail -n 15 "$out"; fail "$phase exited $rc, expected $want"; }
 }
 as_owner() { setpriv --reuid=10001 --regid=10001 --clear-groups "$@"; }
+owner_sets() {  # pause|resume: the owner's /pause, written as Store.set_paused writes it
+  as_owner "$GENE_PY" - "$BATCH_ROOT/data/controller/gene.sqlite3" "$1" <<'PY'
+import sqlite3, sys, time
+with sqlite3.connect(sys.argv[1]) as db:
+    db.execute("UPDATE settings SET value=? WHERE key='paused'", ('true' if sys.argv[2] == 'pause' else 'false',))
+    db.execute('INSERT INTO audit(at,actor,action,target,detail) VALUES (?,?,?,?,?)', (time.time(), '555', sys.argv[2], '', ''))
+PY
+}
 setting() {  # key: the controller's setting, read as the DB owner
   as_owner "$GENE_PY" -c 'import sqlite3, sys; print(sqlite3.connect(sys.argv[1]).execute("SELECT value FROM settings WHERE key=?", (sys.argv[2],)).fetchone()[0])' \
     "$BATCH_ROOT/data/controller/gene.sqlite3" "$1"

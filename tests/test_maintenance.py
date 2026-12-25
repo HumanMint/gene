@@ -1432,7 +1432,7 @@ measure() { printf -v "$1" '%s' 1073741824; }
 clear_interrupted() { rm -rf "$1"; }
 disk_admission() {
   [[ ! -e $ROOT/host-venvs/batch-test ]] || exit 21
-  [[ "$*" == *"docker="* && "$*" == *"host_venv="* ]] || exit 22
+  [[ "$*" == "docker=$ROOT:3221225472 host_venv=$ROOT/host-venvs:2147483648" ]] || exit 22
   exit 42
 }
 build_host_venv "docker=$ROOT:3221225472"
@@ -1445,6 +1445,7 @@ build_host_venv "docker=$ROOT:3221225472"
                          env={**os.environ, 'ROOT': str(tmp_path), 'STAGE': 'batch-test',
                               'PATH': str(bindir) + ':' + os.environ['PATH']})
     assert out.returncode == 42, out.stdout + out.stderr
+    assert 'build_host_venv "${disk[@]}"' in functions('stage')
 
 
 @pytest.mark.parametrize('free, admitted', [(6, False), (7, True)])

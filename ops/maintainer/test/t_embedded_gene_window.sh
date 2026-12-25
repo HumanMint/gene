@@ -9,13 +9,12 @@ G=$OLD_G ST=$BATCH_ROOT/staging/batch-$OLD_G-$F JOURNAL=$ST/journal  # the cutov
 run 0 baseline 0; upload; for phase in stage rehearse drain gene fri evals verify-off resume cleanup; do run 0 "$phase" 0; done
 OLD_F=$F
 gene_calls() { grep -cE -- "--project-name gene .* $1 " "$MOCK/docker.log"; }  # compose stop|up calls on Gene's project
-attempt() {  # gene tool condition (@J@ the journal, @G@ the Gene): drain at 04:05, close the window at the mock tool's call that meets it, then recover
+attempt() {  # gene tool condition (@J@ the journal): drain at 04:05, close the window at the mock tool's call that meets it, then recover
   G=$1 F=$OLD_F ST=$BATCH_ROOT/staging/batch-$1-$OLD_F JOURNAL=$ST/journal; next_day
   read -r base _ < "$MOCK/clock"; day=$(TZ=America/Los_Angeles /bin/date -d "@$base" +%F); at "$(TZ=America/Los_Angeles /bin/date -d "$day 04:05" --iso-8601=seconds)"
   run 0 baseline 0; upload; for phase in stage rehearse drain; do run 0 "$phase" 0; done
   cp -p "$BATCH_ROOT/release.env" "$MOCK/old-release.env"; cp -p "$BATCH_ROOT/secrets/worker.env" "$MOCK/old-worker.env"
-  local cond=${3//@J@/$JOURNAL}
-  rm -f "$MOCK/on-$2.ran"; close_on "$2" "${cond//@G@/$G}"
+  rm -f "$MOCK/on-$2.ran"; close_on "$2" "${3//@J@/$JOURNAL}"
   [[ -z ${4:-} ]] || sed -i 's/07:30:05/07:30:00/' "$MOCK/on-$2"  # the window closes at its exact edge
   stops=$(gene_calls stop) ups=$(gene_calls up)
   run 1 gene 0

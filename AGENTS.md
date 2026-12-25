@@ -8,7 +8,7 @@ As of `v1.1.0`, Fri's active runtime and its **embedded SQLite controller** live
 (`ops/fri-embedded.yml`, `ops/red-embedded.yml`). This repository holds Gene on Red,
 the maintainer batch-release and rollback tooling (`ops/`,
 `src/gene/fri_release.py`), and `src/gene/`, which still holds the legacy standalone
-controller, for tests and local development only, plus the masked, paused self-maintenance
+controller, now started only for tests and local development, plus the masked, paused self-maintenance
 worker and deployer (`ops/gene-worker.service`, `ops/gene-deployer.service`). The
 controller's deployment authority stays with the trusted maintainer path; nothing here
 weakens it. See `docs/architecture.md` and `docs/fri-migration.md`. Do not redirect Gene

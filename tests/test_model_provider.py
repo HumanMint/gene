@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 from gene.api import create_app
 from gene.fri_protocol import contract
 from gene.store import CLAUDE_MODELS, CLAUDE_SOFT_LIMIT, Conflict, Store
-from tests.conftest import request
+from tests.controller import request
 from tests.test_api import actor, headers
 from tests.test_fri_agent import setup_agent  # noqa: F401
 from tests.test_fri_mention_api import h, invited, post  # noqa: F401

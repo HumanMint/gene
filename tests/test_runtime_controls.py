@@ -16,7 +16,7 @@ from redbot.core.bot import Red
 from gene.control_store import Controls
 from gene.fri_conversation import burst_continuation
 from gene.runtime_controls import ControlRunner
-from tests.test_gene_controls import control_body
+from tests.conftest import control_body
 
 EMPTY_LOCAL_FOLDER = tempfile.TemporaryDirectory()  # Red's local-tracks folder, holding no tracks.
 

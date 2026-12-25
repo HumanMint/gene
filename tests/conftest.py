@@ -66,15 +66,20 @@ def inside_maintenance_window(monkeypatch):
     monkeypatch.setattr('gene.maintenance.clock', inside_window)
 
 
-@pytest.fixture
-def store(tmp_path):
-    result = Store(tmp_path / 'gene.sqlite3')
+def ready_store(path):
+    """A controller database that can take jobs: a live release, a chosen model, development unpaused."""
+    result = Store(path)
     result.bootstrap('a' * 40)
     result.update_models([{'id': 'gpt-6-astra', 'name': 'GPT-6 Astra',
                            'efforts': ['medium', 'high'], 'default_effort': 'medium'}])
     result.select_model('gpt-6-astra', 'medium', 'owner')
     result.set_paused(False, 'owner')
     return result
+
+
+@pytest.fixture
+def store(tmp_path):
+    return ready_store(tmp_path / 'gene.sqlite3')
 
 
 @pytest.fixture

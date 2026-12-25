@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from urllib.parse import parse_qs, urlparse
@@ -128,7 +129,9 @@ def stack(monkeypatch):
     monkeypatch.setattr(lavalink.node, '_nodes', [])
     monkeypatch.setattr(lavalink.lavalink, '_event_listeners', [])
 
-    async def build(adapter, repeat=False):
+    @contextlib.asynccontextmanager
+    async def build(repeat=False, transport=None):
+        adapter = AudioPreparation('http://gene-audio:2334', TOKEN, 123, transport=transport)
         adapter.install(Node, Player)
         node = Node(event_handler=lavalink.lavalink.dispatch, host='127.0.0.1', password='offline',
                     user_id=99, num_shards=1, port=2333)
@@ -146,7 +149,10 @@ def stack(monkeypatch):
         audio = RedAudio(repeat)
         lavalink.register_event_listener(record)
         lavalink.register_event_listener(audio.lavalink_event_handler)
-        return SimpleNamespace(node=node, player=player, channel=channel, events=events, audio=audio)
+        try:
+            yield SimpleNamespace(adapter=adapter, node=node, player=player, channel=channel, events=events, audio=audio)
+        finally:
+            await node.session.close()
     return build
 
 
@@ -175,13 +181,11 @@ def track_error(red):
 
 def test_failed_preparation_reaches_red_through_lavalink_dispatch_and_playback_recovers(stack):
     async def scenario():
-        adapter = AudioPreparation('http://gene-audio:2334', TOKEN, 123)
-        adapter.prepare = AsyncMock(side_effect=TimeoutError)
-        red = await stack(adapter)
-        try:
+        async with stack() as red:
+            red.adapter.prepare = AsyncMock(side_effect=TimeoutError)
             red.player.add(None, song(LONG))
             await red.player.play()
-            assert not plays(red.node) and not adapter.pending
+            assert not plays(red.node) and not red.adapter.pending
             await settle()
             # Red reports the error once, then its skip ends the now-empty queue.
             assert red.events == [(LavalinkEvents.TRACK_EXCEPTION, {
@@ -189,12 +193,10 @@ def test_failed_preparation_reaches_red_through_lavalink_dispatch_and_playback_r
                 'severity': ExceptionSeverity.COMMON}), (LavalinkEvents.QUEUE_END, None)]
             assert track_error(red) == GENERIC + f'\n**[Song - Artist](https://www.youtube.com/watch?v={LONG}) **'
             assert not plays(red.node) and red.player.current is None
-            adapter.prepare = AsyncMock()
+            red.adapter.prepare = AsyncMock()
             red.player.add(None, song(SHORT))  # The next !play still works.
             await red.player.play()
-            assert plays(red.node) == ['encoded-' + SHORT] and not adapter.pending
-        finally:
-            await red.node.session.close()
+            assert plays(red.node) == ['encoded-' + SHORT] and not red.adapter.pending
     asyncio.run(scenario())
 
 
@@ -221,10 +223,8 @@ def failing(*identifiers):
 @pytest.mark.parametrize('repeat', [False, True])
 def test_a_member_skip_during_reds_track_error_keeps_the_newer_track_playing(stack, pause, repeat):
     async def scenario():
-        adapter = AudioPreparation('http://gene-audio:2334', TOKEN, 123)
-        adapter.prepare = failing(LONG)
-        red = await stack(adapter, repeat=repeat)
-        try:
+        async with stack(repeat=repeat) as red:
+            red.adapter.prepare = failing(LONG)
             reached, release = hold(red, pause)
             red.player.add(None, song(LONG))
             red.player.add(None, song(SHORT))
@@ -239,9 +239,7 @@ def test_a_member_skip_during_reds_track_error_keeps_the_newer_track_playing(sta
             assert ops(red.node) == [('play', 'encoded-' + SHORT)]
             assert [event for event, extra in red.events] == [LavalinkEvents.TRACK_EXCEPTION]
             assert red.player.current.track_identifier == 'encoded-' + SHORT
-            assert not adapter.pending
-        finally:
-            await red.node.session.close()
+            assert not red.adapter.pending
     asyncio.run(scenario())
 
 
@@ -268,10 +266,8 @@ def test_two_overlapping_failures_under_repeat_never_requeue_the_failed_track(st
     """Review of #96: A and B both fail while Red holds A's Track Error; A's guard must not restore failed B as
     current, or B's own skip requeues it under repeat for another failed retry. C plays either way."""
     async def scenario():
-        adapter = AudioPreparation('http://gene-audio:2334', TOKEN, 123)
-        adapter.prepare = failing(LONG, OTHER)
-        red = await stack(adapter, repeat=True)
-        try:
+        async with stack(repeat=True) as red:
+            red.adapter.prepare = failing(LONG, OTHER)
             calls, wait_for = hold_each(red, 'get_embed_color')
             for identifier in (LONG, OTHER, SHORT):
                 red.player.add(None, song(identifier))
@@ -290,17 +286,13 @@ def test_two_overlapping_failures_under_repeat_never_requeue_the_failed_track(st
             assert red.player.current.track_identifier == 'encoded-' + SHORT
             assert 'encoded-' + OTHER not in [track.track_identifier for track in red.player.queue]
             assert 'encoded-' + LONG not in [track.track_identifier for track in red.player.queue]
-        finally:
-            await red.node.session.close()
     asyncio.run(scenario())
 
 
 def test_a_member_stop_during_reds_track_error_is_not_repeated(stack):
     async def scenario():
-        adapter = AudioPreparation('http://gene-audio:2334', TOKEN, 123)
-        adapter.prepare = failing(LONG)
-        red = await stack(adapter)
-        try:
+        async with stack() as red:
+            red.adapter.prepare = failing(LONG)
             reached, release = hold(red, 'get_embed_color')
             red.player.add(None, song(LONG))
             red.player.add(None, song(SHORT))
@@ -312,18 +304,14 @@ def test_a_member_stop_during_reds_track_error_is_not_repeated(stack):
             assert ops(red.node) == [('stop', None)]
             assert [event for event, extra in red.events] == [LavalinkEvents.TRACK_EXCEPTION, LavalinkEvents.QUEUE_END]
             assert red.player.current is None
-        finally:
-            await red.node.session.close()
     asyncio.run(scenario())
 
 
 @pytest.mark.parametrize('repeat', [False, True])
 def test_failed_preparation_still_skips_to_the_next_track(stack, repeat):
     async def scenario():
-        adapter = AudioPreparation('http://gene-audio:2334', TOKEN, 123)
-        adapter.prepare = failing(LONG)
-        red = await stack(adapter, repeat=repeat)
-        try:
+        async with stack(repeat=repeat) as red:
+            red.adapter.prepare = failing(LONG)
             red.player.add(None, song(LONG))
             red.player.add(None, song(SHORT))
             await red.player.play()
@@ -334,8 +322,6 @@ def test_failed_preparation_still_skips_to_the_next_track(stack, repeat):
             await red.player.skip()
             await settle()
             assert ops(red.node)[1:] == ([('play', 'encoded-' + SHORT)] if repeat else [('stop', None)])
-        finally:
-            await red.node.session.close()
     asyncio.run(scenario())
 
 
@@ -383,9 +369,7 @@ def resolver(tmp_path, topology):
 def test_ninety_minute_search_result_tells_the_member_why_and_red_plays_the_next_track(stack, tmp_path, caplog, topology):
     async def scenario():
         app = resolver(tmp_path, topology)
-        adapter = AudioPreparation('http://gene-audio:2334', TOKEN, 123, transport=httpx.ASGITransport(app=app))
-        red = await stack(adapter)
-        try:
+        async with stack(transport=httpx.ASGITransport(app=app)) as red:
             red.player.add(None, song(LONG, 'Ninety minute mix'))
             red.player.add(None, song(SHORT))
             await red.player.play()
@@ -397,28 +381,21 @@ def test_ninety_minute_search_result_tells_the_member_why_and_red_plays_the_next
                                         f'(https://www.youtube.com/watch?v={LONG}) **')
             # Red's own error path skips to the next queued track, which prepares and plays.
             assert plays(red.node) == ['encoded-' + SHORT]
-            assert red.player.current.track_identifier == 'encoded-' + SHORT and not adapter.pending
+            assert red.player.current.track_identifier == 'encoded-' + SHORT and not red.adapter.pending
             assert not list(tmp_path.rglob(LONG + '.*'))
             assert 'Selected audio preparation failed (too_long)' in caplog.text
             assert 'signature' not in caplog.text + track_error(red)
-        finally:
-            await red.node.session.close()
     asyncio.run(scenario())
 
 
 def refused_by(response):
     async def scenario(stack):
-        adapter = AudioPreparation('http://gene-audio:2334', TOKEN, 123,
-                                   transport=httpx.MockTransport(lambda request: response))
-        red = await stack(adapter)
-        try:
+        async with stack(transport=httpx.MockTransport(lambda request: response)) as red:
             red.player.add(None, song(LONG))
             await red.player.play()
             await settle()
             return ([extra['message'] for event, extra in red.events if event == LavalinkEvents.TRACK_EXCEPTION],
                     plays(red.node))
-        finally:
-            await red.node.session.close()
     return scenario
 
 

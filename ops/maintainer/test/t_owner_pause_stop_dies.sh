@@ -2,6 +2,7 @@
 # gene #94: the owner paused development before the release, and the drain's fence dies right after it stops
 # the worker and deployer. The batch journaled that stop first without taking the owner's pause for its own,
 # so after the window resume-old starts the units again, leaves the owner's pause in place and says so.
+export MOCK_SEPARATE=1
 . "$(dirname "$0")/common.sh"
 run 0 baseline 0; upload; run 0 stage 0; run 0 rehearse 0
 owner_sets pause

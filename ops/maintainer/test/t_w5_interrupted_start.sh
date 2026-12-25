@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # The embedded switch interrupted: bad input, no effects yet, a failed embedded start, a failed old start, then recovery.
-export MOCK_W5=1 MOCK_OLD_G=G BATCH_TARGET_TOPOLOGY=embedded
+export MOCK_SEPARATE=1 MOCK_W5=1 MOCK_OLD_G=G BATCH_TARGET_TOPOLOGY=embedded
 . "$(dirname "$0")/common.sh"
 DB=$BATCH_ROOT/data/controller/gene.sqlite3
 effects() { grep -Ec '^(stop |start |compose )' "$MOCK/docker.log" || true; }

@@ -2,12 +2,9 @@
 # A steady embedded Gene-only release whose window closes at each point before the new Gene starts: during the owner claim and
 # as Red's stop is journaled (Red is never stopped), and as the new Gene's start is journaled (the candidate never starts). Each rolls
 # back to the old release, settles the owner for the next batch, and a clean release then succeeds.
-export MOCK_W5=1 MOCK_OLD_G=$(git -C "$(dirname "$0")/../../.." rev-parse HEAD~4) BATCH_TARGET_TOPOLOGY=embedded
+export MOCK_OLD_F=F MOCK_OLD_G=$(git -C "$(dirname "$0")/../../.." rev-parse HEAD~4)
 . "$(dirname "$0")/common.sh"
 FINAL_G=$G G1=$(git -C "$REPO" rev-parse HEAD~3) G2=$(git -C "$REPO" rev-parse HEAD~2) G3=$(git -C "$REPO" rev-parse HEAD~1)
-G=$OLD_G ST=$BATCH_ROOT/staging/batch-$OLD_G-$F JOURNAL=$ST/journal  # the cutover keeps Gene
-run 0 baseline 0; upload; for phase in stage rehearse drain gene fri evals verify-off resume cleanup; do run 0 "$phase" 0; done
-OLD_F=$F
 gene_calls() { grep -cE -- "--project-name gene .* $1 " "$MOCK/docker.log"; }  # compose stop|up calls on Gene's project
 attempt() {  # gene tool condition (@J@ the journal): drain at 04:05, close the window at the mock tool's call that meets it, then recover
   G=$1 F=$OLD_F ST=$BATCH_ROOT/staging/batch-$1-$OLD_F JOURNAL=$ST/journal; next_day

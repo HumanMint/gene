@@ -14,5 +14,5 @@ run 1 fri 2
 output_has 'the window closed before the Fri switch'
 journal_lacks intent:fri; journal_has resumed_old
 [[ $fri_before == "$(cd "$BATCH_ROOT/../fri" && sha256sum release.env release.json)" ]] || fail 'Fri was changed'
-expect old false up
+expect old
 finish

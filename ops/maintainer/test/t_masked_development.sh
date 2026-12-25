@@ -1,13 +1,12 @@
 # shellcheck shell=bash
-# With the worker and deployer masked, a release, its resume, a rollback and resume-old all leave them down.
+# A release, its resume, a repeat, a rollback and resume-old never start the masked worker and deployer.
 . "$(dirname "$0")/common.sh"
-touch "$MOCK/masked"
-systemctl stop gene-worker gene-deployer
 release
-expect new true down
+expect new
 run 0 resume 0
-expect new true down
+expect new
 run 0 rollback-gene 0
 run 0 resume-old 0
-expect old true down
+expect old
+! grep -q '^start' "$MOCK/systemctl.log" || fail 'a development unit was started'
 finish

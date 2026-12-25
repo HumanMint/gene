@@ -6,6 +6,7 @@
 # resume-old, which, after the window, resumes development at H; a repeat of it is safe. The deployment leaves
 # what the deployer and controller leave (release.env, cogs, settings, the deployment's record), which is what
 # lets the rollback tell it from any other change (gene #121 round 1).
+export MOCK_SEPARATE=1
 . "$(dirname "$0")/common.sh"
 DB=$BATCH_ROOT/data/controller/gene.sqlite3
 H=$(printf 'b%.0s' {1..40})

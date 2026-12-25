@@ -1517,8 +1517,18 @@ def steady_owner(host, stage):
 
 
 def embedded_host(host, case):
-    """Batches 1-4 (Gene 4 / Fri 4), then the shape `case` names; returns the Fri-only/steady stages newest first."""
+    """Batches 1-4 (Gene 4 / Fri 4) in the shape `case` names; returns the embedded stages newest first."""
     root, images = host.root, host.images
+    if case in ('gene', 'fri'):  # as on the live host: every batch began and ended with the controller in Fri
+        stages = [stage_of(root, n) for n in (1, 2, 3, 4)]
+        if case == 'fri':
+            stages.append(write_fri_only(root, images, 4, 5, 4, NOW - 0.5 * DAY))
+            live_fri(host, 5, previous=4)
+        for stage in stages:
+            embedded_batch(stage, 'embedded', 'embedded')
+            steady_owner(host, stage)
+        host.containers['controller'] = 'none'  # no gene-controller-1
+        return stages[::-1]
     if case in ('cutover', 'steady_fri'):
         top = w5_cutover(host, 4, 5, 4, NOW - 0.5 * DAY)
         live_fri(host, 5, previous=4)
@@ -1550,7 +1560,7 @@ def embedded_host(host, case):
     return [*reversed(stages), cut]
 
 
-@pytest.mark.parametrize('case', ['cutover', 'two_steady_gene', 'steady_fri_gene'])
+@pytest.mark.parametrize('case', ['gene', 'fri', 'cutover', 'two_steady_gene', 'steady_fri_gene'])
 def test_embedded_hosts_plan_their_own_rollback_lineage(batch_host, monkeypatch, case):
     stages = embedded_host(batch_host, case)
     monkeypatch.setattr(retention, 'command', removing(batch_host.images))
@@ -1561,7 +1571,7 @@ def test_embedded_hosts_plan_their_own_rollback_lineage(batch_host, monkeypatch,
 
 @pytest.mark.parametrize('how, name', [('missing', 'red-embedded.yml'), ('symlink', 'fri-embedded.yml')])
 def test_an_embedded_gene_rollback_needs_both_overlays_as_regular_files(batch_host, monkeypatch, how, name):
-    stage = embedded_host(batch_host, 'two_steady_gene')[0]
+    stage = embedded_host(batch_host, 'gene')[0]
     overlay = backup_of(stage) / 'installed-source/ops' / name
     overlay.unlink()
     if how == 'symlink':
@@ -1587,18 +1597,50 @@ def test_a_rollback_chain_crossing_a_superseded_cutover_refuses(batch_host, monk
     assert calls == [] and not (batch_host.root / 'maintenance/image-retention-plan.json').exists()
 
 
+def refused(host, monkeypatch, message):
+    monkeypatch.setattr(retention, 'command', removing(host.images))
+    with pytest.raises(ValueError, match=message):
+        retention.run(host.root, apply=True)
+    assert not (host.root / 'maintenance/image-retention-plan.json').exists()
+
+
 @pytest.mark.parametrize('case, message', [
     ('no_owner', 'has no w5-owner.json'), ('owner_symlink', 'not a valid owner'), ('owner_malformed', 'not a valid owner'),
-    ('owner_foreign_stage', 'not a valid owner'),
-    ('owner_on_separate_host', 'not a valid owner'),
+    ('owner_unclaimed_stage', 'not a valid owner'), ('owner_on_separate_host', 'not a valid owner'),
+    ('owner_relative_stage', 'not a valid owner'), ('owner_fifo', 'not a valid owner'),
+    ('topology_gap', 'ends separate, but the release after it began embedded'), ('topology_back', 'unknown topology')])
+def test_embedded_hosts_refuse_what_they_cannot_prove(batch_host, monkeypatch, case, message):
+    stage = embedded_host(batch_host, 'fri')[0]
+    owner = batch_host.fri_root / 'w5-owner.json'
+    if case == 'no_owner':
+        owner.unlink()
+    elif case == 'owner_symlink':
+        shutil.move(owner, owner.with_name('real-owner.json'))
+        owner.symlink_to('real-owner.json')
+    elif case == 'owner_malformed':
+        owner.write_text('{')
+    elif case == 'owner_unclaimed_stage':
+        set_marks(stage, [mark for mark in (stage / 'journal').read_text().split() if mark != 'intent:embedded_claim'])
+    elif case == 'owner_on_separate_host':
+        embedded_batch(stage, 'separate', 'separate')
+    elif case == 'owner_relative_stage':
+        owner.write_text(json.dumps({'topology': 'embedded', 'stage': 'staging/' + stage.name}))
+    elif case == 'owner_fifo':
+        owner.unlink()
+        os.mkfifo(owner)
+    elif case == 'topology_gap':
+        embedded_batch(stage_of(batch_host.root, 4), 'separate', 'separate')
+    else:
+        embedded_batch(stage, 'embedded', 'separate')
+    refused(batch_host, monkeypatch, message)
+
+
+@pytest.mark.parametrize('case, message', [
     ('bundle_missing', 'w5-original.json is missing'), ('bundle_symlink', 'w5-original.json is missing'),
     ('bundle_changed', 'w5-original.json is missing'), ('bundle_incomplete', 'not a complete bundle'),
     ('slot_value_missing', 'not a complete bundle'), ('slot_value_unset', 'not a complete bundle'),
-    ('controller_absent', 'stopped controller is not the original'), ('controller_other_image', 'stopped controller is not the original'),
-    ('owner_relative_stage', 'not a valid owner'), ('owner_fifo', 'not a valid owner'),
-    ('topology_gap', 'ends embedded, but the release after it began separate'),
-    ('topology_back', 'unknown topology')])
-def test_embedded_hosts_refuse_what_they_cannot_prove(batch_host, monkeypatch, case, message):
+    ('controller_absent', 'stopped controller is not the original'), ('controller_other_image', 'stopped controller is not the original')])
+def test_a_cutover_whose_original_state_is_not_as_recorded_refuses(batch_host, monkeypatch, case, message):
     stage = embedded_host(batch_host, 'cutover')[0]
     owner, bundle = batch_host.fri_root / 'w5-owner.json', stage / 'w5-original.json'
 
@@ -1609,18 +1651,7 @@ def test_embedded_hosts_refuse_what_they_cannot_prove(batch_host, monkeypatch, c
         edit_manifest(stage, lambda m: m.update(w5_original=hashlib.sha256(bundle.read_bytes()).hexdigest()))
         owner.write_text(json.dumps({**json.loads(owner.read_text()), 'bundle': json.loads(stage.joinpath('manifest.json').read_text())['w5_original']}))
 
-    if case == 'no_owner':
-        owner.unlink()
-    elif case == 'owner_symlink':
-        shutil.move(owner, owner.with_name('real-owner.json'))
-        owner.symlink_to('real-owner.json')
-    elif case == 'owner_malformed':
-        owner.write_text('{')
-    elif case == 'owner_foreign_stage':
-        owner.write_text(json.dumps({'stage': str(stage_of(batch_host.root, 4)), 'manifest': 'x', 'bundle': 'y'}))
-    elif case == 'owner_on_separate_host':
-        edit_manifest(stage, lambda m: m.update(target_topology='separate'))
-    elif case == 'bundle_missing':
+    if case == 'bundle_missing':
         bundle.unlink()
     elif case == 'bundle_symlink':
         shutil.move(bundle, bundle.with_name('real.json'))
@@ -1635,18 +1666,6 @@ def test_embedded_hosts_refuse_what_they_cannot_prove(batch_host, monkeypatch, c
         rebundle(lambda data: data['slot'].update(present=False, value='x'))
     elif case == 'controller_absent':
         del batch_host.containers['ctrl-4']
-    elif case == 'controller_other_image':
-        batch_host.containers['ctrl-4'] = iid(RUNTIME + 3)
-    elif case == 'owner_relative_stage':
-        owner.write_text(json.dumps({**json.loads(owner.read_text()), 'stage': 'staging/' + stage.name}))
-    elif case == 'owner_fifo':
-        owner.unlink()
-        os.mkfifo(owner)
-    elif case == 'topology_gap':  # the cutover starts separate, but the batch below it ended embedded
-        embedded_batch(stage_of(batch_host.root, 4), 'separate', 'embedded')
     else:
-        edit_manifest(stage, lambda m: m.update(source_topology='embedded', target_topology='separate'))
-    monkeypatch.setattr(retention, 'command', removing(batch_host.images))
-    with pytest.raises(ValueError, match=message):
-        retention.run(batch_host.root, apply=True)
-    assert not (batch_host.root / 'maintenance/image-retention-plan.json').exists()
+        batch_host.containers['ctrl-4'] = iid(RUNTIME + 3)
+    refused(batch_host, monkeypatch, message)

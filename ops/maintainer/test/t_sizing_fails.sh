@@ -18,5 +18,5 @@ output_has 'Gene switch failed; rolling back'
 journal_has gene_attempted; journal_has gene_rolled_back; journal_lacks gene_recorded
 rm -f "$MOCK/du-fails" "$MOCK/du-seen"
 run 0 resume-old 0
-expect old false up
+expect old
 finish

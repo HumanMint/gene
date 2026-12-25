@@ -8,7 +8,7 @@ journal_has evaluated
 at 2026-10-28T08:00:00-07:00
 run 0 verify-off 1
 run 0 resume 1
-expect new false up
+expect new
 run 4 cleanup 1
 python3 - "$BATCH_ROOT/production-actions.jsonl" "$G" "$F" "$OLD_G" "$OLD_F" <<'PY' || fail 'production-action log'
 import json, sys

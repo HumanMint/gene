@@ -3,6 +3,7 @@
 # fence and uses today's batch. The drain journals its abort, then the worker and deployer fail to start, so
 # development stays paused with the units stopped. A new drain is refused and names resume-old, which after
 # the window resumes development at H, where the deployment left Gene, rather than refusing the moved release.
+export MOCK_SEPARATE=1
 . "$(dirname "$0")/common.sh"
 DB=$BATCH_ROOT/data/controller/gene.sqlite3
 H=$(printf 'd%.0s' {1..40})

@@ -1,6 +1,7 @@
 # shellcheck shell=bash
 # A Fri phase dies whole, leaving root-owned DB journal files that the owner cannot open (as a
 # SQLite build that doesn't hand them to the DB owner would). Rollback recovers them first.
+export MOCK_SEPARATE=1
 . "$(dirname "$0")/common.sh"
 prep
 run 0 gene 0

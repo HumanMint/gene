@@ -1,5 +1,6 @@
 # shellcheck shell=bash
 # gene.fri_release fails and restores the old Fri itself; rollback-gene leaves Fri alone.
+export MOCK_SEPARATE=1
 . "$(dirname "$0")/common.sh"
 prep
 run 0 gene 1

@@ -13,5 +13,5 @@ EVALS_ACCEPTED='sass miss is a known one; rerun passed' run 0 accept-evals 1
 journal_has evaluated
 run 0 verify-off 1
 run 0 resume 1
-expect new false up
+expect new
 finish

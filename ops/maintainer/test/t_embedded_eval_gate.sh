@@ -1,10 +1,9 @@
 # shellcheck shell=bash
-# A steady embedded Fri release (the controller already inside Fri) closes like a cutover: resume needs the latest eval decision
+# A Fri release: resume needs the latest eval decision
 # (passing evals, or accept-evals) and a verify-off after it, in the window and after it.
-export MOCK_W5=1 MOCK_OLD_G=G BATCH_TARGET_TOPOLOGY=embedded
+export MOCK_OLD_G=G MOCK_OLD_F=F
 . "$(dirname "$0")/common.sh"
-run 0 baseline 0; upload; for phase in stage rehearse drain gene fri evals verify-off resume cleanup; do run 0 "$phase" 0; done  # the cutover
-OLD_F=$F; F=1111111111111111111111111111111111111111; ST=$BATCH_ROOT/staging/batch-$G-$F; JOURNAL=$ST/journal; next_day
+F=1111111111111111111111111111111111111111; ST=$BATCH_ROOT/staging/batch-$G-$F; JOURNAL=$ST/journal
 run 0 baseline 0; upload; for phase in stage rehearse drain gene fri; do run 0 "$phase" 0; done
 journal_has fri_switched
 # Nothing is decided yet: neither closing phase runs, inside the window or after it.
@@ -25,6 +24,10 @@ run 0 evals 0; journal_has evaluated; run 1 resume 0; output_has 'verify-off mus
 run 0 verify-off 0
 # A failed rerun cancels the earlier pass and its verify-off.
 MOCK_EVAL_FAIL=sass run 1 evals 0; run 1 verify-off 0; run 1 resume 0
+# Accepting the failed rerun does not bring that verify-off back, also after the window.
+EVALS_ACCEPTED='synthetic accepted failure' run 0 accept-evals 0; run 1 resume 0
+at "${day}T07:31:00-07:00"; run 4 resume 0
+at "${day}T04:05:00-07:00"
 run 0 evals 0; run 0 verify-off 0; run 0 resume 0; run 0 cleanup 0
 journal_has resumed; units down
 # The window closes during the last suite: nothing is decided, the release is rolled back and development resumes at the old one.

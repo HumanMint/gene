@@ -3,6 +3,7 @@
 # batch's pause. The batch's own transaction finds development already paused, so it takes no pause and lifts
 # none: after resume-old development stays paused. gene #78: resume-old says so in its log, its action-log
 # note and its exit message.
+export MOCK_SEPARATE=1
 . "$(dirname "$0")/common.sh"
 DB=$BATCH_ROOT/data/controller/gene.sqlite3
 run 0 baseline 0; upload; run 0 stage 0; run 0 rehearse 0

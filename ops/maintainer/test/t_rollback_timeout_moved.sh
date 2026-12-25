@@ -3,6 +3,7 @@
 # is still deploying, so development stays paused with the worker and deployer running. The deployment then lands
 # Gene H. The old pair is gone, and the rollback changed nothing but its fence, so a repeated rollback-gene, at any
 # hour, resumes development as it is, at H, rather than refusing the moved release with development paused.
+export MOCK_SEPARATE=1
 . "$(dirname "$0")/common.sh"
 H=$(printf 'e%.0s' {1..40})
 release

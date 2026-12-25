@@ -3,16 +3,16 @@
 # says: the retry gets its own staging dir and result file, so its resume finishes.
 . "$(dirname "$0")/common.sh"
 release
-expect new false up
+expect new
 run 0 rollback-gene 1
 run 0 resume-old 1
-expect old false up
+expect old
 mv "$BATCH_ROOT/releases/$G" "$BATCH_ROOT/releases/$G.attempt-1"
 next_day  # A retry is a new batch, and one batch drains per local day.
 export BATCH_ATTEMPT=2
 ST=$ST-2
 release
-expect new false up
+expect new
 [[ -f $BATCH_ROOT/maintainer-$G-$F-2-result.json ]] || fail 'no result file for the retry'
 [[ -f $BATCH_ROOT/maintainer-$G-$F-result.json ]] || fail 'the first attempt lost its result file'
 run 0 resume 1

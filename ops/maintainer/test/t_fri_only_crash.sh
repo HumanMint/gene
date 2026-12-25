@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # A Fri-only release whose coordinator dies mid-switch: new pins and container, old record. A retry
 # fails without retaking the backup. rollback-fri restores the old Fri from it; a repeat changes nothing.
-export MOCK_OLD_G=G
+export MOCK_SEPARATE=1 MOCK_OLD_G=G
 . "$(dirname "$0")/common.sh"
 prep
 run 0 gene 1

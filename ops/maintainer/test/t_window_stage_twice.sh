@@ -57,5 +57,5 @@ state['images'][sys.argv[2]]['id'] = open(sys.argv[1] + '.saved').read()
 json.dump(state, open(sys.argv[1], 'w'))
 PY
 run 0 rehearse 0; run 0 drain 0; run 0 gene 0; run 0 fri 0; run 0 evals 0; run 0 verify-off 0; run 0 resume 0
-expect new false up
+expect new
 finish

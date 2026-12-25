@@ -13,7 +13,7 @@ python3 -c 'import json, sys; assert json.load(open(sys.argv[1]))["sha"] == sys.
 sed -i '/^resumed$/d' "$JOURNAL"
 run 0 resume 1
 journal_has resumed
-expect new false up
+expect new
 echo '{"sha": "other"}' > "$RESULT"
 sed -i '/^resumed$/d' "$JOURNAL"
 run 1 resume 1

@@ -2,6 +2,7 @@
 # The probes that decide which downgrades a rollback needs fail to run (docker exits 125). The
 # rehearsal stops rather than read that as "module absent". Repeated, it records the list, and the
 # rollback runs exactly that list without probing again.
+export MOCK_SEPARATE=1
 . "$(dirname "$0")/common.sh"
 run 0 baseline 0; upload; run 0 stage 0
 MOCK_PROBE_FAIL=1 run 1 rehearse 3

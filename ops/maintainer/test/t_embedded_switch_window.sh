@@ -3,11 +3,9 @@
 # after intent:fri: during the owner claim (Fri is never stopped), during the Fri data copy (Fri is stopped, so the old one comes back),
 # or during the repin that follows it (the pins are put back byte for byte). Either way the new Fri never starts, Fri is never marked
 # switched, development resumes at the old release and the owner is settled for the next batch.
-export MOCK_W5=1 MOCK_OLD_G=$(git -C "$(dirname "$0")/../../.." rev-parse HEAD~1) BATCH_TARGET_TOPOLOGY=embedded
+export MOCK_OLD_F=F MOCK_OLD_G=$(git -C "$(dirname "$0")/../../.." rev-parse HEAD~1)
 . "$(dirname "$0")/common.sh"
-NEW_G=$G G=$OLD_G ST=$BATCH_ROOT/staging/batch-$OLD_G-$F JOURNAL=$ST/journal  # the cutover keeps Gene
-run 0 baseline 0; upload; for phase in stage rehearse drain gene fri evals verify-off resume cleanup; do run 0 "$phase" 0; done
-OLD_F=$F
+NEW_G=$G
 attempt() {  # gene fri point (backup: the database backup, sync: the owner claim, tar: the Fri data copy, date: the repin): drain at 04:05, close the window there, then recover
   G=$1 F=$2 ST=$BATCH_ROOT/staging/batch-$1-$2; JOURNAL=$ST/journal; next_day
   read -r base _ < "$MOCK/clock"; day=$(TZ=America/Los_Angeles /bin/date -d "@$base" +%F); at "$(TZ=America/Los_Angeles /bin/date -d "$day 04:05" --iso-8601=seconds)"

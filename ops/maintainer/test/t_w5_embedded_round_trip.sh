@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # The embedded-controller switch end to end with the real FriRelease on a mock host (FRI_REPO is the Fri checkout under
 # test): forward, evals, close, rollback, then a window close.
-export MOCK_W5=1 MOCK_OLD_G=G BATCH_TARGET_TOPOLOGY=embedded
+export MOCK_SEPARATE=1 MOCK_W5=1 MOCK_OLD_G=G BATCH_TARGET_TOPOLOGY=embedded
 . "$(dirname "$0")/common.sh"
 DB=$BATCH_ROOT/data/controller/gene.sqlite3
 effects() { grep -Ec '^(stop |start |compose )|fri_eval' "$MOCK/docker.log" || true; }

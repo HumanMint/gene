@@ -2,7 +2,7 @@
 # A release from one this script installed: the live source is marked, and the old release already
 # has reply checks and member profiles. A rollback downgrades neither, so neither feature's data is lost.
 # It lacks member summaries, which the rollback removes.
-export MOCK_OLD_G=7d6e36a0e4621bbce75dd9c404b4864b90699b19
+export MOCK_SEPARATE=1 MOCK_OLD_G=7d6e36a0e4621bbce75dd9c404b4864b90699b19
 . "$(dirname "$0")/common.sh"
 DB=$BATCH_ROOT/data/controller/gene.sqlite3
 release

@@ -10,7 +10,7 @@ output_has 'Run rollback-gene, then resume-old.'
 run 4 resume 1
 run 0 rollback-gene 1
 run 0 resume-old 1
-expect old false up
+expect old
 run 4 cleanup 1
 at 2026-10-29T04:05:00-07:00
 run 0 cleanup 1

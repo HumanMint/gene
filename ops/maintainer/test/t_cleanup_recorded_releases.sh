@@ -3,7 +3,7 @@
 # idle worker has no container to protect its image.
 . "$(dirname "$0")/common.sh"
 release
-expect new false up
+expect new
 # A newer release went live after this one; its worker is idle, so no container holds its image.
 N=$(printf '4%.0s' {1..40})
 python3 - "$MOCK/docker.json" "$N" <<'PY'

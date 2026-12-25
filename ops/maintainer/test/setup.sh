@@ -7,8 +7,9 @@ REPO=$(cd "$H/../../.." && pwd)
 R=$BATCH_ROOT FR=$BATCH_FRI_ROOT
 rm -rf "$MOCK"; mkdir -p "$MOCK"; chmod 755 "$MOCK"
 mkdir -p "$R"/{secrets,data/controller,data/red,data/fri,source/ops,source/src,releases/"$OLD_G"/cogs,backups,venv/bin} "$FR/backups" "$MOCK/docker"
-# The live release's own manifests, so stage compares the candidate's with what is really installed (gene #116).
-git -C "$REPO" archive "$OLD_G" pyproject.toml uv.lock | tar -x -C "$R/source"
+# The live release's own code and manifests, so the script's embedded steps run what is installed until gene switches
+# the source, and stage compares the candidate's with what is really there (gene #116).
+git -C "$REPO" archive "$OLD_G" src pyproject.toml uv.lock | tar -x -C "$R/source"
 git -C "$REPO" archive "$OLD_G" ops/compose.yml ops/fri-compose.yml ops/gene-worker.service ops/gene-deployer.service | tar -x -C "$R/source"
 echo old > "$R/source/src/marker"
 echo "$OLD_G" > "$R/source/.release-sha"
@@ -39,7 +40,8 @@ ids = {'gene-runtime:'+old_g: 'sha256:oldruntime', 'gene-worker:'+old_g: 'sha256
        'gene-runtime:'+'1'*40: 'sha256:staleruntime', 'gene-worker:'+'1'*40: 'sha256:staleworker',
        'fri-runtime:'+'2'*40: 'sha256:stalefri', 'fri-runtime:'+'3'*40: 'sha256:usedfri', 'gene-runtime:bootstrap': 'sha256:bootstrap'}
 images = {tag: {'id': i, 'label': tag.split(':')[1], 'size': 1000} for tag, i in ids.items()}
-containers = {'gene-controller-1': {'image': 'sha256:oldruntime', 'running': False, 'health': 'healthy'},
+# The old controller's stopped container is from the release that moved it into Fri.
+containers = {'gene-controller-1': {'image': 'sha256:cutover', 'running': False, 'health': 'healthy'},
               'gene-red-1': {'image': 'sha256:oldruntime', 'running': True, 'health': 'healthy', 'red_embedded': True},
               'fri-runtime-1': {'image': 'sha256:oldfri', 'running': True, 'health': 'healthy', 'embedded': True},
               'fri-legacy-1': {'image': 'sha256:usedfri', 'running': False, 'health': 'unhealthy'}}
@@ -48,7 +50,7 @@ for name, container in containers.items():
 json.dump({'images': images, 'containers': containers}, open(M+'/docker.json', 'w'))
 PY
 # A Fri install the real FriRelease accepts, masked units, the overlays and the private input
-mkdir -p "$R/data/fri-auth"; cp "$REPO/ops/fri-embedded.yml" "$REPO/ops/red-embedded.yml" "$R/source/ops/"
+mkdir -p "$R/data/fri-auth"; git -C "$REPO" archive "$OLD_G" ops/fri-embedded.yml ops/red-embedded.yml | tar -x -C "$R/source"
 touch "$MOCK/units" "$MOCK/enabled"
 echo FRI_WEB_SEARCH_ENABLED=true >> "$R/secrets/controller.env"
 grep '^GENE_RUNTIME_TOKEN=' "$R/secrets/controller.env" > "$R/secrets/runtime.env"
@@ -96,6 +98,6 @@ import os, sqlite3
 with sqlite3.connect(os.environ["GENE_DB"]) as db:
     db.execute("UPDATE settings SET value=? WHERE key=\"active_sha\"", (os.environ["OLD_G"],))
     db.execute("UPDATE settings SET value=? WHERE key=\"previous_sha\"", ("1520659"+"0"*33,))
-    db.execute("UPDATE settings SET value=\"false\" WHERE key=\"paused\"")
+    db.execute("UPDATE settings SET value=\"true\" WHERE key=\"paused\"")  # A release never lifts the pause.
     db.execute("INSERT INTO settings VALUES (\"fri_active_sha\", ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (os.environ["OLD_F"],))
 '

@@ -47,10 +47,18 @@ same token.
 
 ## Install
 
-Run these on the host, as root. `GENE_SHA` and `FRI_SHA` are the full reviewed commits.
+Run step 1 on your machine, in the folder that holds both checkouts, and the rest on the host, as root. `GENE_SHA`
+and `FRI_SHA` are the full reviewed commits, `SERVER` the host's address.
 
-1. Securely transfer the reviewed Gene checkout to `/srv/gene/source`, the reviewed Fri checkout to
-   `/srv/fri/source` and `.env.local` to `/srv/gene/upload.env`.
+1. Copy both commits and the private configuration to the host. Don't copy the folders themselves: Gene's also
+   holds `.env.local`.
+
+   ```sh
+   git -C gene archive $GENE_SHA | ssh root@$SERVER 'mkdir -p /srv/gene/source && tar -x -C /srv/gene/source'
+   git -C fri archive $FRI_SHA | ssh root@$SERVER 'mkdir -p /srv/fri/source && tar -x -C /srv/fri/source'
+   scp gene/.env.local root@$SERVER:/srv/gene/upload.env
+   ```
+
 2. Write the private files. This splits the credentials between Gene, the controller and Fri, masks the two old
    units and deletes the uploaded file. It refuses on a host that is already installed.
 
@@ -107,9 +115,14 @@ Run these on the host, as root. `GENE_SHA` and `FRI_SHA` are the full reviewed c
    switched off: say `fri change your settings: turn yourself on` in the workshop and press **Apply**. Music also
    requires the compatible Lavalink/audio setup below.
 
-Once Fri is on, `GENE_SHOW_FRI=true` in `/srv/gene/secrets/runtime.env` adds Fri to Gene's menu. If step 6 fails
-halfway, remove `/srv/gene/data/controller/*`, `/srv/gene/staging` and `/srv/fri/w5-owner.json` before repeating it;
-this is only for a host that has never run. Later versions are installed with the release script.
+Once Fri is on, `GENE_SHOW_FRI=true` in `/srv/gene/secrets/runtime.env` adds Fri to Gene's menu. Later versions are
+installed with the release script.
+
+If a step stops halfway, remove what it wrote before repeating it. This is only for a host that has never run.
+
+- **Step 2:** `/srv/gene/secrets`, `/srv/fri/embedded.env` and `/srv/fri/install.json`. If it asks for a correction in
+  `upload.env`, it has written nothing yet.
+- **Step 6:** `/srv/gene/data/controller/*`, `/srv/gene/staging` and `/srv/fri/w5-owner.json`.
 
 ## Music
 

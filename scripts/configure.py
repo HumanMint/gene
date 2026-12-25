@@ -81,7 +81,7 @@ def main():
         'GENE_GUILD_ID': guild_id, 'GENE_OWNER_ID': owner_id,
         'GENE_WORKSHOP_CHANNEL_ID': workshop,
         'GENE_HIGHLIGHT_CHANNEL_ID': highlights, 'GENE_MEME_SOURCE_CHANNEL_IDS': sources,
-        'GENE_HIGHLIGHT_THRESHOLD': '5', 'GENE_PREFIX': prefix, 'DISCORD_TOKEN': token,
+        'GENE_HIGHLIGHT_THRESHOLD': '5', 'GENE_PREFIX': prefix, 'DISCORD_TOKEN': token, 'GENE_BOT_ID': me['id'],
         'GENE_FRI_TOKEN': secrets.token_urlsafe(48),
         'GENE_RUNTIME_TOKEN': secrets.token_urlsafe(48),
         'GENE_WORKER_TOKEN': secrets.token_urlsafe(48),

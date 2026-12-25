@@ -58,7 +58,7 @@ Fri never controls Red directly, and Discord messages never grant approval.
 Before `v1.1.0`, Gene held all state in a separate controller container (FastAPI +
 SQLite) and Fri called it over HTTP. That code, `src/gene/api.py`, `store.py`,
 `worker.py`, `deploy.py`, `repair_*.py` and the `fri_*.py` modules, stays in this
-repository for a new host with a separate controller ([setup](setup.md)) and as the base
+repository for local development ([quickstart](quickstart.md)) and as the base
 for re-activating self-maintenance (see the [roadmap](roadmap.md)). The release script no
 longer releases or rolls back a host in that mode.
 

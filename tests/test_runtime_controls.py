@@ -473,12 +473,13 @@ def test_split_permission_rejects_scope_age_cancellation_and_invented_arguments(
 
 
 @pytest.mark.parametrize('changed', [False, True])
-def test_a_split_request_plays_only_while_its_first_half_still_matches(changed):
+def test_a_split_request_plays_only_while_its_first_half_still_matches(store, changed):
     async def scenario():
         async with red() as (bot, runner, cog, claim, member, channel, calls, message):
             body = pair()
-            claim.update(body, continuation=burst_continuation(body['burst_origin'], body['source'], body['request_text'],
-                                                               'play', body['argument'], 0))
+            controls = Controls(store)
+            controls.enqueue(body)
+            claim = controls.poll(['play'])
             message.id, message.content = int(body['source']['id']), body['request_text']
             origin = copy.copy(message)
             origin.id, origin.content = int(body['burst_origin']['source']['id']), 'fri play'

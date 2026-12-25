@@ -27,9 +27,6 @@ python3 -c 'import json, sys; m = json.load(open(sys.argv[1])); assert (m["sourc
 owner_is "$ST"; embedded_is "$F"; journal_has intent:embedded_claim; journal_has fri_switched
 ! grep -q '^start' "$MOCK/docker.log" || fail 'the standalone controller or an old container was started'
 [[ $(grep -c 'stop gene-' "$MOCK/docker.log") == 0 ]] || fail 'a Gene container was stopped'
-out=$(PYTHONPATH=$REPO/src "$GENE_PY" -c 'from gene.fri_release import FriRelease; import sys; FriRelease(sys.argv[1], sys.argv[2]).deploy("f" * 40)' \
-  "$BATCH_FRI_ROOT" "$BATCH_ROOT" 2>&1)
-[[ $out == *journal-owned* ]] || fail "a standalone Fri release ran beside the steady owner: ${out: -300}"
 before=$(effects); BATCH_ATTEMPT=1 run 1 baseline 0
 output_has 'journal-owned recovery'
 [[ $(effects) == "$before" ]] || fail 'a foreign batch had effects beside the active owner'

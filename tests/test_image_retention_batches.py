@@ -1,8 +1,6 @@
 """Image retention against batch-release.sh's records (gene #76): synthetic paths, no Docker."""
-import base64
 import copy
 import datetime as dt
-import hashlib
 import json
 import os
 import re
@@ -292,7 +290,7 @@ def remove_journal_marks(root, n, *marks):
     ('ambiguous', 'Ambiguous rollback lineage for ' + gene(4)),
     ('unknown_dir', 'Unrecognized batch record'),
     ('journal_crlf', 'Missing successful rollback lineage for'),
-    ('unknown_downgrade', 'downgrade_step has no step for'),
+    ('unknown_downgrade', 'unknown downgrades'),
 ])
 def test_malformed_unfinished_rolled_back_or_ambiguous_history_refuses(batch_host, mutation, message):
     root, images, db = batch_host.root, batch_host.images, batch_host.db
@@ -346,7 +344,7 @@ def test_malformed_unfinished_rolled_back_or_ambiguous_history_refuses(batch_hos
         (root / 'staging' / 'batch-notes' / 'journal').write_text('baseline\n')
     elif mutation == 'journal_crlf':  # has() is grep -x: "resumed\r" is not resumed
         set_marks(live, [mark + '\r' for mark in LIVE])
-    elif mutation == 'unknown_downgrade':  # downgrade_step dies on a module it has no step for, mid-rollback
+    elif mutation == 'unknown_downgrade':  # none the release script ever recorded
         edit_manifest(live, lambda m: m.update(downgrades='gene.not_a_step'))
     with pytest.raises(ValueError, match=message):
         retention.run(root, apply=True)
@@ -906,7 +904,7 @@ def write_fri_only(root, images, n, new, old, at, backup=True, marks=FRI_ONLY, r
 
 
 def live_fri(batch_host, n, previous=None):
-    """Fri n live, as gene.fri_release leaves it: pins, record, the controller's setting and the container."""
+    """Fri n live, as batch-release.sh leaves it: pins, record, the controller's setting and the container."""
     (batch_host.fri_root / 'release.env').write_text(f'FRI_RELEASE_SHA={fri(n)}\nFRI_RUNTIME_IMAGE=fri-runtime:{fri(n)}\n')
     (batch_host.fri_root / 'release.json').write_text(json.dumps({'sha': fri(n), 'previous': fri(previous or n - 1)}))
     batch_host.db.execute("UPDATE settings SET value=? WHERE key='fri_active_sha'", (fri(n),))
@@ -1018,6 +1016,7 @@ SCRIPT = REPO / 'ops/maintainer/batch-release.sh'
 # Stand-ins only for what reaches outside the host's files: Docker, curl and the controller DB container.
 STUBS = r"""
 docker() { [[ $* == *State.Health.Status* ]] && echo healthy; }
+embedded_check() { :; }  # reads only the containers
 curl() { echo 200; }
 db_py() { cat > /dev/null; printf '%s\n' "$DB_JSON"; }
 container_image() {
@@ -1060,8 +1059,8 @@ def run_script(tmp, functions, body, env):
     if not tools.exists():
         tools.mkdir()
         (tools / 'python3').symlink_to(sys.executable)
-    program = '\n'.join(['set -Eeuo pipefail', 'SWITCHING=0', 'LIVE_TOPOLOGY=separate', 'CONTROLLER=gene-controller-1', 'RED=gene-red-1',
-                          'FRI=fri-runtime-1', STUBS, stubbed('controller_is_fri'), *(stubbed(name) for name in functions), body])
+    program = '\n'.join(['set -Eeuo pipefail', 'SWITCHING=0', 'CONTROLLER=gene-controller-1', 'RED=gene-red-1',
+                          'FRI=fri-runtime-1', STUBS, *(stubbed(name) for name in functions), body])
     done = subprocess.run([shutil.which('bash'), '-c', program], capture_output=True, text=True,
                           env={'PATH': f'{tools}:/usr/bin:/bin', 'LC_ALL': 'C', **env})
     return done.returncode, done.stdout + done.stderr
@@ -1197,6 +1196,7 @@ def test_retention_and_the_release_script_agree_on_every_rollback_check(batch_ho
         cog_on_top(batch_host, 'rollback' if case == 'owner_rollback' else 'feature')
     else:
         source_case(batch_host, case)
+    on_an_embedded_host(batch_host)
     checked = []
     for name in ('pair_mirror', 'restore_source', 'verify_mirror'):
         original = getattr(retention, name)
@@ -1233,7 +1233,7 @@ def test_retention_and_the_release_script_agree_on_every_rollback_check(batch_ho
                 shutil.copytree(state['source_tree'], scratch / 'root/source', symlinks=True)
             shutil.copytree(step['backup'], scratch / 'B', symlinks=True)
             body = ('restore() {\n' + script_lines('rollback_gene', "log 'rollback: source'",
-                                                    "log 'rollback: old controller and Red'")
+                                                    "log 'rollback: old Red'")
                     + '\n}\nrestore\nprintf "SOURCE<%s>" "$(source_state)"')
             returncode, out = run_script(tmp_path, ['log', 'die', 'jget', 'rename_tree', 'source_state'], body,
                                          {'ROOT': str(scratch / 'root'), 'B': str(scratch / 'B'),
@@ -1255,13 +1255,6 @@ def test_retention_and_the_release_script_agree_on_every_rollback_check(batch_ho
             env |= batch_env(root, record)
             returncode, out = run_script(tmp_path, ['jget', 'source_state', 'state', 'verify'], 'verify old', env)
             assert (returncode == 0) == (not outcome), (number, name, outcome, out[-800:])
-
-
-def test_the_known_downgrades_are_the_release_scripts():
-    text = SCRIPT.read_text()
-    listed = set(re.search(r'^DOWNGRADE_MODULES=\(([^)]*)\)', text, re.M)[1].split())
-    stepped = set(re.findall(r'^    (gene\.[a-z_]+)\)', functions('downgrade_step'), re.M))
-    assert retention.DOWNGRADE_STEPS == listed == stepped
 
 
 # Persisted fields must have the types the script writes.
@@ -1475,7 +1468,7 @@ def test_cleanup_preserves_retention_levels_with_stacked_fri_batches(batch_host,
     assert sum(step.get('fri_only', False) for step in result['lineage']) == stacked
 
 
-# --- embedded (single-controller) hosts: the W5 cutover and the steady releases above it ---
+# --- embedded (single-controller) hosts: releases on them, and a cutover from Gene's own controller in their history ---
 
 def embedded_batch(stage, source, target):
     edit_manifest(stage, lambda m: m.update(source_topology=source, target_topology=target))
@@ -1484,29 +1477,10 @@ def embedded_batch(stage, source, target):
         (ops / name).write_text('services: {}\n')
 
 
-def w5_cutover(host, n, new, old, at, owner=True):
-    """The completed separate -> embedded cutover of Fri `new` over Fri `old` on Gene n, with its original-files bundle."""
-    root, fri_root = host.root, host.fri_root
-    marks = sorted(retention.W5_MARKS - {'resumed'}) + ['resumed']
-    stage = write_fri_only(root, host.images, n, new, old, at, backup=False, marks=marks)
-    files = {'gene_env': f'GENE_RELEASE_SHA={gene(n)}\nGENE_ROOT={root}\nGENE_RUNTIME_IMAGE=gene-runtime:{gene(n)}\n',
-             'fri_env': f'FRI_RELEASE_SHA={fri(old)}\nFRI_RUNTIME_IMAGE=fri-runtime:{fri(old)}\n',
-             'fri_record': json.dumps({'sha': fri(old), 'previous': fri(old - 1)}), 'fri_install': '{"install": 1}',
-             'gene_compose': 'services: {}\n', 'fri_compose': 'services: {}\n'}
-    bundle = {'files': {key: base64.b64encode(text.encode()).decode() for key, text in files.items()},
-              'slot': {'present': True, 'value': fri(old)}, 'ids': {'gene-controller-1': f'ctrl-{n}'}}
-    host.containers[f'ctrl-{n}'] = iid(RUNTIME + n)  # the stopped original controller, by its container ID
-    text = json.dumps(bundle)
-    (stage / 'w5-original.json').write_text(text)
-    digest = hashlib.sha256(text.encode()).hexdigest()
-    edit_manifest(stage, lambda m: m.update(source_topology='separate', target_topology='embedded', w5_original=digest))
-    (fri_root / 'install.json').write_text(files['fri_install'])
-    (root / 'source/ops').mkdir(exist_ok=True)
-    for name in ('compose.yml', 'fri-compose.yml'):
-        (root / 'source/ops' / name).write_text('services: {}\n')
-    if owner:
-        (fri_root / 'w5-owner.json').write_text(json.dumps({'stage': str(stage), 'manifest': str(stage / 'manifest.json'),
-                                                            'bundle': digest}))
+def cutover(host, n, new, old, at):
+    """A completed release from before 24 December that moved the controller into Fri: Fri `new` over Fri `old` on Gene n."""
+    stage = write_fri_only(host.root, host.images, n, new, old, at, backup=False)
+    edit_manifest(stage, lambda m: m.update(source_topology='separate', target_topology='embedded', w5_original='d' * 64))
     return stage
 
 
@@ -1514,6 +1488,15 @@ def steady_owner(host, stage):
     (host.fri_root / 'w5-owner.json').write_text(json.dumps({'topology': 'embedded', 'stage': str(stage)}))
     marks = (stage / 'journal').read_text().split()
     set_marks(stage, marks[:-1] + ['intent:embedded_claim', marks[-1]])  # the claim comes before the final resume
+
+
+def on_an_embedded_host(host):
+    """Every batch so far, begun and ended with the controller in Fri, as batch-release.sh needs."""
+    stages = sorted((host.root / 'staging').iterdir(), key=lambda stage: (stage / 'journal').stat().st_mtime)
+    for stage in stages:
+        embedded_batch(stage, 'embedded', 'embedded')
+        steady_owner(host, stage)
+    host.containers['controller'] = 'none'  # no gene-controller-1
 
 
 def embedded_host(host, case):
@@ -1530,7 +1513,9 @@ def embedded_host(host, case):
         host.containers['controller'] = 'none'  # no gene-controller-1
         return stages[::-1]
     if case in ('cutover', 'steady_fri'):
-        top = w5_cutover(host, 4, 5, 4, NOW - 0.5 * DAY)
+        top = cutover(host, 4, 5, 4, NOW - 0.5 * DAY)
+        (host.fri_root / 'w5-owner.json').write_text(json.dumps({'stage': str(top), 'manifest': str(top / 'manifest.json'),
+                                                                 'bundle': 'd' * 64}))
         live_fri(host, 5, previous=4)
         if case == 'steady_fri':
             top = write_fri_only(root, images, 4, 6, 5, NOW - 0.25 * DAY)
@@ -1541,7 +1526,7 @@ def embedded_host(host, case):
     # Steady Gene releases: the cutover sits on Gene 3 (one steady release above) or Gene 2 (two above), Fri 7 over Fri 3 or 2.
     levels = {'steady_gene': (3, 4), 'two_steady_gene': (2, 3, 4), 'steady_fri_gene': (2, 3, 4)}[case]
     images[iid(FRI + 7)] = {'tags': ['fri-runtime:' + fri(7)]}
-    cut = w5_cutover(host, levels[0], 7, levels[0], NOW - 1.5 * DAY, owner=False)
+    cut = cutover(host, levels[0], 7, levels[0], NOW - 1.5 * DAY)
     stages = [stage_of(root, n) for n in levels[1:]]
     old_fri_is(stages[0], 7)
     if case != 'steady_gene':  # batch 4 replaced Fri 3, which batch 3 had put over Fri 7
@@ -1560,7 +1545,7 @@ def embedded_host(host, case):
     return [*reversed(stages), cut]
 
 
-@pytest.mark.parametrize('case', ['gene', 'fri', 'cutover', 'two_steady_gene', 'steady_fri_gene'])
+@pytest.mark.parametrize('case', ['gene', 'fri', 'two_steady_gene', 'steady_fri_gene'])
 def test_embedded_hosts_plan_their_own_rollback_lineage(batch_host, monkeypatch, case):
     stages = embedded_host(batch_host, case)
     monkeypatch.setattr(retention, 'command', removing(batch_host.images))
@@ -1582,17 +1567,16 @@ def test_an_embedded_gene_rollback_needs_both_overlays_as_regular_files(batch_ho
 
 
 @pytest.mark.parametrize('case, rolled_back', [('steady_fri', False), ('steady_fri', True), ('steady_gene', False)])
-def test_a_rollback_chain_crossing_a_superseded_cutover_refuses(batch_host, monkeypatch, case, rolled_back):
-    """A later embedded release took w5-owner.json (kept even once it is rolled back), so the cutover's rollback-fri
-    (w5_authority) could no longer run. One combined release over a settled cutover is enough: no rollback chain
-    through it is provable, so retention fails closed rather than retiring images that rollback would need."""
+def test_a_rollback_chain_crossing_a_cutover_refuses(batch_host, monkeypatch, case, rolled_back):
+    """Nothing undoes a cutover, so no rollback chain through one is provable: retention fails closed rather than
+    retiring images that rollback would need."""
     stage = embedded_host(batch_host, case)[0]
     if rolled_back:  # the steady release over the cutover was rolled back: Fri 5 live again, its owner file stays
         set_marks(stage, [mark if mark != 'resumed' else 'resumed_old' for mark in (stage / 'journal').read_text().split()])
         live_fri(batch_host, 5, previous=4)
     calls = []
     monkeypatch.setattr(retention, 'command', removing(batch_host.images, calls))
-    with pytest.raises(ValueError, match='no longer owns w5-owner.json'):
+    with pytest.raises(ValueError, match='it moved the controller into Fri, and nothing undoes that any more'):
         retention.run(batch_host.root, apply=True)
     assert calls == [] and not (batch_host.root / 'maintenance/image-retention-plan.json').exists()
 
@@ -1608,9 +1592,9 @@ def refused(host, monkeypatch, message):
     ('no_owner', 'has no w5-owner.json'), ('owner_symlink', 'not a valid owner'), ('owner_malformed', 'not a valid owner'),
     ('owner_unclaimed_stage', 'not a valid owner'), ('owner_on_separate_host', 'not a valid owner'),
     ('owner_relative_stage', 'not a valid owner'), ('owner_fifo', 'not a valid owner'),
-    ('topology_gap', 'ends separate, but the release after it began embedded'), ('topology_back', 'unknown topology')])
+    ('owner_from_a_cutover', 'not a valid owner'), ('topology_gap', 'ends separate, but the release after it began embedded'), ('topology_back', 'unknown topology')])
 def test_embedded_hosts_refuse_what_they_cannot_prove(batch_host, monkeypatch, case, message):
-    stage = embedded_host(batch_host, 'fri')[0]
+    stage = embedded_host(batch_host, 'cutover' if case == 'owner_from_a_cutover' else 'fri')[0]
     owner = batch_host.fri_root / 'w5-owner.json'
     if case == 'no_owner':
         owner.unlink()
@@ -1628,44 +1612,10 @@ def test_embedded_hosts_refuse_what_they_cannot_prove(batch_host, monkeypatch, c
     elif case == 'owner_fifo':
         owner.unlink()
         os.mkfifo(owner)
+    elif case == 'owner_from_a_cutover':
+        pass  # the record the cutover itself wrote
     elif case == 'topology_gap':
         embedded_batch(stage_of(batch_host.root, 4), 'separate', 'separate')
     else:
         embedded_batch(stage, 'embedded', 'separate')
-    refused(batch_host, monkeypatch, message)
-
-
-@pytest.mark.parametrize('case, message', [
-    ('bundle_missing', 'w5-original.json is missing'), ('bundle_symlink', 'w5-original.json is missing'),
-    ('bundle_changed', 'w5-original.json is missing'), ('bundle_incomplete', 'not a complete bundle'),
-    ('slot_value_missing', 'not a complete bundle'), ('slot_value_unset', 'not a complete bundle'),
-    ('controller_absent', 'stopped controller is not the original'), ('controller_other_image', 'stopped controller is not the original')])
-def test_a_cutover_whose_original_state_is_not_as_recorded_refuses(batch_host, monkeypatch, case, message):
-    stage = embedded_host(batch_host, 'cutover')[0]
-    owner, bundle = batch_host.fri_root / 'w5-owner.json', stage / 'w5-original.json'
-
-    def rebundle(change):  # a changed bundle whose digest the manifest still records stays consistent
-        data = json.loads(bundle.read_text())
-        change(data)
-        bundle.write_text(json.dumps(data))
-        edit_manifest(stage, lambda m: m.update(w5_original=hashlib.sha256(bundle.read_bytes()).hexdigest()))
-        owner.write_text(json.dumps({**json.loads(owner.read_text()), 'bundle': json.loads(stage.joinpath('manifest.json').read_text())['w5_original']}))
-
-    if case == 'bundle_missing':
-        bundle.unlink()
-    elif case == 'bundle_symlink':
-        shutil.move(bundle, bundle.with_name('real.json'))
-        bundle.symlink_to('real.json')
-    elif case == 'bundle_changed':
-        bundle.write_text(bundle.read_text() + ' ')
-    elif case == 'bundle_incomplete':
-        rebundle(lambda data: data['files'].pop('fri_install'))
-    elif case == 'slot_value_missing':
-        rebundle(lambda data: data['slot'].pop('value'))
-    elif case == 'slot_value_unset':
-        rebundle(lambda data: data['slot'].update(present=False, value='x'))
-    elif case == 'controller_absent':
-        del batch_host.containers['ctrl-4']
-    else:
-        batch_host.containers['ctrl-4'] = iid(RUNTIME + 3)
     refused(batch_host, monkeypatch, message)

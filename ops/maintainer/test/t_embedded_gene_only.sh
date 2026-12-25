@@ -30,9 +30,4 @@ run 0 rollback-gene 0; run 0 resume-old 0
 host_is "$OLD_G" "$FIRST_F"; units down
 ! grep -q '^start' "$MOCK/docker.log" "$MOCK/systemctl.log" || fail 'the standalone controller or a development unit was started'
 
-# The embedded host never goes back to a separate controller, and unknown topologies are refused before any effect.
-before=$(wc -l < "$MOCK/docker.log")
-BATCH_TARGET_TOPOLOGY=separate run 1 baseline 0; output_has 'never goes back'
-BATCH_TARGET_TOPOLOGY=bogus run 1 baseline 0; output_has 'unknown target topology'
-[[ $(wc -l < "$MOCK/docker.log") == "$before" ]] || fail 'a refused topology had effects'
 finish

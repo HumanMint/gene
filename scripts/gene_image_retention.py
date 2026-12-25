@@ -8,7 +8,6 @@ widened 2026-10-28). --status is a read-only health check for any hour.
 from __future__ import annotations
 
 import argparse
-import base64
 import datetime as dt
 import fcntl
 import hashlib
@@ -40,9 +39,6 @@ LIVE = {'gene_recorded', 'fri_switched', 'resumed'}
 # What batch-release.sh's rollback-gene and resume-old read from a batch, besides its manifest and images.
 LEVEL_MARKS = LIVE | {'gene_attempted', 'drained'}
 FRI_ONLY_MARKS = LIVE | {'fri_backup', 'drained'}  # what rollback-fri and resume-old need from a Fri-only batch
-# The separate -> embedded cutover takes no switch backup: its journal and w5-original.json hold what rollback-fri restores.
-W5_MARKS = LIVE | {'drained', 'intent:w5_prepare', 'done:w5_red_healthy', 'done:w5_receipt'}
-W5_FILES = ('gene_compose', 'fri_compose', 'gene_env', 'fri_env', 'fri_record', 'fri_install')
 TOPOLOGIES = (('separate', 'separate'), ('separate', 'embedded'), ('embedded', 'embedded'))  # (source, target); never back
 BACKUP_FILES = ('release.env', 'worker.env', 'fri-release.env', 'fri-release.json', 'db/controller.sqlite3',
                 'installed-source/ops/compose.yml', 'installed-source/ops/fri-compose.yml')
@@ -50,7 +46,7 @@ GENE_PINS, FRI_PINS = ('GENE_RELEASE_SHA', 'GENE_RUNTIME_IMAGE'), ('FRI_RELEASE_
 SAVED_GENE = ('release.env', 'worker.env', 'fri-release.env', 'fri-release.json')  # what rollback-gene restores
 SAVED_FRI = ('fri-release.env', 'fri-release.json')  # what rollback-fri restores
 DOWNGRADES = re.compile(r'(?:gene\.[a-z_]+(?: gene\.[a-z_]+)*)?')
-# The modules batch-release.sh's downgrade_step knows; it dies on any other, partway through a rollback.
+# What batches from before the controller moved into Fri can name; newer ones record none.
 DOWNGRADE_STEPS = {'gene.fri_reply_checks', 'gene.profile_downgrade', 'gene.fri_member_summary'}
 EMBEDDED_OPS = ('ops/red-embedded.yml', 'ops/fri-embedded.yml')  # the overlays an embedded rollback's compose reads
 # What rollback-gene's compose and source steps read from installed-source once it is moved to source/;
@@ -349,11 +345,10 @@ def batch_record(name, match, manifest, marks, at, words=None, lines=None):
     if old_fri is not None and not is_sha(old_fri):
         raise bad('invalid old Fri release')
     topology = (manifest.get('source_topology', 'separate'), manifest.get('target_topology', 'separate'))
-    digest = manifest.get('w5_original')  # the cutover's original-files digest
-    if topology not in TOPOLOGIES or not (digest is None or (isinstance(digest, str) and re.fullmatch(r'[0-9a-f]{64}', digest))):
-        raise bad('unknown topology or invalid original-files digest')
+    if topology not in TOPOLOGIES:
+        raise bad('unknown topology')
     return {**{key: manifest[key] for key in ('host_venv', 'old_host_venv') if key in manifest},
-            'source_topology': topology[0], 'target_topology': topology[1], 'w5_original': digest,
+            'source_topology': topology[0], 'target_topology': topology[1],
             'w5_cutover': topology == TOPOLOGIES[1],
             'name': name, 'gene': match[1], 'fri': manifest['fri'], 'old_gene': old_gene, 'old_fri': old_fri,
             'images': images, 'marks': marks, 'at': at, 'backup': manifest.get('backup'),
@@ -450,7 +445,7 @@ def batch_step(root, record, by_tag):
         raise incomplete('its manifest records no downgrades list')
     unknown = sorted(set(record['downgrades'].split()) - DOWNGRADE_STEPS)
     if unknown:
-        raise incomplete('downgrade_step has no step for ' + ', '.join(unknown))
+        raise incomplete('unknown downgrades: ' + ', '.join(unknown))
     if new['runtime'][0] != 'gene-runtime:' + record['gene'] or new['worker'][0] != 'gene-worker:' + record['gene']:
         raise incomplete('its new Gene images are not tagged with its release')
     baseline = baseline_of(root, record, incomplete)
@@ -471,7 +466,7 @@ def batch_step(root, record, by_tag):
     return {'record': record, 'baseline': baseline, 'backup': backup, 'saved': saved}
 
 
-def fri_step(root, record, by_tag, restores, source, gene_images, w5_owner=None, containers=None):
+def fri_step(root, record, by_tag, restores, source, gene_images):
     """A Fri-only batch above a Gene level, which rollback-fri undoes before that level's rollback-gene can run:
     everything its rollback-fri and resume-old read.
 
@@ -482,7 +477,9 @@ def fri_step(root, record, by_tag, restores, source, gene_images, w5_owner=None,
 
     def incomplete(why):
         return ValueError(f'Batch {name} is not a complete Fri-only rollback: {why}')
-    intact(record, W5_MARKS if record['w5_cutover'] else FRI_ONLY_MARKS, by_tag, incomplete)
+    if record['w5_cutover']:
+        raise incomplete('it moved the controller into Fri, and nothing undoes that any more')
+    intact(record, FRI_ONLY_MARKS, by_tag, incomplete)
     if (record['fri'] == record['old_fri'] or new['runtime'] != old['runtime'] or new['worker'] != old['worker']
             or new['fri'] != ('fri-runtime:' + record['fri'], new['fri'][1])):
         raise incomplete('its images are not a Fri-only release')
@@ -494,13 +491,6 @@ def fri_step(root, record, by_tag, restores, source, gene_images, w5_owner=None,
                          f"release it sits on's ({restores})")
     if source is not None and baseline['source'] != source:
         raise incomplete('its baseline.json source is not the Gene release it sits on')
-    if record['w5_cutover']:
-        files, slot, ctrl = w5_original(root, record, incomplete)
-        # Any later embedded release took w5-owner.json, and rollback-fri's w5_authority then refuses this cutover.
-        if w5_owner != name or (containers or {}).get(ctrl) != old['runtime'][1]:
-            raise incomplete('it no longer owns w5-owner.json, or its stopped controller is not the original container')
-        saved = {'fri-release.env': files['fri_env'], 'fri-release.json': files['fri_record']}
-        return {'record': record, 'baseline': baseline, 'backup': None, 'saved': saved, 'w5_files': files, 'w5_slot': slot}
     backup = switch_backup(root, record)
     if backup is None:
         raise incomplete('its switch backup is missing or outside backups/')
@@ -509,23 +499,6 @@ def fri_step(root, record, by_tag, restores, source, gene_images, w5_owner=None,
         raise incomplete(f'backup {backup.name} is missing ' + ', '.join(missing))
     saved = {name: (backup / name).read_bytes() for name in SAVED_FRI}  # checked restored, by verify old
     return {'record': record, 'baseline': baseline, 'backup': backup, 'saved': saved}
-
-
-def w5_original(root, record, incomplete):
-    """The cutover's original files and Fri slot from w5-original.json, which must be the bundle its manifest digested."""
-    path = root / 'staging' / record['name'] / 'w5-original.json'
-    if path.is_symlink() or not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != record['w5_original']:
-        raise incomplete('its w5-original.json is missing, a symlink or not the recorded bundle')
-    try:
-        bundle = json.loads(path.read_bytes())
-        files = {key: base64.b64decode(bundle['files'][key], validate=True) for key in W5_FILES}
-        slot, ctrl = bundle['slot'], bundle['ids']['gene-controller-1']
-        if not isinstance(slot['present'], bool) or not (is_sha(slot.get('value')) if slot['present'] else slot.get('value') is None) \
-                or not isinstance(ctrl, str) or not ctrl:
-            raise ValueError
-    except (ValueError, KeyError, TypeError):
-        raise incomplete('its w5-original.json is not a complete bundle') from None
-    return files, slot, ctrl
 
 
 def live_images():
@@ -550,7 +523,6 @@ def live_pair_state(root, settings):
     tree = root / 'source'
     return {'release.env': read(root / 'release.env'), 'worker.env': read(root / 'secrets/worker.env'),
             'fri release.env': read(FRI_ROOT / 'release.env'), 'fri release.json': read(FRI_ROOT / 'release.json'),
-            'fri install.json': read(FRI_ROOT / 'install.json'),
             'settings': {key: settings.get(key) for key in ('active_sha', 'previous_sha', 'fri_active_sha')},
             'source': source_state(tree), 'source_tree': tree if os.path.lexists(tree) else None} | live_images()
 
@@ -631,12 +603,6 @@ def pair_mirror(kind, step, state, root_text):
             'source': state['source'] == baseline['source'],
             'controller_image': embedded or state['controller'] == old['runtime'][1],
             'red_image': state['red'] == old['runtime'][1]}
-        if record['w5_cutover']:  # w5_check: the original Gene files and Fri install, with the stopped controller kept as it was
-            tree, files = state['source_tree'], step['w5_files']
-            ops = [(tree / 'ops' / name).read_bytes() if tree is not None and (tree / 'ops' / name).is_file() else None
-                   for name in ('compose.yml', 'fri-compose.yml')]
-            checks['w5 files'] = ([state['release.env'], state['fri install.json'], *ops]
-                                  == [files[key] for key in ('gene_env', 'fri_install', 'gene_compose', 'fri_compose')])
     return [name for name, passed in checks.items() if not passed]
 
 
@@ -723,7 +689,7 @@ def recover(kind, step, state, root_text):
             and state['settings'].get('fri_active_sha') in (None, record['old_fri']) and state['fri'] == old['fri'][1]):
         state.update({'fri release.env': saved['fri-release.env'], 'fri release.json': saved['fri-release.json'],
                       'fri': old['fri'][1]})
-        state['settings']['fri_active_sha'] = record['old_fri'] if not record['w5_cutover'] or step['w5_slot']['present'] else None
+        state['settings']['fri_active_sha'] = record['old_fri']
     if kind == 'gene':
         state.update({'release.env': saved['release.env'], 'worker.env': saved['worker.env'], 'red': old['runtime'][1]})
         if record['source_topology'] == 'separate':  # an embedded rollback leaves the controller (Fri's) where it is
@@ -788,15 +754,14 @@ def baseline_health(baseline, side):
             and isinstance(health.get('presence'), str))
 
 
-def embedded_owner(root, records, live, host):
-    """(w5-owner.json's text or None, the cutover's batch name when the file is that cutover's own record or else None).
-    The file exists exactly while the host is embedded, as a regular file naming a recorded batch in one of the two formats
-    batch-release.sh writes: the cutover still in service, or a stage whose switch has settled."""
+def embedded_owner(root, records, host):
+    """w5-owner.json's text, or None on a host with a separate controller. The file exists exactly while the host is
+    embedded, as a regular file naming a recorded batch whose switch has settled, as batch-release.sh writes it."""
     path = FRI_ROOT / 'w5-owner.json'
     if not os.path.lexists(path):
         if host == 'embedded':
             raise ValueError('The embedded host has no w5-owner.json')
-        return None, None
+        return None
     try:
         if host != 'embedded':
             raise ValueError
@@ -810,13 +775,11 @@ def embedded_owner(root, records, live, host):
         marks = [line for line in record['lines'] if line in ('intent:embedded_claim', 'intent:rollback', 'resumed', 'resumed_old')]
         settled = (owner == {'topology': 'embedded', 'stage': stage} and record['source_topology'] == 'embedded'
                    and 'intent:embedded_claim' in marks and marks[-1:] in (['resumed'], ['resumed_old']))
-        cutover = (owner == {'stage': stage, 'manifest': stage + '/manifest.json', 'bundle': record['w5_original']}
-                   and record['w5_cutover'] and record is max(live, key=lambda r: r['at']))
-        if not (settled or cutover):
+        if not settled:
             raise ValueError
     except (OSError, ValueError, KeyError, TypeError, StopIteration):
         raise ValueError('w5-owner.json is not a valid owner of the embedded host') from None
-    return text, record['name'] if cutover else None
+    return text
 
 
 def snapshot(root, policy):
@@ -864,7 +827,7 @@ def snapshot(root, policy):
     want('gene-audio-resolver:' + audio.get('GENE_AUDIO_RESOLVER_SHA', audio['GENE_AUDIO_SHA']), AUDIO)
     live = [record for record in records if record['live']]
     host = max(live, key=lambda r: r['at'])['target_topology'] if live else 'separate'
-    owner, w5_owner = embedded_owner(root, records, live, host)
+    owner = embedded_owner(root, records, host)
     topology = [host]
 
     def below(record):  # Each batch ends in the topology the next-newer release began in, and no embedded batch rolls back to separate.
@@ -941,7 +904,7 @@ def snapshot(root, policy):
             below(fri_only)
             recovery.append(('fri', fri_step(root, fri_only, by_tag, previous, cursor if batch else None,
                                              (event['images']['new']['runtime'], event['images']['new']['worker'])
-                                             if batch else None, w5_owner, containers)))
+                                             if batch else None)))
             for entries in fri_only['images'].values():
                 for _, iid in entries.values():
                     hold(iid, f'{ROLLBACK} (batch {name})')
@@ -1091,7 +1054,7 @@ def snapshot(root, policy):
     if batch_records(root) != records:
         raise Busy('Batch records changed during discovery; retry in the next window')
     batches = {r['name']: {'marks': sorted(r['marks']), 'images': r['images'], 'backup': r['backup'],
-                           'topology': [r['source_topology'], r['target_topology'], r['w5_original']]} for r in records}
+                           'topology': [r['source_topology'], r['target_topology']]} for r in records}
     guard = {'settings': settings, 'jobs': jobs, 'config': config, 'rollback': rollback_files,
              'containers': containers, 'functional': sorted(functional), 'resolved': resolved,
              'policy': policy, 'batches': batches, 'fri': fri_pins, 'lineage': lineage, 'w5_owner': owner}

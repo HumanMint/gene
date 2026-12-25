@@ -18,8 +18,8 @@ built as two repositories. This page describes the `v1.1.0` layout, the embedded
      [Red-DiscordBot](https://github.com/Cog-Creators/Red-DiscordBot) 3.5.24 (unforked):
      music through Lavalink, meme highlights, the `/gene menu` panel and `gene forgetme
      true`. Red reaches Fri's embedded controller through `GENE_CONTROLLER_URL`.
-  2. **Maintainer tooling**: `ops/maintainer/batch-release.sh` (batch release, cutover
-     and rollback), `src/gene/fri_release.py` and `src/gene/maintenance.py`, plus the
+  2. **Maintainer tooling**: `ops/maintainer/batch-release.sh` (batch release and
+     rollback), `src/gene/fri_release.py` and `src/gene/maintenance.py`, plus the
      Compose overrides below.
   3. **Optional audio services**: `ops/Dockerfile.audio`, `ops/audio-compose.yml`,
      `audio-plugin/`, `src/gene/audio_resolver.py`, `src/gene/audio_relay_server.py`.
@@ -59,11 +59,11 @@ Before `v1.1.0`, Gene held all state in a separate controller container (FastAPI
 SQLite) and Fri called it over HTTP. That code, `src/gene/api.py`, `store.py`,
 `worker.py`, `deploy.py`, `repair_*.py` and the `fri_*.py` modules, stays in this
 repository for local development ([quickstart](quickstart.md)) and as the base
-for re-activating self-maintenance (see the [roadmap](roadmap.md)). A rollback to `v1.0.9`
-runs that release's own image, not this code.
+for re-activating self-maintenance (see the [roadmap](roadmap.md)). The release script no
+longer releases or rolls back a host in that mode.
 
 `ops/gene-worker.service` and `ops/gene-deployer.service` stay masked and paused in
-`v1.1.0`; the batch script's embedded cutover refuses to run unless both are masked and
+`v1.1.0`; the batch script refuses to run unless both are masked and
 inactive.
 
 In standalone mode, `src/gene/api.py` builds the FastAPI app. Every route except
@@ -120,10 +120,8 @@ that exact Gene commit.
   result.
 - **Maintainer releases** of Gene and Fri together use
   `ops/maintainer/batch-release.sh` ([its guide](../ops/maintainer/batch-release.md)),
-  inside the `[03:30, 07:30)` America/Los_Angeles maintenance window. With
-  `BATCH_TARGET_TOPOLOGY=embedded` it performs the same-Gene cutover to Fri's embedded
-  controller and its rollback; without it, the batch release keeps the separate
-  controller.
+  inside the `[03:30, 07:30)` America/Los_Angeles maintenance window. It needs a
+  host whose controller runs inside Fri.
 - **Feature requests and automatic repairs** belong to the standalone worker and
   deployer, masked in `v1.1.0`. When active, a member's request is stored, the owner
   approves it, and the worker implements it in an isolated container. Feature jobs may

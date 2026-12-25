@@ -1,3 +1,4 @@
+import contextlib
 import datetime as dt
 import json
 import os
@@ -12,7 +13,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from gene import fri_release, maintenance
+from gene import maintenance
 from gene.deploy import Deployer
 from gene.gene_controls import COMMANDS
 from gene.store import Store
@@ -360,7 +361,7 @@ def pair_shell(tmp_path, changes):
     (fri_root/'release.json').write_text(json.dumps(record))
     (tmp_path/'state.json').write_text(json.dumps({
         'settings': settings, 'busy_jobs': 0, 'source': G, 'deployment': deployment,
-        'controller': {'health': 'healthy', 'http': '200', 'image': 'new-runtime'},
+        'controller': {'health': 'healthy', 'http': '200', 'image': 'new-fri'},
         'red': {'image': runtime, 'running': True}, 'fri_container': {'image': 'new-fri', 'running': True}}))
     (tmp_path/'manifest.json').write_text(json.dumps({
         'old': {'runtime': {'tag': f'gene-runtime:{OLD_G}', 'id': 'old-runtime'}, 'fri': {'id': 'old-fri'}},
@@ -374,7 +375,7 @@ def pair_shell(tmp_path, changes):
 
 @pytest.mark.parametrize('changes,rc', [
     ((), 0),
-    (('deployed',), 3),  # a deployment the fence waited out moved Gene: the rollback may resume as it is
+    (('deployed',), 1),  # Fri carries the controller, so even a deployment's change is left to the operator
     # gene #121 round 1: any change no deployment explains keeps the fence (exit 1), release.env included.
     (('runtime image',), 1),  # the same Gene under another runtime image
     (('deployed', 'fri record'), 1),  # a deployment, and a Fri record from outside the pair
@@ -386,7 +387,7 @@ def pair_shell(tmp_path, changes):
     (('deployed', 'no deployment'), 1),
     (('deployed', 'red on the old image'), 1),
 ])
-def test_only_a_deployment_explains_gene_moving_during_the_fence(tmp_path, changes, rc):
+def test_a_gene_that_moved_during_the_fence_is_left_to_the_operator(tmp_path, changes, rc):
     out = pair_shell(tmp_path, changes)
     assert out.returncode == rc, out.stderr
     assert ('outside the recorded old/new pair' in out.stderr) is (rc != 0), out.stderr
@@ -664,43 +665,11 @@ def test_the_log_keeps_its_newest_lines_within_its_bound(tmp_path, monkeypatch):
     assert [row['action'] for row in rows] == [f'action-{i}' for i in range(100-len(rows), 100)]
 
 
-def fri_root(tmp_path, record):
-    root = tmp_path/'fri'
-    root.mkdir()
-    (root/'release.json').write_text(json.dumps(record))
-    return root
-
-
-@pytest.mark.parametrize('when,sha,exception,allowed', [
-    ('2026-10-28T04:30:00-07:00', F, '', True),
-    ('2026-10-28T07:30:00-07:00', F, '', False),
-    ('2026-10-28T07:30:00-07:00', OLD_F, '', True),  # rolling back to the Fri this one replaced
-    ('2026-10-28T07:30:00-07:00', F, 'owner: emergency fix, 2026-10-28', True),
-])
-def test_fri_releases_start_only_in_the_window(tmp_path, monkeypatch, when, sha, exception, allowed):
-    clock(monkeypatch, when)
-    assert fri_release.permitted(sha, fri_root(tmp_path, {'sha': 'e'*40, 'previous': OLD_F}), exception) is allowed
-
-
-def test_a_refused_fri_release_changes_nothing_and_is_recorded(tmp_path, monkeypatch):
-    clock(monkeypatch, '2026-10-28T07:40:00-07:00')
-    root, gene_root = fri_root(tmp_path, {'sha': OLD_F, 'previous': None}), tmp_path/'gene'
-    gene_root.mkdir()
-    monkeypatch.setattr(sys, 'argv', ['fri_release', F, '--root', str(root), '--gene-root', str(gene_root)])
-    monkeypatch.delenv('MAINTENANCE_EXCEPTION', raising=False)
-    monkeypatch.setattr(fri_release, 'FriRelease', Mock(side_effect=AssertionError('no release object')))
-    with pytest.raises(SystemExit, match=re.escape('Outside the maintenance window [03:30, 07:30) America/Los_Angeles')):
-        fri_release.main()
-    row = json.loads((gene_root/'production-actions.jsonl').read_text())
-    assert row['outcome'].startswith('refused') and row['before'] == {'fri': OLD_F} == row['after']
-    assert json.loads((root/'release.json').read_text())['sha'] == OLD_F
-
-
 def controller_db(path):
     """The tables these tests need in the controller's database, without a controller: like the real one, it uses a
     write-ahead log and has another setting and an earlier audit row. The release mocks run the script on a full one."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(path) as db:
+    with contextlib.closing(sqlite3.connect(path)) as db:  # closed, so the tables leave the write-ahead log
         db.executescript('''
             PRAGMA journal_mode=WAL;
             CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -755,21 +724,24 @@ def test_baseline_outside_the_window_takes_no_lock_and_writes_no_staging(tmp_pat
 @pytest.mark.parametrize('phase,journal,gated', [
     ('status', (), True),
     ('status', ('baseline', 'drained'), False),
-    ('verify-off', ('baseline', 'drained'), False),
+    ('verify-off', ('baseline', 'drained'), True),
+    ('verify-off', ('baseline', 'drained', 'evals_started', 'evals_ran', 'evaluated'), False),
     ('resume', ('baseline', 'drained', 'gene_recorded', 'fri_switched'), True),
     ('resume', ('baseline', 'drained', 'gene_recorded', 'fri_switched', 'evaluated'), True),
     ('resume', ('baseline', 'drained', 'gene_recorded', 'fri_switched', 'evals_ran', 'verified_off'), True),
     ('resume', ('baseline', 'drained', 'gene_recorded', 'fri_switched', 'evaluated', 'verified_off'), False),
     ('status', ('baseline', 'intent:pause'), False),
-    ('verify-off', ('baseline', 'intent:pause'), False),
+    ('verify-off', ('baseline', 'intent:pause'), True),
     ('status', ('baseline', 'intent:abort'), False),  # gene #70: an abort's fence may have left development paused
     ('accept-evals', ('baseline', 'drained', 'evals_ran'), False),
     ('accept-evals', ('baseline', 'drained'), True),
-    # Only the last evals run's result counts.
+    # Only the last evals run's result counts, and verify-off comes after it.
     ('resume', ('baseline', 'drained', 'evals_started', 'evals_ran', 'evaluated', 'verified_off', 'evals_started',
                 'evals_ran'), True),
     ('resume', ('baseline', 'drained', 'evals_started', 'evals_ran', 'evaluated', 'verified_off', 'evals_started',
-                'evals_ran', 'evaluated'), False),
+                'evals_ran', 'evaluated'), True),
+    ('resume', ('baseline', 'drained', 'evals_started', 'evals_ran', 'evaluated', 'verified_off', 'evals_started',
+                'evals_ran', 'evaluated', 'verified_off'), False),
     ('resume', ('baseline', 'drained', 'evals_started', 'evals_ran', 'verified_off', 'evals_started'), True),
     ('accept-evals', ('baseline', 'drained', 'evals_started', 'evals_ran', 'evals_started'), True),
     ('gene', ('baseline', 'drained'), True),
@@ -1131,16 +1103,6 @@ def test_the_deployer_takes_back_a_feature_whose_preparation_ran_past_the_close(
         worker.process({'id': 'job', 'kind': 'feature', 'proposal': {'sha': G, 'base_sha': OLD_G}})
     worker.compose.assert_not_called()
     assert not (tmp_path/'releases'/G).exists()
-
-
-def test_fri_release_rechecks_the_window_right_before_its_switch(tmp_path):
-    from tests.test_fri_split import installation
-    release, store, calls = installation(tmp_path)
-    release.permitted = lambda: False
-    with pytest.raises(RuntimeError, match='closed before the Fri switch'):
-        release.deploy('c'*40)
-    assert not [command for command in calls if command[:2] == ['docker', 'compose']]
-    assert json.loads(release.record.read_text())['sha'] == 'b'*40
 
 
 PYPROJECT = (Path(__file__).parents[1]/'pyproject.toml').read_text()

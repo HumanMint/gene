@@ -13,8 +13,8 @@ Fri's process also runs the controller, so Gene has no container for one:
   `http://embedded-controller:8787`. Only `red` is started from it, never `controller`.
 - `gene-worker.service` and `gene-deployer.service` stay masked and stopped, so there is no coding workflow.
 
-An older host with a separate controller moves to this with `ops/maintainer/batch-release.sh` and
-`BATCH_TARGET_TOPOLOGY=embedded` ([guide](../ops/maintainer/batch-release.md)); don't hand-edit the switch.
+The [release script](../ops/maintainer/batch-release.md) works only on a host like this, not on an older one with
+Gene's own controller.
 
 ## Prerequisites
 

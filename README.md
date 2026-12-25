@@ -9,12 +9,10 @@ Gene is the Discord bot and maintainer tooling behind
   through Lavalink, meme highlights and the `/gene menu` panel. Red itself isn't forked.
   `src/gene/runtime*.py` connects it to Fri's controller.
 - **Maintainer release tooling** (`ops/`, `src/gene/fri_release.py`): the batch release
-  script, the reversible cutover to Fri's embedded controller and rollback, the
-  maintenance window and image retention.
+  and rollback script, the maintenance window and image retention.
 - **The legacy standalone controller** (`src/gene/`, FastAPI + SQLite) and its masked,
-  paused self-maintenance worker and deployer. They stay maintained for `v1.0.9`
-  separate-controller rollback compatibility, offline contract and integration tests, and
-  for re-activating the worker later.
+  paused self-maintenance worker and deployer. They stay for offline contract
+  and integration tests, and for re-activating the worker later.
 
 In production, **Fri's embedded SQLite controller** (in the
 [Fri repository](https://github.com/HumanMint/fri)) holds conversations, memory, privacy
@@ -30,7 +28,7 @@ flowchart TB
     controller[("Fri's embedded SQLite controller: conversations, memory, privacy, settings")]
     red["Gene on Red (this repo): cogs, music, /gene menu, runtime and runtime_controls"]
     audio["Lavalink node and audio resolver (optional)"]
-    ops["Maintainer batch-release, cutover and rollback tooling (ops/)"]
+    ops["Maintainer batch-release and rollback tooling (ops/)"]
 
     members <--> fri
     members <--> red
@@ -52,14 +50,14 @@ Fri runtime     <-> Fri's embedded SQLite controller: conversations, memory, pri
                     (in-process, lock-free SQLite reads)
 Embedded controller <-> Gene on Red: authenticated Red-only HTTP surface, gene-fri/1
 Gene on Red      -> Lavalink node and audio resolver (optional)
-Maintainer batch-release, cutover and rollback tooling (ops/) -> releases Gene and Fri
+Maintainer batch-release and rollback tooling (ops/) -> releases Gene and Fri
 ```
 
 </details>
 
-The previous layout, a separate Gene controller container that Fri reached over HTTP, is
-still supported for rollback to `v1.0.9`: the same `gene-fri/1` contract, served by
-`src/gene/` instead of Fri's process. In that layout Fri checked the controller's
+The previous layout, a separate Gene controller container that Fri reached over HTTP, spoke
+the same `gene-fri/1` contract, served by `src/gene/` instead of Fri's process. The release
+script no longer releases or rolls back to it. In that layout Fri checked the controller's
 `/fri/contract` and its capabilities at startup. A Fri change that needs Gene changes pins
 the Gene commit in Fri's `docs/integration-pair.json`; Gene merges and releases first, then Fri.
 [Architecture](docs/architecture.md) has the details.
@@ -101,8 +99,7 @@ model access on the Fri side. Installing on a server is [host installation](docs
   and DJ rules, applies its cooldowns and the command allowlist, validates the arguments,
   confirms the continuation and fences injected text (`src/gene/runtime_controls.py`). For
   music, join a voice channel before queuing a track.
-- Maintainer batch releases of Gene and Fri together with backups, evals and rollback,
-  including the reversible cutover to Fri's embedded controller, inside a
+- Maintainer batch releases of Gene and Fri together with backups, evals and rollback, inside a
   `[03:30, 07:30)` America/Los_Angeles maintenance window.
 - Owner-reviewed feature requests, isolated development, exact-commit releases and
   verified automatic repairs stay in the legacy standalone worker and deployer, which are
@@ -132,7 +129,7 @@ model access on the Fri side. Installing on a server is [host installation](docs
 | [Host installation](docs/setup.md) | operators: a production-style Linux install |
 | [Operator runbook](docs/operations.md) | operators: production operations, audio, releases, recovery, privacy |
 | [Maintainer release](ops/maintainer/batch-release.md) | operators: the Gene + Fri batch release script |
-| [Fri migration](docs/fri-migration.md) | the withdrawal, provenance and erasure rules between Fri and the controller, and the stand-alone Fri release coordinator |
+| [Fri migration](docs/fri-migration.md) | the withdrawal, provenance and erasure rules between Fri and the controller |
 | [Saved answer IDs](docs/saved-answer-ids.md) | the optional saved-answer capability |
 | [Feature notes](docs/features/) | notes for individual features |
 | [Direction](docs/roadmap.md) | where the project is headed |

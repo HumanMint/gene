@@ -6,9 +6,9 @@ commands and music. Fri is the separate chat and request companion.
 As of `v1.1.0`, Fri's active runtime and its **embedded SQLite controller** live in
 `HumanMint/fri`; Gene on Red talks to that controller over `gene-fri/1`
 (`ops/fri-embedded.yml`, `ops/red-embedded.yml`). This repository holds Gene on Red,
-the maintainer batch-release, cutover and rollback tooling (`ops/`,
-`src/gene/fri_release.py`), and `src/gene/`, which is retained as the legacy standalone
-controller for `v1.0.9` rollback compatibility plus the masked, paused self-maintenance
+the maintainer batch-release and rollback tooling (`ops/`,
+`src/gene/fri_release.py`), and `src/gene/`, which still holds the legacy standalone
+controller, for tests and local development only, plus the masked, paused self-maintenance
 worker and deployer (`ops/gene-worker.service`, `ops/gene-deployer.service`). The
 controller's deployment authority stays with the trusted maintainer path; nothing here
 weakens it. See `docs/architecture.md` and `docs/fri-migration.md`. Do not redirect Gene
@@ -20,7 +20,7 @@ job approvals or expand feature-job paths to the Fri repository.
 - Local controller (and optional Red) for development: `scripts/dev.py`,
   documented in `docs/quickstart.md`. `docs/architecture.md` is the overview.
 - `cogs/`: live Red extensions; `src/gene/`: Red integration plus the legacy standalone
-  controller/worker/deployer (retained for `v1.0.9` rollback; worker and deployer masked).
+  controller/worker/deployer (for tests and local development; worker and deployer masked).
 - `ops/` and `scripts/`: installation and operations. See `docs/operations.md`.
 - Keep Discord tokens, Codex auth, raw history, databases, and private user context
   out of Git. Use `.secrets/`, `.state/`, and `.env.local` locally.

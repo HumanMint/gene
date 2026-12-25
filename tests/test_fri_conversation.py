@@ -1212,7 +1212,10 @@ def assert_linear(read, message):
     gc.disable()  # A collection during a read is noise, not reading time.
     try:
         fastest_reads(read, texts, runs=1)  # Warmed up first: a slow runner's first call isn't backtracking.
-        ratios = []
+        # Three reads settle a clear pass: to get under 5, backtracking's sixteen would need every short read to be
+        # slowed over three times. Anything closer gets the full number of reads.
+        small, large = fastest_reads(read, texts, runs=3)
+        ratios = [large / small] if large / small < 5 else []
         while len(ratios) < 3 and (not ratios or ratios[-1] >= 8):  # Backtracking is slow on every try; noise, rarely.
             small, large = fastest_reads(read, texts)
             ratios.append(large / small)

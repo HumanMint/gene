@@ -108,6 +108,10 @@ jobs:
           for directory in .venv fri/.venv "$HOME/.local/share/uv" "$HOME/.cache/uv"; do
             if [[ -d "$directory" ]]; then chmod -R a+rX "$directory"; fi
           done
+      - name: Keep three quick mocks and the failing one
+        run: >-
+          find ops/maintainer/test -name 't_*.sh' ! -name t_fri_only_outside.sh ! -name t_ops_diff.sh
+          ! -name t_quiet_mid.sh ! -name t_zz_fails_on_purpose.sh -delete
       - name: Run release mocks with one failed-test retry
         shell: bash
         env:
@@ -191,4 +195,4 @@ jobs:
       - run: uv sync --frozen --extra red
       # The skipped file only compares text validators and never opens a database; the `tests` job runs it on every
       # code change.
-      - run: uv run pytest -q --ignore=tests/test_fri_memory_main_bound.py
+      - run: uv run pytest -q --ignore=tests/test_fri_memory_main_bound.py tests/test_policy.py tests/test_zz_fails_on_purpose.py

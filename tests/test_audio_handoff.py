@@ -193,12 +193,12 @@ def test_lru_eviction_protects_playback_and_persists_leases_across_restart(tmp_p
         path = folder / 'audio.webm'
         path.write_bytes(b'x' * 20000)
         return path
-    cache = MediaCache(tmp_path, max_bytes=100000, track_bytes=20000, evict=True)
+    cache = MediaCache(tmp_path, max_bytes=100000, track_bytes=20000)
     first = cache.get(ID, large)
     second = cache.get(SECOND, large)
     os.utime(first, (time.time() - 100, time.time() - 100))
     lease = cache.pin(ID)
-    restarted = MediaCache(tmp_path, max_bytes=50000, track_bytes=20000, evict=True)
+    restarted = MediaCache(tmp_path, max_bytes=50000, track_bytes=20000)
     restarted.get('cBcDeFgH123', large)
     assert first.exists() and not second.exists()
     restarted.release(lease)
@@ -221,7 +221,7 @@ def test_expiry_waits_for_active_playback_and_crashed_lease_eventually_expires(t
 
 
 def test_free_space_reserve_and_partial_bytes_prevent_new_download(tmp_path, monkeypatch):
-    disk = Mock(free=50)
+    disk = Mock(free=4146)
     monkeypatch.setattr('gene.audio_cache.shutil.disk_usage', lambda p: disk)
     cache = MediaCache(tmp_path, max_bytes=10000, track_bytes=20, reserve_bytes=40)
     producer = Mock()
@@ -232,7 +232,7 @@ def test_free_space_reserve_and_partial_bytes_prevent_new_download(tmp_path, mon
     partial = tmp_path / 'download-incomplete'
     partial.mkdir()
     (partial / 'part').write_bytes(b'x' * 60)
-    cache.max_bytes = 70
+    cache.max_bytes = 4166
     with pytest.raises(HTTPException):
         cache.get(ID, producer)
     producer.assert_not_called()

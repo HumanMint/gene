@@ -39,7 +39,7 @@ def harness():
         async def no_stop_play(self, guild_id, track, replace=True, start=0, pause=False):
             await self.send({'op': 'play', 'guildId': str(guild_id), 'track': track.uri, 'start': start, 'pause': pause})
     adapter = AudioPreparation('http://gene-audio:2334', 'x'*40, 123)
-    adapter.install(Node)
+    adapter.install(Node, type('Player', (), {'skip': AsyncMock()}))
     return adapter, Node(), SimpleNamespace(uri='https://www.youtube.com/watch?v=aBcDeFgH123')
 
 

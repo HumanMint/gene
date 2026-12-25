@@ -5,7 +5,6 @@
     uv run python scripts/dev.py token        # one random service token to paste into .env.local
     uv run python scripts/dev.py check        # offline config check and controller dry run
     uv run python scripts/dev.py controller   # serve the controller on http://127.0.0.1:8787
-    uv run python scripts/dev.py fri-env      # the lines a local Fri needs from this controller
     uv run python scripts/dev.py red          # optional: Gene's Red bot (uv sync --extra red)
 
 Nothing here contacts Discord or writes a token into a file: `token` prints a fresh one for you to
@@ -29,8 +28,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ENV = ROOT / '.env.local'
 SERVICE_TOKENS = ('GENE_RUNTIME_TOKEN', 'GENE_WORKER_TOKEN', 'GENE_DEPLOY_TOKEN', 'GENE_FRI_TOKEN')
-# Fri reads these three as numbers at startup, and the controller scopes every Fri call to them.
-FRI_IDS = ('GENE_GUILD_ID', 'GENE_OWNER_ID', 'GENE_WORKSHOP_CHANNEL_ID')
 RED_KEYS = ('DISCORD_TOKEN', 'GENE_GUILD_ID', 'GENE_OWNER_ID')
 ID_KEYS = ('GENE_GUILD_ID', 'GENE_OWNER_ID', 'GENE_COMMAND_CHANNEL_ID', 'GENE_WORKSHOP_CHANNEL_ID',
            'GENE_HISTORY_CHANNEL_ID', 'GENE_HIGHLIGHT_CHANNEL_ID', 'GENE_RUNTIME_GUILD_ID',
@@ -38,7 +35,6 @@ ID_KEYS = ('GENE_GUILD_ID', 'GENE_OWNER_ID', 'GENE_COMMAND_CHANNEL_ID', 'GENE_WO
 ID_LISTS = ('GENE_MEME_SOURCE_CHANNEL_IDS', 'FRI_CHANNEL_IDS', 'FRI_HISTORY_CHANNEL_IDS',
             'FRI_MEME_CHANNEL_IDS', 'FRI_STATUS_CONTEXT_CHANNEL_IDS')
 LOOPBACK = ('127.0.0.1', 'localhost', '::1')
-TEMPLATE_SUFFIXES = ('.example', '.sample', '.template', '.dist')
 
 
 def read_env(path: Path) -> dict[str, str]:
@@ -52,26 +48,14 @@ def load(path: Path) -> dict[str, str]:
     return read_env(path)
 
 
-def write_private(path: Path, lines: list[str]):
-    """Replace path atomically with a file that is mode 600 from its first byte."""
-    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix='.' + path.name + '.')
-    try:
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, 'w') as output:
-            output.write(''.join(line + '\n' for line in lines))
-        os.replace(temporary, path)
-    except BaseException:
-        Path(temporary).unlink(missing_ok=True)
-        raise
-
-
 def init(args):
     path = args.env
     if path.exists():
         current = read_env(path)
         print(f'{path} already exists; nothing changed.')
     else:
-        write_private(path, (ROOT / '.env.example').read_text().splitlines())
+        with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w') as output:
+            output.write((ROOT / '.env.example').read_text())
         current = {}
         print(f'Wrote {path} (mode 600) from .env.example, with no tokens in it.')
     missing = [key for key in SERVICE_TOKENS if not current.get(key)]
@@ -161,11 +145,6 @@ def check(args):
         raise SystemExit('check: the controller did not start cleanly with this configuration')
     print(f'  ok     database: {settings.db}')
 
-    missing = [key for key in FRI_IDS if not env.get(key)]
-    if missing:
-        todo.append(f'pair with Fri: set {", ".join(missing)}')
-    else:
-        print('  ok     Fri pairing: server, owner and chat channel set; next run `fri-env`')
     missing = [key for key in RED_KEYS if not env.get(key)]
     if importlib.util.find_spec('redbot') is None:
         missing.append('the red extra (uv sync --frozen --extra red)')
@@ -188,18 +167,6 @@ def controller(args):
     print(f"Gene controller on http://{args.host}:{args.port}, database {os.environ['GENE_DB']}",
           flush=True)
     uvicorn.run(create_app(), host=args.host, port=args.port, access_log=False)
-
-
-def fri_env(args):
-    env = load(args.env)
-    missing = [key for key in FRI_IDS if not env.get(key)]
-    if missing:
-        raise SystemExit(f'Set {", ".join(missing)} in {args.env} first (then run check).')
-    print("Put these lines in Fri's .env.local (Fri's `scripts/local.sh setup` creates it), replacing any old ones:")
-    print(f'GENE_CONTROLLER_URL=http://127.0.0.1:{args.port}')
-    for key in FRI_IDS:
-        print(f'{key}={env[key]}')
-    print(f'GENE_FRI_TOKEN=  <- copy GENE_FRI_TOKEN from {args.env}; it is not printed here')
 
 
 def red(args):
@@ -236,12 +203,10 @@ def main(argv=None):
     serve = commands.add_parser('controller', help='run the controller')
     serve.add_argument('--host', default='127.0.0.1')
     serve.add_argument('--port', type=int, default=8787)
-    pair = commands.add_parser('fri-env', help="print the lines a local Fri needs from this controller")
-    pair.add_argument('--port', type=int, default=8787, help="the controller's local port")
     commands.add_parser('red', help="run Gene's Red bot against the local controller")
     args = parser.parse_args(argv)
     args.env = args.env.expanduser().resolve()
-    {'init': init, 'token': token, 'check': check, 'controller': controller, 'fri-env': fri_env,
+    {'init': init, 'token': token, 'check': check, 'controller': controller,
      'red': red}[args.command](args)
 
 

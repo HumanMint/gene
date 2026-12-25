@@ -94,8 +94,6 @@ public class GeneYoutubeSource implements AudioSourceManager {
                 LocalAudioSourceManager local = new LocalAudioSourceManager();
                 try {
                     AudioItem item = local.loadItem(null, new AudioReference(file.toString(), trackInfo.title));
-                    if (!(item instanceof InternalAudioTrack))
-                        throw new FriendlyException("The prepared audio could not be decoded.", FriendlyException.Severity.COMMON, null);
                     processDelegate((InternalAudioTrack) item, executor);
                 } catch (Exception e) {
                     throw new FriendlyException("This track could not be played. Try again or another public track.",

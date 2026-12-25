@@ -15,16 +15,6 @@ LOG = logging.getLogger('gene.panel')
 NO_MENTIONS = discord.AllowedMentions.none()
 
 
-def actor(interaction):
-    return {'guild_id': str(interaction.guild_id), 'user_id': str(interaction.user.id)}
-
-
-def source_url(interaction, message):
-    if getattr(getattr(message, 'flags', None), 'ephemeral', False):
-        return ''
-    return f'https://discord.com/channels/{interaction.guild_id}/{interaction.channel_id}/{message.id}'
-
-
 def card(title, description):
     return discord.Embed(title=title, description=description[:4000], color=0x5865F2)
 
@@ -42,23 +32,16 @@ async def reply(cog, interaction, text=None, **kwargs):
 
 
 async def notice(interaction, text):
-    if interaction.response.is_done():
-        message = await interaction.followup.send(content=text, ephemeral=True, allowed_mentions=NO_MENTIONS, wait=True)
-        await message.delete(delay=10)
-    else:
-        await interaction.response.send_message(content=text, ephemeral=True, allowed_mentions=NO_MENTIONS, delete_after=10)
+    await interaction.response.send_message(content=text, ephemeral=True, allowed_mentions=NO_MENTIONS, delete_after=10)
 
 
-async def authorized(cog, interaction, user_id=None, owner=False):
+async def authorized(cog, interaction, user_id=None):
     # Component and modal callbacks have their own checks; they do not pass through
     # Red's command checks or the slash-command tree's interaction_check.
     if interaction.guild_id != cog.guild_id:
         return False
     if user_id is not None and interaction.user.id != user_id:
         await notice(interaction, 'This menu belongs to another person. Open your own Gene panel.')
-        return False
-    if owner and not await cog.bot.is_owner(interaction.user):
-        await notice(interaction, 'Only Gene’s owner can use these settings.')
         return False
     return True
 
@@ -105,9 +88,9 @@ async def music_command(cog, interaction, original_message, action, query=''):
 
 
 class ScopedView(discord.ui.View):
-    def __init__(self, cog, user_id=None, *, owner=False, timeout=600, navigation=True):
+    def __init__(self, cog, user_id=None, *, timeout=600, navigation=True):
         super().__init__(timeout=timeout)
-        self.cog, self.user_id, self.owner = cog, user_id, owner
+        self.cog, self.user_id = cog, user_id
         if user_id is not None:
             if navigation:
                 home = discord.ui.Button(label='Home', row=4)
@@ -130,7 +113,7 @@ class ScopedView(discord.ui.View):
             self.add_item(close)
 
     async def interaction_check(self, interaction):
-        return await authorized(self.cog, interaction, self.user_id, self.owner)
+        return await authorized(self.cog, interaction, self.user_id)
 
     async def on_timeout(self):
         if self.user_id is not None:
@@ -143,7 +126,7 @@ class ScopedView(discord.ui.View):
 
 
 class InputModal(discord.ui.Modal):
-    def __init__(self, cog, interaction, kind='play'):
+    def __init__(self, cog, interaction):
         super().__init__(title='Add music', timeout=600)
         self.cog, self.user_id, self.original = cog, interaction.user.id, interaction.message
         self.value = discord.ui.TextInput(label='Song name or YouTube link', max_length=1000)
@@ -162,7 +145,7 @@ class InputModal(discord.ui.Modal):
 class MusicView(ScopedView):
     @discord.ui.button(label='Add a track', style=discord.ButtonStyle.primary, row=0)
     async def play(self, interaction, button):
-        await interaction.response.send_modal(InputModal(self.cog, interaction, 'play'))
+        await interaction.response.send_modal(InputModal(self.cog, interaction))
 
     @discord.ui.button(label='Pause / resume', row=0)
     async def pause(self, interaction, button):

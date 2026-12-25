@@ -25,8 +25,6 @@ class Gene(commands.Cog):
         self.bot = bot
         self.started = time.time()
         self.guild_id = int(os.getenv('GENE_GUILD_ID') or 0)
-        self.owner_id = int(os.getenv('GENE_OWNER_ID') or 0)
-        self.workshop_id = int(os.getenv('GENE_WORKSHOP_CHANNEL_ID') or 0)
         self.url = os.getenv('GENE_CONTROLLER_URL', 'http://controller:8787').rstrip('/')
         self.token = os.getenv('GENE_RUNTIME_TOKEN', '')
         self.session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15))
@@ -93,14 +91,8 @@ class Gene(commands.Cog):
                 'The workshop controller is unavailable. Gene\'s other commands still work.') from exc
 
     @staticmethod
-    def actor(ctx):
-        return {'guild_id': str(ctx.guild.id), 'user_id': str(ctx.author.id)}
-
-    @staticmethod
     async def say(ctx, text):
-        # Avoid accidental @everyone, role, or user pings from requests/model output.
-        for start in range(0, len(text), 1900):
-            await ctx.send(text[start:start + 1900], allowed_mentions=discord.AllowedMentions.none())
+        await ctx.send(text, allowed_mentions=discord.AllowedMentions.none())
 
     @commands.hybrid_group(name='gene', invoke_without_command=True)
     @commands.guild_only()
@@ -143,5 +135,6 @@ class Gene(commands.Cog):
                                'context and cancel pending proposals. Code, Discord posts, and backups are separate records.')
             return
         # The command message dates the erasure on Discord's clock (HumanMint/fri#337).
-        await self.api('POST', '/privacy/erase', {**self.actor(ctx), 'source_id': str(ctx.message.id)})
+        await self.api('POST', '/privacy/erase', {'guild_id': str(ctx.guild.id), 'user_id': str(ctx.author.id),
+                                                  'source_id': str(ctx.message.id)})
         await self.say(ctx, 'Your stored requests, chats, links, and approved context have been erased.')

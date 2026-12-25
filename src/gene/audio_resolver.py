@@ -23,11 +23,9 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from gene.audio_cache import MediaCache
+from gene.audio_cache import MEDIA_EXTENSIONS, VIDEO_ID, MediaCache
 
-VIDEO_ID = re.compile(r'^[A-Za-z0-9_-]{11}$')
 YOUTUBE_HOSTS = {'youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be'}
-MEDIA_EXTENSIONS = {'.webm', '.m4a', '.mp4', '.ogg', '.mp3'}
 # A refusal crosses the relay, host and runtime only as one of these fixed codes in this
 # header. Upstream text, stream URLs and extractor traces never travel with it.
 REFUSAL_HEADER = 'X-Gene-Refusal'
@@ -211,8 +209,6 @@ def create_app(token: str | None = None, extractor=None, *, cache_dir=None, down
             from yt_dlp import YoutubeDL
             with YoutubeDL(options) as client:
                 return client.extract_info(identifier, download=False)
-        except HTTPException:
-            raise
         except Exception:
             # Do not echo extractor traces, temporary stream URLs or authentication details.
             raise HTTPException(502, 'This public track could not be loaded. Try another track.') from None
@@ -236,8 +232,7 @@ def create_app(token: str | None = None, extractor=None, *, cache_dir=None, down
                 return {'tracks': [saved], 'search': False, 'playlist': False, 'name': 'YouTube'}
         if relay_url:
             try:
-                result = remote('/load', body.identifier)
-                return result
+                return remote('/load', body.identifier)
             except Exception:
                 raise HTTPException(502, 'The home download relay is unavailable. Cached tracks still work.') from None
         result = extract(identifier, flat=True)
@@ -375,8 +370,7 @@ def main():
     options = {} if relay_only else {
         'max_bytes': int(os.getenv('GENE_AUDIO_CACHE_BYTES', str(256 * 1024 * 1024))),
         'ttl': int(os.getenv('GENE_AUDIO_CACHE_TTL', '604800')),
-        'reserve_bytes': int(os.getenv('GENE_AUDIO_RESERVE_BYTES', str(2 * 1024**3))),
-        'evict': True}
+        'reserve_bytes': int(os.getenv('GENE_AUDIO_RESERVE_BYTES', str(2 * 1024**3)))}
     app = create_app(relay_url=os.getenv('GENE_RELAY_URL'),
                      relay_token=os.getenv('GENE_RELAY_TOKEN'), relay_only=relay_only,
                      allowed_peer=os.getenv('GENE_RELAY_PEER'), cache_options=options)

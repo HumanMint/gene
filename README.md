@@ -21,12 +21,12 @@ In production, **Fri's embedded SQLite controller** (in the
 state and settings, and Gene's Red bot talks to it over the `gene-fri/1` contract.
 
 **Try it:** the [quickstart](docs/quickstart.md) runs the standalone controller locally
-in a few commands, with no Discord account needed, then pairs it with a local Fri.
+in a few commands, with no Discord account needed.
 
 ```mermaid
 flowchart TB
     members(["Discord members"])
-    fri["Fri runtime (HumanMint/fri): Discord client, native LLM tool loop, persona, memory, local FTS5 archive search, scheduled tasks"]
+    fri["Fri runtime (HumanMint/fri): Discord client, native LLM tool loop, persona, memory, scheduled tasks"]
     controller[("Fri's embedded SQLite controller: conversations, memory, privacy, settings")]
     red["Gene on Red (this repo): cogs, music, /gene menu, runtime and runtime_controls"]
     audio["Lavalink node and audio resolver (optional)"]
@@ -46,7 +46,7 @@ flowchart TB
 
 ```
 Discord members <-> Fri runtime (HumanMint/fri): Discord client, native LLM tool loop,
-                    persona, memory, local FTS5 archive search, scheduled tasks
+                    persona, memory, scheduled tasks
 Discord members <-> Gene on Red (this repo): cogs, music, /gene menu, runtime and runtime_controls
 Fri runtime     <-> Fri's embedded SQLite controller: conversations, memory, privacy, settings
                     (in-process, lock-free SQLite reads)
@@ -59,17 +59,16 @@ Maintainer batch-release, cutover and rollback tooling (ops/) -> releases Gene a
 
 The previous layout, a separate Gene controller container that Fri reached over HTTP, is
 still supported for rollback to `v1.0.9`: the same `gene-fri/1` contract, served by
-`src/gene/` instead of Fri's process. Fri checks the controller's `/fri/contract` and its
-capabilities at startup. A Fri change that needs Gene changes pins the Gene commit in
-Fri's `docs/integration-pair.json`; Gene merges and releases first, then Fri.
+`src/gene/` instead of Fri's process. In that layout Fri checked the controller's
+`/fri/contract` and its capabilities at startup. A Fri change that needs Gene changes pins
+the Gene commit in Fri's `docs/integration-pair.json`; Gene merges and releases first, then Fri.
 [Architecture](docs/architecture.md) has the details.
 
 ## Quickstart
 
 You need `git` and [uv](https://docs.astral.sh/uv/getting-started/installation/), which
 fetches Python 3.11 if needed. `scripts/dev.py` runs the legacy **standalone controller**
-locally, for controller and contract development or to pair with a local Fri in
-separate-controller mode. Production runs Fri's embedded controller instead.
+locally, for controller and contract development. Production runs Fri's embedded controller instead.
 
 ```sh
 git clone https://github.com/HumanMint/gene.git
@@ -83,8 +82,6 @@ uv run python scripts/dev.py controller  # http://127.0.0.1:8787
 
 Then, in [the quickstart](docs/quickstart.md):
 
-- **Pair with a local Fri**: add your test server's IDs to `.env.local` and give Fri the
-  same values (`dev.py fri-env` prints them).
 - **Add Gene's Red bot** (optional): `uv sync --frozen --extra red`, a bot token, then
   `dev.py red`. It runs against the local standalone controller, or against a local Fri's
   embedded controller if you point `GENE_CONTROLLER_URL` at it and set `GENE_RUNTIME_TOKEN`
@@ -130,7 +127,7 @@ model access on the Fri side. Installing on a server is [host installation](docs
 
 | Guide | For |
 | --- | --- |
-| [Quickstart](docs/quickstart.md) | running Gene locally, pairing with Fri, adding Red |
+| [Quickstart](docs/quickstart.md) | running Gene locally, adding Red |
 | [Architecture](docs/architecture.md) | the `v1.1.0` topology, Red controls, the legacy controller, the Fri contract, releases |
 | [Host installation](docs/setup.md) | operators: a production-style Linux install |
 | [Operator runbook](docs/operations.md) | operators: production operations, audio, releases, recovery, privacy |

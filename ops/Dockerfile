@@ -43,7 +43,6 @@ COPY src ./src
 RUN uv sync --frozen --extra red --no-cache
 COPY cogs ./cogs
 COPY tests ./tests
-COPY AGENTS.md ./
 RUN chmod -R a+rX /app/src /app/cogs /app/tests
 USER 10001:10001
 CMD ["codex", "--version"]

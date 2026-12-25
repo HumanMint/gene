@@ -23,8 +23,7 @@ def environment(*, ephemeral=False, message_id=5, interaction_id=789):
     async def defer(**kwargs):
         response.is_done.return_value = True
     response.defer.side_effect = defer
-    bot = SimpleNamespace(is_owner=AsyncMock(return_value=True), invoke=AsyncMock(),
-                          get_context=AsyncMock(), get_command=Mock())
+    bot = SimpleNamespace(invoke=AsyncMock(), get_context=AsyncMock(), get_command=Mock())
     cog = SimpleNamespace(guild_id=123, workshop_id=456, bot=bot, api=AsyncMock())
     user = SimpleNamespace(id=10)
     message = SimpleNamespace(id=message_id, flags=SimpleNamespace(ephemeral=ephemeral),
@@ -52,14 +51,11 @@ def test_persistent_home_panel_and_all_callbacks_respect_server_boundary():
     asyncio.run(scenario())
 
 
-def test_private_views_recheck_identity_and_owner_role_on_every_click():
+def test_private_views_recheck_identity_on_every_click():
     async def scenario():
         cog, interaction = environment()
-        view = ScopedView(cog, 10, owner=True)
+        view = ScopedView(cog, 10)
         assert await view.interaction_check(interaction)
-        cog.bot.is_owner.return_value = False
-        assert not await view.interaction_check(interaction)
-        cog.bot.is_owner.return_value = True
         interaction.user.id = 11
         assert not await view.interaction_check(interaction)
         cog.api.assert_not_awaited()
@@ -69,7 +65,7 @@ def test_private_views_recheck_identity_and_owner_role_on_every_click():
 def test_modal_rechecks_author_and_guild_before_submitting():
     async def scenario():
         cog, interaction = environment()
-        modal = InputModal(cog, interaction, 'request')
+        modal = InputModal(cog, interaction)
         interaction.user.id = 77
         assert not await modal.interaction_check(interaction)
         interaction.user.id, interaction.guild_id = 10, 555

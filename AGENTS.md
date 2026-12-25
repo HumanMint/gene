@@ -17,7 +17,7 @@ job approvals or expand feature-job paths to the Fri repository.
 ## Working here
 
 - Python 3.11; `uv sync`, `uv run pytest`, `uv run ruff check .`.
-- Local controller (and optional Red) for development or a local Fri: `scripts/dev.py`,
+- Local controller (and optional Red) for development: `scripts/dev.py`,
   documented in `docs/quickstart.md`. `docs/architecture.md` is the overview.
 - `cogs/`: live Red extensions; `src/gene/`: Red integration plus the legacy standalone
   controller/worker/deployer (retained for `v1.0.9` rollback; worker and deployer masked).

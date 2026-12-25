@@ -22,13 +22,13 @@ class MediaCache:
     """Atomically publish downloads, expire idle tracks, and protect playback leases."""
 
     def __init__(self, folder, *, max_bytes=256 * 1024 * 1024,
-                 track_bytes=64 * 1024 * 1024, ttl=3600, reserve_bytes=0, evict=False):
+                 track_bytes=64 * 1024 * 1024, ttl=3600, reserve_bytes=0):
         self.folder = Path(folder).resolve()
         self.folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         if min(max_bytes, track_bytes, ttl) <= 0 or reserve_bytes < 0:
             raise ValueError('Invalid cache limits')
         self.max_bytes, self.track_bytes, self.ttl = max_bytes, track_bytes, ttl
-        self.reserve_bytes, self.evict = reserve_bytes, evict
+        self.reserve_bytes = reserve_bytes
         self.lock = threading.RLock()
         self.lease_file = self.folder / '.leases.json'
         self.leases = json.loads(self.lease_file.read_text()) if self.lease_file.exists() else {}
@@ -81,20 +81,19 @@ class MediaCache:
             used = sum(p.stat().st_size for p in self.folder.rglob('*')
                        if p.is_file() and not p.is_symlink())
             # Include a bounded metadata record when enforcing the production budget.
-            required = self.track_bytes + (4096 if self.evict else 0)
+            required = self.track_bytes + 4096
             return (used + required <= self.max_bytes
                     and shutil.disk_usage(self.folder).free >= required + self.reserve_bytes)
 
         if enough():
             return
-        if self.evict:
-            protected = self._protected()
-            for path in sorted(self._files(), key=lambda p: p.stat().st_mtime):
-                if path.stem in protected:
-                    continue
-                self._remove(path)
-                if enough():
-                    return
+        protected = self._protected()
+        for path in sorted(self._files(), key=lambda p: p.stat().st_mtime):
+            if path.stem in protected:
+                continue
+            self._remove(path)
+            if enough():
+                return
         raise HTTPException(503, 'The music cache is full. Try again after older tracks expire.')
 
     def get(self, identifier, download):

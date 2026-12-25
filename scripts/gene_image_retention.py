@@ -46,7 +46,7 @@ GENE_PINS, FRI_PINS = ('GENE_RELEASE_SHA', 'GENE_RUNTIME_IMAGE'), ('FRI_RELEASE_
 SAVED_GENE = ('release.env', 'worker.env', 'fri-release.env', 'fri-release.json')  # what rollback-gene restores
 SAVED_FRI = ('fri-release.env', 'fri-release.json')  # what rollback-fri restores
 DOWNGRADES = re.compile(r'(?:gene\.[a-z_]+(?: gene\.[a-z_]+)*)?')
-# The modules batch-release.sh's downgrade_step knows; it dies on any other, partway through a rollback.
+# What batches from before the controller moved into Fri can name; newer ones record none.
 DOWNGRADE_STEPS = {'gene.fri_reply_checks', 'gene.profile_downgrade', 'gene.fri_member_summary'}
 EMBEDDED_OPS = ('ops/red-embedded.yml', 'ops/fri-embedded.yml')  # the overlays an embedded rollback's compose reads
 # What rollback-gene's compose and source steps read from installed-source once it is moved to source/;
@@ -445,7 +445,7 @@ def batch_step(root, record, by_tag):
         raise incomplete('its manifest records no downgrades list')
     unknown = sorted(set(record['downgrades'].split()) - DOWNGRADE_STEPS)
     if unknown:
-        raise incomplete('downgrade_step has no step for ' + ', '.join(unknown))
+        raise incomplete('unknown downgrades: ' + ', '.join(unknown))
     if new['runtime'][0] != 'gene-runtime:' + record['gene'] or new['worker'][0] != 'gene-worker:' + record['gene']:
         raise incomplete('its new Gene images are not tagged with its release')
     baseline = baseline_of(root, record, incomplete)

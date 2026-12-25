@@ -290,7 +290,7 @@ def remove_journal_marks(root, n, *marks):
     ('ambiguous', 'Ambiguous rollback lineage for ' + gene(4)),
     ('unknown_dir', 'Unrecognized batch record'),
     ('journal_crlf', 'Missing successful rollback lineage for'),
-    ('unknown_downgrade', 'downgrade_step has no step for'),
+    ('unknown_downgrade', 'unknown downgrades'),
 ])
 def test_malformed_unfinished_rolled_back_or_ambiguous_history_refuses(batch_host, mutation, message):
     root, images, db = batch_host.root, batch_host.images, batch_host.db
@@ -344,7 +344,7 @@ def test_malformed_unfinished_rolled_back_or_ambiguous_history_refuses(batch_hos
         (root / 'staging' / 'batch-notes' / 'journal').write_text('baseline\n')
     elif mutation == 'journal_crlf':  # has() is grep -x: "resumed\r" is not resumed
         set_marks(live, [mark + '\r' for mark in LIVE])
-    elif mutation == 'unknown_downgrade':  # downgrade_step dies on a module it has no step for, mid-rollback
+    elif mutation == 'unknown_downgrade':  # none the release script ever recorded
         edit_manifest(live, lambda m: m.update(downgrades='gene.not_a_step'))
     with pytest.raises(ValueError, match=message):
         retention.run(root, apply=True)
@@ -1016,6 +1016,7 @@ SCRIPT = REPO / 'ops/maintainer/batch-release.sh'
 # Stand-ins only for what reaches outside the host's files: Docker, curl and the controller DB container.
 STUBS = r"""
 docker() { [[ $* == *State.Health.Status* ]] && echo healthy; }
+embedded_check() { :; }  # reads only the containers
 curl() { echo 200; }
 db_py() { cat > /dev/null; printf '%s\n' "$DB_JSON"; }
 container_image() {
@@ -1058,8 +1059,8 @@ def run_script(tmp, functions, body, env):
     if not tools.exists():
         tools.mkdir()
         (tools / 'python3').symlink_to(sys.executable)
-    program = '\n'.join(['set -Eeuo pipefail', 'SWITCHING=0', 'LIVE_TOPOLOGY=separate', 'CONTROLLER=gene-controller-1', 'RED=gene-red-1',
-                          'FRI=fri-runtime-1', STUBS, stubbed('controller_is_fri'), *(stubbed(name) for name in functions), body])
+    program = '\n'.join(['set -Eeuo pipefail', 'SWITCHING=0', 'CONTROLLER=gene-controller-1', 'RED=gene-red-1',
+                          'FRI=fri-runtime-1', STUBS, *(stubbed(name) for name in functions), body])
     done = subprocess.run([shutil.which('bash'), '-c', program], capture_output=True, text=True,
                           env={'PATH': f'{tools}:/usr/bin:/bin', 'LC_ALL': 'C', **env})
     return done.returncode, done.stdout + done.stderr
@@ -1195,6 +1196,7 @@ def test_retention_and_the_release_script_agree_on_every_rollback_check(batch_ho
         cog_on_top(batch_host, 'rollback' if case == 'owner_rollback' else 'feature')
     else:
         source_case(batch_host, case)
+    on_an_embedded_host(batch_host)
     checked = []
     for name in ('pair_mirror', 'restore_source', 'verify_mirror'):
         original = getattr(retention, name)
@@ -1231,7 +1233,7 @@ def test_retention_and_the_release_script_agree_on_every_rollback_check(batch_ho
                 shutil.copytree(state['source_tree'], scratch / 'root/source', symlinks=True)
             shutil.copytree(step['backup'], scratch / 'B', symlinks=True)
             body = ('restore() {\n' + script_lines('rollback_gene', "log 'rollback: source'",
-                                                    "log 'rollback: old controller and Red'")
+                                                    "log 'rollback: old Red'")
                     + '\n}\nrestore\nprintf "SOURCE<%s>" "$(source_state)"')
             returncode, out = run_script(tmp_path, ['log', 'die', 'jget', 'rename_tree', 'source_state'], body,
                                          {'ROOT': str(scratch / 'root'), 'B': str(scratch / 'B'),
@@ -1253,13 +1255,6 @@ def test_retention_and_the_release_script_agree_on_every_rollback_check(batch_ho
             env |= batch_env(root, record)
             returncode, out = run_script(tmp_path, ['jget', 'source_state', 'state', 'verify'], 'verify old', env)
             assert (returncode == 0) == (not outcome), (number, name, outcome, out[-800:])
-
-
-def test_the_known_downgrades_are_the_release_scripts():
-    text = SCRIPT.read_text()
-    listed = set(re.search(r'^DOWNGRADE_MODULES=\(([^)]*)\)', text, re.M)[1].split())
-    stepped = set(re.findall(r'^    (gene\.[a-z_]+)\)', functions('downgrade_step'), re.M))
-    assert retention.DOWNGRADE_STEPS == listed == stepped
 
 
 # Persisted fields must have the types the script writes.
@@ -1493,6 +1488,15 @@ def steady_owner(host, stage):
     (host.fri_root / 'w5-owner.json').write_text(json.dumps({'topology': 'embedded', 'stage': str(stage)}))
     marks = (stage / 'journal').read_text().split()
     set_marks(stage, marks[:-1] + ['intent:embedded_claim', marks[-1]])  # the claim comes before the final resume
+
+
+def on_an_embedded_host(host):
+    """Every batch so far, begun and ended with the controller in Fri, as batch-release.sh needs."""
+    stages = sorted((host.root / 'staging').iterdir(), key=lambda stage: (stage / 'journal').stat().st_mtime)
+    for stage in stages:
+        embedded_batch(stage, 'embedded', 'embedded')
+        steady_owner(host, stage)
+    host.containers['controller'] = 'none'  # no gene-controller-1
 
 
 def embedded_host(host, case):

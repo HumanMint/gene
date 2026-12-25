@@ -34,9 +34,9 @@ Owner policy, 2026-10-27, widened 2026-10-28: production changes start only in [
 - **Critical fix:** `CRITICAL_FIX='<P0 reason>'` lets a batch past the daily cap when the fix is for a crash, data loss, a privacy leak or a broken rollback. It never lifts the window. The log records it as the exception (`critical fix: <reason>`). A critical batch that drains still uses the day, so the controller holds automatic claims after it.
 - **At any hour:**
   - `rollback-gene`, `rollback-fri` and `resume-old`. `resume-old` also closes a batch whose `drain` paused but stopped before `drained`, even under someone else's pause.
-  - `status` and `verify-off`, once this batch has paused development. Each starts a throwaway read-only DB container. `verify-off` records `verified_off`.
+  - `status`, once this batch has paused development, and `verify-off`, once the last `evals` run passed (`evaluated`). Each starts a throwaway read-only DB container. `verify-off` records `verified_off`.
   - `accept-evals`, once `evals` has run. With `EVALS_ACCEPTED='<why>'` it records the eval rule's decision to keep a release whose suites had failures.
-  - `resume`, once the last `evals` run passed (`evaluated`, from a clean run or `accept-evals`) and `verify-off` passed (`verified_off`). Each `evals` run starts over (`evals_started`), so a failed rerun cancels an earlier pass.
+  - `resume`, once the last `evals` run passed (`evaluated`, from a clean run or `accept-evals`) and `verify-off` passed after it (`verified_off`). Each `evals` run starts over (`evals_started`), so a failed rerun cancels an earlier pass.
 - **A batch that has resumed the old release** doesn't go forward again.
 - **Waits that cross 07:30:** the script checks again before each switch, image build, and every container `stage` and `rehearse` start (checks, module probes, DB copies, migrations, downgrades), before each eval suite, and after the drain's wait.
   - Before `drained` or a switch, a closed window means `drain`, `gene` and `fri` switch nothing and take the safe path themselves: `resume-old`, or `rollback-gene` then `resume-old` once Gene switched.

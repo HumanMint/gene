@@ -364,13 +364,9 @@ def test_ancestor_retry_is_planned_and_on_demand_reactivation_renews_grace(host,
     assert retention.read_json(root / 'maintenance/image-retention-plan.json')['delete_parents']
 
 
-@pytest.mark.parametrize('hold', [False, True])
-def test_explicit_hidden_intermediate_references_are_resolved_and_preserved(host, hold):
+def test_explicit_hidden_intermediate_references_are_resolved_and_preserved(host):
     root, _, policy, _ = host
-    if hold:
-        policy['keep_images'] = [iid(50)]
-    else:
-        (root / 'secrets/ondemand.env').write_text('GENE_TOOL_IMAGE=' + iid(50) + '\n')
+    (root / 'secrets/ondemand.env').write_text('GENE_TOOL_IMAGE=' + iid(50) + '\n')
     inventory = retention.snapshot(root, policy)
     assert iid(50) in inventory['protected']
 

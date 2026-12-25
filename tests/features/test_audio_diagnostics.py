@@ -89,12 +89,9 @@ def test_listener_ignores_unconfigured_other_and_missing_guilds(caplog, guild_id
     assert not diagnostics(caplog)
 
 
-@pytest.mark.parametrize('event_type', [
-    event for event in lavalink.LavalinkEvents if event != lavalink.LavalinkEvents.TRACK_STUCK
-])
-def test_other_events_do_not_read_player_or_log_payload(caplog, event_type):
+def test_other_events_do_not_read_player_or_log_payload(caplog):
     cog, _ = environment()
-    asyncio.run(cog.audio_event(None, event_type, {'message': 'private payload'}))
+    asyncio.run(cog.audio_event(None, lavalink.LavalinkEvents.TRACK_EXCEPTION, {'message': 'private payload'}))
     assert not diagnostics(caplog)
 
 

@@ -73,7 +73,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2]
+        shard: [0, 1, 2, 3, 4]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -114,8 +114,8 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: |
           mkdir -p mock-logs
-          # Every third test from the shard's index. run.sh runs all of them when it gets no names.
-          mapfile -t shard < <(cd ops/maintainer/test && ls t_*.sh | sed 's/\.sh$//' | LC_ALL=C sort | awk "(NR - 1) % 3 == $SHARD")
+          # Every fifth test from the shard's index. run.sh runs all of them when it gets no names.
+          mapfile -t shard < <(cd ops/maintainer/test && ls t_*.sh | sed 's/\.sh$//' | LC_ALL=C sort | awk "(NR - 1) % 5 == $SHARD")
           (( ${#shard[@]} )) || { echo 'no mocks in this shard' >&2; exit 1; }
           run_mocks() {
             sudo -E env PATH="$PATH" PROBE_WINDOW=120 ALLOW_OPS_DIFF=1 FRI_REPO="$GITHUB_WORKSPACE/fri" \
@@ -167,6 +167,7 @@ jobs:
     timeout-minutes: 180
     env:
       GENE_SHARD: ${{ matrix.shard }}/4
+      GENE_JOBS: 4 # One for each of the runner's cores.
       # Keep uv on the container interpreter that supplies production's SQLite version.
       UV_PYTHON: /usr/local/bin/python
       UV_PYTHON_DOWNLOADS: never

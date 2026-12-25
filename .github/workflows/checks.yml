@@ -73,6 +73,7 @@ jobs:
         shard: [0, 1, 2, 3]
     env:
       GENE_SHARD: ${{ matrix.shard }}/4
+      GENE_JOBS: 4 # One for each of the runner's cores.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

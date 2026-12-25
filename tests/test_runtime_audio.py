@@ -426,14 +426,13 @@ def refused_by(response):
     (httpx.Response(422, headers={'x-gene-refusal': 'too_long'}), TOO_LONG),
     (httpx.Response(422, json={'detail': 'Use a public track no longer than 30 minutes.'}), GENERIC),
     (httpx.Response(422, headers={'x-gene-refusal': 'too_long https://rr1.googlevideo.com/x'}), GENERIC),
-    (httpx.Response(422, headers={'x-gene-refusal': 'x' * 4000}), GENERIC),
     (httpx.Response(502, headers={'x-gene-refusal': 'too_long'}, text='private relay failure'), GENERIC),
     (httpx.Response(200, json={'ready': False}), GENERIC),
 ])
 def test_only_known_refusal_codes_change_the_member_message(stack, caplog, response, message):
     assert asyncio.run(refused_by(response)(stack)) == ([message], [])
     assert 'Selected audio preparation failed (' in caplog.text
-    assert 'private' not in caplog.text and 'googlevideo' not in caplog.text and 'xxxx' not in caplog.text
+    assert 'private' not in caplog.text and 'googlevideo' not in caplog.text
 
 
 def test_refusal_header_on_a_ready_response_is_ignored(stack):

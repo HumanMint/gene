@@ -129,7 +129,7 @@ model access on the Fri side. Installing on a server is [host installation](docs
 | [Host installation](docs/setup.md) | operators: a production-style Linux install |
 | [Operator runbook](docs/operations.md) | operators: production operations, audio, releases, recovery, privacy |
 | [Maintainer release](ops/maintainer/batch-release.md) | operators: the Gene + Fri batch release script |
-| [Fri migration](docs/fri-migration.md) | the withdrawal, provenance and erasure rules between Fri and the controller, and the stand-alone Fri release coordinator |
+| [Fri migration](docs/fri-migration.md) | the withdrawal, provenance and erasure rules between Fri and the controller |
 | [Saved answer IDs](docs/saved-answer-ids.md) | the optional saved-answer capability |
 | [Feature notes](docs/features/) | notes for individual features |
 | [Direction](docs/roadmap.md) | where the project is headed |

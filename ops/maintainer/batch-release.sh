@@ -1055,7 +1055,7 @@ drain() {
   if ! has drained; then
     local used
     # The gate looked before this batch held the lock, so another one can have drained since. This batch
-    # changed nothing but the fence, and never goes forward.
+    # changed nothing but the fence, and once closed never goes forward.
     if [[ -z $EXCEPTION && -z $CRITICAL ]] && used=$(drained_today); then
       log "today's batch was used during the drain ($used)"
       resume_old
@@ -1356,8 +1356,7 @@ w5_verified_off() {  # verify-off came after the latest eval decision
 }
 
 restore_old_fri() {
-  # Called with the Fri lock held. Before any Gene downgrade, the Fri that ran against the old
-  # controller must be back. This puts the pre-switch pins and record back byte for byte, so it
+  # Called with the Fri lock held. This puts the pre-switch pins and record back byte for byte, so it
   # also reconciles an interrupted Fri release, and it needs no healthy controller.
   if old_fri_pinned; then log "Fri $OLD_F is pinned and running; its health is checked once Gene is restored"; return 0; fi
   local B
@@ -1605,7 +1604,9 @@ resume_old() {
   w5_masked || die 'development units must be masked and inactive'
   touched || die "phase needs 'drained' first"  # A drain that timed out after pausing still resumes here.
   if has gene_attempted && ! has gene_rolled_back; then die 'a Gene switch was attempted; run rollback-gene first'; fi
-  if ! has intent:services_old; then
+  if ! has drained; then
+    log 'this batch never drained and switched nothing'  # A later batch may have shipped since, so the old pair can be gone.
+  elif ! has intent:services_old; then
     verify old
     mark intent:services_old
   else
@@ -1629,7 +1630,7 @@ checks = {
     'red_image': s['red']['image'] == runtime['id'],
 }
 bad = [k for k, v in checks.items() if not v]
-if bad:  # A member request deployed since, say: the old pair this rollback restores no longer exists.
+if bad:  # The old pair this rollback restores no longer exists.
     sys.exit('Gene is no longer '+G[:7]+' ('+', '.join(bad)+'); rollback-fri only puts Fri back beside it. Reconcile by hand')
 print('Gene is still '+G[:7])
 PY
@@ -1644,8 +1645,8 @@ rollback_fri() {
   gene_unmoved || die 'nothing was changed'
   fence
   lock_fri
-  fri_pair_check  # The fence can wait for a deployment that lands a third Fri,
-  gene_unmoved || die 'nothing was changed but the fence'  # or a Gene moved by hand.
+  fri_pair_check  # Either can be changed by hand while the fence waits.
+  gene_unmoved || die 'nothing was changed but the fence'
   mark intent:rollback  # From here on, only a repeat of rollback-fri finishes it.
   claim_embedded_owner
   restore_old_fri

@@ -1,7 +1,6 @@
 # Independent Fri runtime
 
-This page holds the withdrawal, erasure and provenance rules between Fri and the controller, and
-the stand-alone Fri release coordinator. Since `v1.1.0` Fri serves the same contract itself.
+This page holds the withdrawal, erasure and provenance rules between Fri and the controller. Since `v1.1.0` Fri serves the same contract itself.
 
 The additive `event-mention-chat` capability admits an explicit Discord mention in
 the configured main guild without adding the channel to any allowlist. The Fri-only
@@ -347,8 +346,7 @@ newer Fri returns or they expire; "forget me" still erases them.
 
 Rolling the controller back below `member-summaries` needs one step too, because an older controller
 can neither show, edit nor erase Fri's member summaries. With the controller stopped and backed up,
-run this from the current release before starting the older controller (`batch-release.sh` does it
-as a recorded downgrade):
+run this from the current release before starting the older controller (`batch-release.sh` doesn't do it):
 
 ```sh
 python -m gene.fri_member_summary purge "$GENE_DB"

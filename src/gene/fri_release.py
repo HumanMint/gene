@@ -127,3 +127,7 @@ class FriRelease:
         if len(urls) != 1 or urls[0] not in (self.OLD_URL, self.NEW_URL) or red['Config']['Cmd'] != ['python', '-m', 'gene.runtime']:
             raise ValueError('Red role changed')
         return urls[0]
+
+
+if __name__ == '__main__':  # Older docs still name this as the way to release Fri.
+    raise SystemExit('Release Fri with ops/maintainer/batch-release.sh')

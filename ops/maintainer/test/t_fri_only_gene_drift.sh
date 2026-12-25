@@ -16,7 +16,7 @@ with sqlite3.connect(sys.argv[1]) as db:
     db.execute("UPDATE settings SET value=? WHERE key=\"active_sha\"", (sys.argv[3],))' "$DB" "$G" "$H"
 sed -i "s/^GENE_RELEASE_SHA=.*/GENE_RELEASE_SHA=$H/" "$BATCH_ROOT/release.env"
 run 1 rollback-fri 2
-output_has 'Gene is no longer'; output_has 'nothing was changed'
+output_has 'Gene is no longer'; output_has 'FAIL: nothing was changed$'
 [[ $fri_before == "$(cd "$MOCK" && sha256sum docker.json srv/fri/release.env srv/fri/release.json)" ]] || fail 'Fri was changed'
 journal_lacks intent:rollback; journal_lacks intent:fri_restore
 finish

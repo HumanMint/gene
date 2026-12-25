@@ -25,6 +25,7 @@ from tests.test_fri_memory_main_bound import (
     PASSIVE_VERBS,
     SEPARATED_FACES,
     asided,
+    keeps,
     leaks,
     reference,
 )
@@ -132,7 +133,7 @@ def line_broken_reports(count, seed):
 def test_line_broken_reports_are_never_kept_where_a_bound_refuses_them(sha):
     messages = list(asided(line_broken_reports(4000, 260), 260, SEPARATED_FACES, MODIFIED_HEDGES, BREAKS,
                            CHAINED_REPORTS))
-    assert sum(personal_note({'category': c, 'evidence': e}, t) is not None for c, e, t in messages) > 300
+    assert sum(keeps(personal_note, c, e, t) for c, e, t in messages) > 300
     assert not leaks(messages, BOUND[sha])
 
 

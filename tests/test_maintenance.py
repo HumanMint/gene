@@ -1,3 +1,4 @@
+import contextlib
 import datetime as dt
 import json
 import os
@@ -668,7 +669,7 @@ def controller_db(path):
     """The tables these tests need in the controller's database, without a controller: like the real one, it uses a
     write-ahead log and has another setting and an earlier audit row. The release mocks run the script on a full one."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(path) as db:
+    with contextlib.closing(sqlite3.connect(path)) as db:  # closed, so the tables leave the write-ahead log
         db.executescript('''
             PRAGMA journal_mode=WAL;
             CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);

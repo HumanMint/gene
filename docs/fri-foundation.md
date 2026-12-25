@@ -166,9 +166,9 @@ edit, including an active delivery lease. The edit does not renew that lease,
 restore stale or closed work, or authorize an unconfirmed reminder preview. Global
 **forget me** still erases reminders and invalidates their delivery grants.
 
-`tests/test_fri_conversation_context.py` exercises real offline Red command handling,
-DM/public burst continuity, memory-off behavior, source edits/deletion, identity,
-access, expiry and replay. `tests/test_fri_memory_items.py` covers migration, item
+`tests/test_runtime_controls.py` exercises real offline Red command handling,
+public split requests, source edits/deletion, identity, access and expiry;
+`tests/test_fri_continuity.py` covers replay. `tests/test_fri_memory_items.py` covers migration, item
 limits, persistence, individual controls, revision races, erasure, expiry and old
 learning. These use fictional Discord/model transports and prove neither live
 delivery nor audible playback.

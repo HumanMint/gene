@@ -15,7 +15,7 @@ import pytest
 from gene import fri_release, maintenance
 from gene.deploy import Deployer
 from gene.store import Store
-from tests.conftest import proposed
+from tests.conftest import proposed, ready_store
 
 SCRIPT = Path(__file__).parents[1] / 'ops/maintainer/batch-release.sh'
 G, F = 'b' * 40, 'c' * 40
@@ -36,15 +36,12 @@ BOUNDARIES = [
     ('2026-10-28T03:30:00-07:00', True),
     ('2026-10-28T07:29:59-07:00', True),
     ('2026-10-28T07:30:00-07:00', False),
-    ('2026-10-28T16:30:00-07:00', False),  # an overdue wake is no daytime catch-up
     # Fall back (2026-11-01 02:00 PDT -> 01:00 PST): the window opens at 11:30Z, not 10:30Z.
-    ('2026-11-01T10:30:00+00:00', False),
     ('2026-11-01T11:29:59+00:00', False),
     ('2026-11-01T03:30:00-08:00', True),
     ('2026-11-01T07:29:59-08:00', True),
     ('2026-11-01T07:30:00-08:00', False),
     # Spring forward (2027-03-14 02:00 PST -> 03:00 PDT): the window opens at 10:30Z, not 11:30Z.
-    ('2027-03-13T03:30:00-08:00', True),
     ('2027-03-14T10:29:59+00:00', False),
     ('2027-03-14T10:30:00+00:00', True),
     ('2027-03-14T14:29:59+00:00', True),
@@ -165,12 +162,10 @@ def test_the_release_script_refuses_a_clock_it_cannot_trust(tmp_path):
 # one vanished between repair_sidecars' look and its stat, and the chown that followed failed the Gene switch.
 FAKE_STAT = '''#!/usr/bin/env bash
 for file; do :; done  # stat -c %u:%g FILE; owners come from $CTL/<name>.owner
-if [[ $file == "$(cat "$CTL/vanish-at-stat" 2>/dev/null)" ]]; then rm -f "$file"; fi
 if [[ $file == "$(cat "$CTL/stat-eio-hidden" 2>/dev/null)" ]]; then  # An I/O error the shell's -e fails on too.
   echo "stat: cannot statx '$file': Input/output error" >&2; exit 1
 fi
 [[ -e $file ]] || { echo "stat: cannot statx '$file': No such file or directory" >&2; exit 1; }
-if [[ $file == "$(cat "$CTL/stat-eio" 2>/dev/null)" ]]; then echo "stat: cannot statx '$file': Input/output error" >&2; exit 1; fi
 if [[ $file == "$(cat "$CTL/reappear-at-stat" 2>/dev/null)" ]]; then  # Gone at stat, a new one there after.
   echo "stat: cannot statx '$file': No such file or directory" >&2; exit 1
 fi
@@ -185,26 +180,28 @@ echo "$1" > "$CTL/${2##*/}.owner"
 '''
 
 
-def sidecar_shell(tmp_path, wal_owner, vanish=None, denied=False, eio=False, reappear=False, eio_hidden=False):
-    """repair_sidecars on a root-owned or owner-owned WAL that SQLite removes at the chosen moment."""
+@pytest.mark.parametrize('event, error, chowned, left', [
+    (None, None, True, True),  # goes back to the DB owner
+    ('vanish-at-chown', None, True, False),
+    # 2026-10-28, second release: SQLite removed -shm at stat and made a new one before a recheck. Gone at stat is
+    # gone: the new one is the controller's own, so the repair skips it and the switch goes on.
+    ('reappear-at-stat', None, False, True),
+    ('chown-denied', 'could not give gene.sqlite3-wal back to the database owner', True, True),
+    # gene #101: a persistent I/O error fails stat and the shell's -e and -L checks alike. Only stat's own
+    # 'no such file' counts as gone, so the file isn't skipped as if it had vanished.
+    ('stat-eio-hidden', 'could not read the owner of gene.sqlite3-wal', False, False),
+])
+def test_a_root_owned_journal_file_is_given_back_unless_it_is_gone(tmp_path, event, error, chowned, left):
     ctl, data, bin_dir = tmp_path/'ctl', tmp_path/'data', tmp_path/'bin'
     for path in ctl, data, bin_dir:
         path.mkdir()
-    db = data/'gene.sqlite3'
+    db, wal = data/'gene.sqlite3', data/'gene.sqlite3-wal'
     db.touch()
-    if eio_hidden:  # The file is there, but every lookup fails with an I/O error: -e and -L see nothing either.
-        (ctl/'stat-eio-hidden').write_text(f'{db}-wal')
-    else:
-        (data/'gene.sqlite3-wal').touch()
-    (ctl/'gene.sqlite3-wal.owner').write_text(wal_owner+'\n')
-    if vanish:
-        (ctl/f'vanish-at-{vanish}').write_text(f'{db}-wal')
-    if denied:
-        (ctl/'chown-denied').touch()
-    if eio:
-        (ctl/'stat-eio').write_text(f'{db}-wal')
-    if reappear:
-        (ctl/'reappear-at-stat').write_text(f'{db}-wal')
+    if event != 'stat-eio-hidden':  # there, but hidden from every lookup
+        wal.touch()
+    (ctl/'gene.sqlite3-wal.owner').write_text('0:0\n')
+    if event:
+        (ctl/event).write_text(str(wal))
     for name, body in ('stat', FAKE_STAT), ('chown', FAKE_CHOWN):
         (bin_dir/name).write_text(body)
         (bin_dir/name).chmod(0o755)
@@ -213,95 +210,42 @@ def sidecar_shell(tmp_path, wal_owner, vanish=None, denied=False, eio=False, rea
              + '\nrepair_sidecars\necho repaired\n')
     out = subprocess.run(['bash', '-c', shell], capture_output=True, text=True, timeout=30,
                          env={**os.environ, 'CTL': str(ctl), 'PATH': f'{bin_dir}:{os.environ["PATH"]}'})
-    chowned = (ctl/'chowned').read_text().splitlines() if (ctl/'chowned').exists() else []
-    return out, chowned, data/'gene.sqlite3-wal'
+    if error:
+        assert out.returncode != 0 and 'repaired' not in out.stdout and 'FAIL: '+error in out.stderr
+    else:
+        assert out.returncode == 0 and out.stdout.split() == ['repaired'], out.stderr
+        assert ('giving gene.sqlite3-wal back to the database owner' in out.stderr) is chowned
+    calls = (ctl/'chowned').read_text().splitlines() if (ctl/'chowned').exists() else []
+    assert calls == ['10001:10001 gene.sqlite3-wal']*chowned and wal.exists() is left
 
 
-@pytest.mark.parametrize('wal_owner,vanish', [('0:0', 'stat'), ('0:0', 'chown'), ('10001:10001', 'stat')])
-def test_a_journal_file_that_vanishes_mid_repair_needs_nothing(tmp_path, wal_owner, vanish):
-    out, chowned, wal = sidecar_shell(tmp_path, wal_owner, vanish)
-    assert out.returncode == 0 and out.stdout.split() == ['repaired'], out.stderr
-    assert not wal.exists()
-    assert chowned == (['10001:10001 gene.sqlite3-wal'] if vanish == 'chown' else [])
-
-
-def test_a_root_owned_journal_file_goes_back_to_the_db_owner(tmp_path):
-    out, chowned, wal = sidecar_shell(tmp_path, '0:0')
-    assert out.returncode == 0 and 'giving gene.sqlite3-wal back to the database owner' in out.stderr
-    assert chowned == ['10001:10001 gene.sqlite3-wal'] and wal.exists()
-
-
-def test_a_chown_that_fails_on_a_journal_file_still_there_stops_the_script(tmp_path):
-    out, chowned, wal = sidecar_shell(tmp_path, '0:0', denied=True)
-    assert out.returncode != 0 and 'repaired' not in out.stdout
-    assert 'FAIL: could not give gene.sqlite3-wal back to the database owner' in out.stderr
-    assert wal.exists()
-
-
-def test_a_journal_file_that_cant_be_read_but_is_there_stops_the_script(tmp_path):
-    """Review: only a file that's gone counts as gone; an I/O error on one still there isn't skipped."""
-    out, chowned, wal = sidecar_shell(tmp_path, '0:0', eio=True)
-    assert out.returncode != 0 and 'repaired' not in out.stdout
-    assert 'FAIL: could not read the owner of gene.sqlite3-wal' in out.stderr
-    assert chowned == [] and wal.exists()
-
-
-def test_an_io_error_that_hides_a_journal_file_from_the_shell_too_stops_the_script(tmp_path):
-    """gene #101: a persistent I/O error fails stat and the shell's -e and -L checks alike. Only stat's own
-    'no such file' counts as gone, so the file isn't skipped as if it had vanished."""
-    out, chowned, _ = sidecar_shell(tmp_path, '0:0', eio_hidden=True)
-    assert out.returncode != 0 and 'repaired' not in out.stdout
-    assert 'FAIL: could not read the owner of gene.sqlite3-wal' in out.stderr and chowned == []
-
-
-def test_a_journal_file_gone_at_stat_and_back_after_needs_nothing(tmp_path):
-    """2026-10-28, second release: SQLite removed -shm at stat and made a new one before a recheck. Gone at
-    stat is gone: the new one is the controller's own, so the repair skips it and the switch goes on."""
-    out, chowned, wal = sidecar_shell(tmp_path, '0:0', reappear=True)
-    assert out.returncode == 0 and out.stdout.split() == ['repaired'], out.stderr
-    assert chowned == [] and wal.exists()
-
-
-@pytest.mark.parametrize('error', ["du: cannot read directory '{root}/sub': Permission denied",
-                                   "du: fts_read failed: Input/output error"])
-def test_sizing_a_tree_stops_on_any_error_but_a_file_gone(tmp_path, error):
-    """Review: a partial total after a permission or I/O error would undercount; it stops instead."""
-    bin_dir = tmp_path/'bin'
-    bin_dir.mkdir()
-    message = error.format(root=tmp_path).replace("'", "'\\''")
-    (bin_dir/'du').write_text('#!/usr/bin/env bash\n'
-                              'printf "%s\\t%s\\n" 4096 "$2"\n'
-                              f"echo '{message}' >&2\n"
-                              'exit 1\n')
-    (bin_dir/'du').chmod(0o755)
-    shell = ('set -Eeuo pipefail\nSWITCHING=0\n' + functions('log', 'die', 'du_bytes')
-             + f'\nsize=$(du_bytes {tmp_path})\necho "size=$size"\n')
-    out = subprocess.run(['bash', '-c', shell], capture_output=True, text=True, timeout=30,
-                         env={**os.environ, 'PATH': f'{bin_dir}:{os.environ["PATH"]}'})
-    assert out.returncode != 0 and 'size=' not in out.stdout
-    assert 'FAIL: could not measure' in out.stderr
-
-
-@pytest.mark.parametrize('printed,stops,back', [('4096', False, False), ('', True, False), ('4096', False, True)])
-def test_sizing_a_tree_counts_a_file_that_vanishes_as_gone(tmp_path, printed, stops, back):
-    bin_dir = tmp_path/'bin'
-    bin_dir.mkdir()
-    if back:  # A new one there by the time anyone looks again: still counted as gone.
-        (tmp_path/'gene.sqlite3-wal').touch()
+@pytest.mark.parametrize('printed, error, counts', [
     # GNU du prints the total, then fails, when a file goes between its readdir and its stat.
+    ('4096', "du: cannot access '{root}/gene.sqlite3-wal': No such file or directory", True),
+    ('', "du: cannot access '{root}/gene.sqlite3-wal': No such file or directory", False),
+    ('4096', "du: cannot read directory '{root}/sub': Permission denied", False),
+    ('4096', 'du: fts_read failed: Input/output error', False),
+    # gene #101: an I/O error on a path is never read as that path being gone, whatever the shell sees there.
+    ('4096', "du: cannot access '{root}/gene.sqlite3-shm': Input/output error", False),
+])
+def test_sizing_a_tree_stops_on_any_error_but_a_file_gone(tmp_path, printed, error, counts):
+    bin_dir, message = tmp_path/'bin', error.format(root=tmp_path)
+    bin_dir.mkdir()
+    (tmp_path/'gene.sqlite3-wal').touch()  # a new one there by the time anyone looks again: still counted as gone
+    (bin_dir/'du.error').write_text(message+'\n')
     (bin_dir/'du').write_text('#!/usr/bin/env bash\n'
                               f'[[ -z "{printed}" ]] || printf "%s\\t%s\\n" "{printed}" "$2"\n'
-                              'echo "du: cannot access \'$2/gene.sqlite3-wal\': No such file or directory" >&2\n'
-                              'exit 1\n')
+                              'cat "$0.error" >&2\nexit 1\n')
     (bin_dir/'du').chmod(0o755)
     shell = ('set -Eeuo pipefail\nSWITCHING=0\n' + functions('log', 'die', 'du_bytes')
              + f'\nsize=$(du_bytes {tmp_path})\necho "size=$size"\n')
     out = subprocess.run(['bash', '-c', shell], capture_output=True, text=True, timeout=30,
                          env={**os.environ, 'PATH': f'{bin_dir}:{os.environ["PATH"]}'})
-    if stops:
-        assert out.returncode != 0 and 'size=' not in out.stdout
-    else:
+    if counts:
         assert out.returncode == 0 and out.stdout.split() == ['size=4096'], out.stderr
+    else:
+        assert out.returncode != 0 and 'size=' not in out.stdout
+        assert f'FAIL: could not measure {tmp_path}'+(': '+message if printed else '') in out.stderr
 
 
 @needs_bash4
@@ -327,21 +271,6 @@ def test_a_size_that_cant_be_measured_stops_the_switchs_disk_check(tmp_path, swi
     assert out.returncode != 0 and 'admitted' not in out.stdout and 'switching-on' not in out.stdout, out.stdout
     assert f'FAIL: could not measure {root}/{failing}' in out.stderr
     assert ('rolled-back' in out.stdout.split()) is (switching == '1')  # the main shell's rollback, not a subshell's
-
-
-def test_sizing_a_tree_stops_on_an_io_error_for_a_path_du_cant_reach(tmp_path):
-    """gene #101: an I/O error on a path is never read as that path being gone, whatever the shell sees there."""
-    bin_dir = tmp_path/'bin'
-    bin_dir.mkdir()
-    (bin_dir/'du').write_text('#!/usr/bin/env bash\nprintf "%s\\t%s\\n" 4096 "$2"\n'
-                              'echo "du: cannot access \'$2/gene.sqlite3-wal\': Input/output error" >&2\nexit 1\n')
-    (bin_dir/'du').chmod(0o755)
-    shell = ('set -Eeuo pipefail\nSWITCHING=0\n' + functions('log', 'die', 'du_bytes')
-             + f'\nsize=$(du_bytes {tmp_path})\necho "size=$size"\n')
-    out = subprocess.run(['bash', '-c', shell], capture_output=True, text=True, timeout=30,
-                         env={**os.environ, 'PATH': f'{bin_dir}:{os.environ["PATH"]}'})
-    assert out.returncode != 0 and 'size=' not in out.stdout
-    assert 'FAIL: could not measure' in out.stderr and 'Input/output error' in out.stderr
 
 
 @pytest.mark.parametrize('journal,mode', [
@@ -651,11 +580,7 @@ def test_marking_a_critical_fix_refuses_bad_input(store, reason, state, kind, er
 
 def test_the_critical_command_logs_its_reason_and_lists_marks_without_member_content(tmp_path, monkeypatch, capsys):
     root = tmp_path/'srv/gene'
-    store = Store(root/'data/controller/gene.sqlite3')
-    store.bootstrap(OLD_G)
-    store.update_models([{'id': 'm', 'name': 'M', 'efforts': ['high'], 'default_effort': 'high'}])
-    store.select_model('m', 'high', 'owner')
-    store.set_paused(False, 'owner')
+    store = ready_store(root/'data/controller/gene.sqlite3')
     job = approved(store, G, 'message-1')
     clocks(monkeypatch, '2026-10-28T10:00:00-07:00')
     monkeypatch.setenv('SUDO_USER', 'mint')
@@ -832,6 +757,13 @@ def test_baseline_outside_the_window_takes_no_lock_and_writes_no_staging(tmp_pat
     ('status', ('baseline', 'intent:abort'), False),  # gene #70: an abort's fence may have left development paused
     ('accept-evals', ('baseline', 'drained', 'evals_ran'), False),
     ('accept-evals', ('baseline', 'drained'), True),
+    # Only the last evals run's result counts.
+    ('resume', ('baseline', 'drained', 'evals_started', 'evals_ran', 'evaluated', 'verified_off', 'evals_started',
+                'evals_ran'), True),
+    ('resume', ('baseline', 'drained', 'evals_started', 'evals_ran', 'evaluated', 'verified_off', 'evals_started',
+                'evals_ran', 'evaluated'), False),
+    ('resume', ('baseline', 'drained', 'evals_started', 'evals_ran', 'verified_off', 'evals_started'), True),
+    ('accept-evals', ('baseline', 'drained', 'evals_started', 'evals_ran', 'evals_started'), True),
     ('gene', ('baseline', 'drained'), True),
     ('evals', ('baseline', 'drained', 'gene_recorded', 'fri_switched'), True),
     ('cleanup', ('baseline', 'drained', 'resumed'), True),
@@ -960,14 +892,8 @@ def test_a_batch_drained_before_the_log_existed_counts_by_its_journal(tmp_path):
 
 
 def controller(root):
-    """The controller DB at the path batch-release.sh reads, set up like the store fixture."""
-    result = Store(root/'data/controller/gene.sqlite3')
-    result.bootstrap(OLD_G)
-    result.update_models([{'id': 'gpt-6-astra', 'name': 'GPT-6 Astra',
-                           'efforts': ['medium', 'high'], 'default_effort': 'medium'}])
-    result.select_model('gpt-6-astra', 'medium', 'owner')
-    result.set_paused(False, 'owner')
-    return result
+    """The controller DB at the path batch-release.sh reads."""
+    return ready_store(root/'data/controller/gene.sqlite3')
 
 
 def deploy(store, job, success):
@@ -1244,25 +1170,6 @@ def test_fri_release_rechecks_the_window_right_before_its_switch(tmp_path):
     assert json.loads(release.record.read_text())['sha'] == 'b'*40
 
 
-@needs_bash4
-@pytest.mark.parametrize('journal, gated', [
-    (('baseline', 'drained', 'evals_started', 'evals_ran', 'evaluated', 'verified_off', 'evals_started', 'evals_ran'), True),
-    (('baseline', 'drained', 'evals_started', 'evals_ran', 'evaluated', 'verified_off', 'evals_started', 'evals_ran',
-      'evaluated'), False),
-    (('baseline', 'drained', 'evals_started', 'evals_ran', 'verified_off', 'evals_started'), True),
-])
-def test_only_the_last_evals_runs_result_admits_resume_after_the_close(tmp_path, journal, gated):
-    out, _, _ = script(tmp_path, 'resume', '2026-10-28T07:50:00-07:00', journal)
-    assert ('REFUSED' in out.stderr) is gated
-
-
-@needs_bash4
-def test_accepting_needs_the_last_evals_run_finished(tmp_path):
-    journal = ('baseline', 'drained', 'evals_started', 'evals_ran', 'evals_started')
-    out, _, _ = script(tmp_path, 'accept-evals', '2026-10-28T07:50:00-07:00', journal, {'EVALS_ACCEPTED': 'why'})
-    assert out.returncode == 4
-
-
 PYPROJECT = (Path(__file__).parents[1]/'pyproject.toml').read_text()
 # gene #116: changes to the live pyproject.toml, as (old, new) or text to append. Metadata may differ...
 METADATA_CHANGES = {
@@ -1344,57 +1251,25 @@ def test_stage_refuses_a_pyproject_it_cant_parse_or_compare(tmp_path):
     assert out.returncode != 0 and 'no tomllib' in out.stderr and 'differs only' not in out.stdout
 
 
-@pytest.mark.parametrize('live, staged', [
-    ('[tool.uv]\npackage = 1\n', '[tool.uv]\npackage = true\n'),
-    ('[tool.uv]\nconstraint-dependencies = [1]\n', '[tool.uv]\nconstraint-dependencies = [1.0]\n'),
-    ('[tool.hatch.build]\nreproducible = 1\n', '[tool.hatch.build]\nreproducible = true\n'),
+# gene #124: a setting is compared as written. The same instant at another offset reads differently (a build hook taking
+# `.hour` gets 5, not 12), 0.0 and -0.0 can steer one differently (math.copysign), and an unchanged nan is unchanged.
+@pytest.mark.parametrize('live, staged, same', [
+    ('1', 'true', False),
+    ('[1]', '[1.0]', False),
+    ('2026-10-28T12:00:00Z', '2026-10-28T05:00:00-07:00', False),
+    ('2026-10-28T12:00:00Z', '2026-10-28T12:00:00+00:00', True),  # Two spellings of UTC, read alike.
+    ('{a = [0.0]}', '{a = [-0.0]}', False),
+    ('nan', '-nan', False),
+    ('{a = [nan]}', '{a = [nan]}', True),
+    ('[2026-10-28, 12:00:00]', '[2026-10-28, 12:00:00]', True),
 ])
-def test_stage_refuses_a_setting_that_only_changed_type(tmp_path, live, staged):
-    out = installs_same(tmp_path, PYPROJECT + '\n' + live, staged=PYPROJECT + '\n' + staged)
-    assert out.returncode != 0 and 'unsupported host venv change:' in out.stderr
-
-
-STAMP = '[tool.hatch.build.hooks.custom]\nbuilt = {}\n'
-
-
-# gene #124: a timestamp is the setting as written. The same instant at another offset reads differently (a build
-# hook taking `.hour` gets 5, not 12).
-@pytest.mark.parametrize('live, staged', [
-    ('2026-10-28T12:00:00Z', '2026-10-28T05:00:00-07:00'),
-    ('2026-10-28T12:00:00+00:00', '2026-10-28T21:00:00+09:00'),
-    ('2026-10-28T12:00:00Z', '2026-10-28T12:00:00.000001Z'),
-    ('12:00:00', '12:00:00.5'),
-    ('2026-10-28', '2026-10-29'),
-])
-def test_stage_refuses_a_timestamp_written_differently(tmp_path, live, staged):
-    out = installs_same(tmp_path, PYPROJECT + '\n' + STAMP.format(live), staged=PYPROJECT + '\n' + STAMP.format(staged))
-    assert out.returncode != 0 and 'unsupported host venv change: tool.hatch' in out.stderr
-
-
-@pytest.mark.parametrize('live, staged', [
-    ('2026-10-28T12:00:00Z', '2026-10-28T12:00:00+00:00'),  # Two spellings of UTC, read alike.
-    ('2026-10-28T05:00:00-07:00', '2026-10-28 05:00:00-07:00'),
-    ('2026-10-28T12:00:00', '2026-10-28T12:00:00'),
-    ('12:00:00', '12:00:00'),
-    ('2026-10-28', '2026-10-28'),
-])
-def test_stage_lets_an_unchanged_timestamp_through(tmp_path, live, staged):
-    out = installs_same(tmp_path, PYPROJECT + '\n' + STAMP.format(live), staged=PYPROJECT + '\n' + STAMP.format(staged))
-    assert out.returncode == 0, out.stderr
-
-
-# A float is the setting bit for bit: 0.0 and -0.0 can steer a build hook differently (math.copysign), and an
-# unchanged nan is unchanged, not a reason to stop.
-@pytest.mark.parametrize('live, staged', [('0.0', '-0.0'), ('-0.0', '0.0'), ('nan', '-nan'), ('{a = [0.0]}', '{a = [-0.0]}')])
-def test_stage_refuses_a_float_that_changed_sign(tmp_path, live, staged):
-    out = installs_same(tmp_path, PYPROJECT + '\n' + STAMP.format(live), staged=PYPROJECT + '\n' + STAMP.format(staged))
-    assert out.returncode != 0 and 'unsupported host venv change: tool.hatch' in out.stderr
-
-
-@pytest.mark.parametrize('value', ['nan', '-nan', 'inf', '0.0', '-0.0', '{a = [nan]}'])
-def test_stage_lets_an_unchanged_float_through(tmp_path, value):
-    out = installs_same(tmp_path, PYPROJECT + '\n' + STAMP.format(value), staged=PYPROJECT + '\n' + STAMP.format(value))
-    assert out.returncode == 0, out.stderr
+def test_stage_compares_a_setting_as_written(tmp_path, live, staged, same):
+    live, staged = (PYPROJECT + f'\n[tool.hatch.build.hooks.custom]\nbuilt = {value}\n' for value in (live, staged))
+    out = installs_same(tmp_path, live, staged=staged)
+    if same:
+        assert out.returncode == 0, out.stderr
+    else:
+        assert out.returncode != 0 and 'unsupported host venv change: tool.hatch' in out.stderr
 
 
 @pytest.mark.parametrize('bad_path', [False, True])

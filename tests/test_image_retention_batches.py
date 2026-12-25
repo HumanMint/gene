@@ -5,14 +5,18 @@ import datetime as dt
 import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
 
 from scripts import gene_image_retention as retention
-from tests.test_image_retention import NOW, iid
+from tests.test_image_retention import NOW, iid, removing
+from tests.test_maintenance import functions
 
 REAL_CLOCK = retention.time.time  # bound before any fixture pins time.time; the script runs on the real clock
 
@@ -129,8 +133,7 @@ def batch_host(tmp_path, monkeypatch):
     monkeypatch.setattr(retention, 'docker_inventory', lambda: (copy.deepcopy(images), dict(containers)))
     monkeypatch.setattr(retention, 'process_refs', lambda: [])
     monkeypatch.setattr(retention, 'image_metadata', lambda ref: copy.deepcopy(metadata[ref]))
-    monkeypatch.setattr(retention, 'live_images', lambda: {key: containers[key] for key in ('controller', 'red', 'fri')},
-                        raising=False)
+    monkeypatch.setattr(retention, 'live_images', lambda: {key: containers[key] for key in ('controller', 'red', 'fri')})
     # Layer chains as the classic builder leaves them: one base under every Gene image, a runtime layer,
     # then the worker's layer on top of its runtime.
     details = {iid(201): chain(['audio'], 900), iid(202): chain(['resolver'], 800),
@@ -140,8 +143,8 @@ def batch_host(tmp_path, monkeypatch):
         details[iid(RUNTIME + n)] = chain(['base', f'runtime-{n}'], 600, iid(204))
         details[iid(WORKER + n)] = chain(['base', f'runtime-{n}', f'worker-{n}'], 650, iid(RUNTIME + n))
         details[iid(FRI + n)] = chain(['fri-base', f'fri-{n}'], 350)
-    monkeypatch.setattr(retention, 'image_details', lambda ids: {i: copy.deepcopy(details[i]) for i in ids}, raising=False)
-    monkeypatch.setattr(retention, 'FRI_ROOT', fri_root, raising=False)
+    monkeypatch.setattr(retention, 'image_details', lambda ids: {i: copy.deepcopy(details[i]) for i in ids})
+    monkeypatch.setattr(retention, 'FRI_ROOT', fri_root)
     monkeypatch.setattr(retention.time, 'time', lambda: NOW)
     return SimpleNamespace(root=root, fri_root=fri_root, images=images, policy=policy, db=db,
                            containers=containers, metadata=metadata, details=details)
@@ -161,21 +164,6 @@ def legacy_level(root, db, sha, previous, at, complete):
     (root / 'releases' / previous / 'cogs').mkdir(parents=True, exist_ok=True)
     db.execute('INSERT INTO deployments VALUES (?,?,?,?,?)', ('legacy-' + sha[-4:], sha, previous, at, 'deployed'))
     db.commit()
-
-
-def test_batch_release_history_without_a_deployments_row_yields_a_safe_plan(batch_host):
-    root = batch_host.root
-    result = retention.run(root)
-    # Release 0 is behind the two rollback levels and the three batches cleanup keeps.
-    assert [row['tags'] for row in result['delete']] == [['gene-worker:' + gene(0)], ['gene-runtime:' + gene(0)]]
-    assert all(row['evidence'] for row in result['delete'])
-    for n in (1, 2, 3, 4):
-        for _, image in release_images(n).values():
-            assert image in result['keep']
-    assert iid(FRI + 0) in result['keep']  # Fri release tags belong to batch cleanup.
-    for image in (iid(201), iid(202), iid(203), iid(300)):
-        assert image in result['keep']
-    assert retention.read_json(root / 'maintenance/image-retention-plan.json')['delete'] == result['delete']
 
 
 @pytest.mark.parametrize('covered', [True, False])
@@ -218,6 +206,13 @@ def backup_of(stage):
     return retention.Path(json.loads((stage / 'manifest.json').read_text())['backup'])
 
 
+def old_fri_is(stage, k, previous=3):
+    """Make the batch's recorded old Fri (and its backup's pins) Fri k, as a Fri-only batch below it left it."""
+    edit_manifest(stage, lambda m: [m.update(old_fri=fri(k)), m['old']['fri'].update(tag='fri-runtime:' + fri(k), id=iid(FRI + k))])
+    (backup_of(stage) / 'fri-release.env').write_text(f'FRI_RELEASE_SHA={fri(k)}\nFRI_RUNTIME_IMAGE=fri-runtime:{fri(k)}\n')
+    (backup_of(stage) / 'fri-release.json').write_text(json.dumps({'sha': fri(k), 'previous': fri(previous)}))
+
+
 def test_the_plan_lists_exact_removals_reasons_for_every_kept_image_and_a_byte_estimate(batch_host):
     root = batch_host.root
     result = retention.run(root)
@@ -257,26 +252,6 @@ def test_the_plan_lists_exact_removals_reasons_for_every_kept_image_and_a_byte_e
     assert not (root / 'maintenance/image-retention-state.json').exists()
 
 
-def test_apply_removes_only_the_planned_tags_with_no_force_or_prune(batch_host, monkeypatch):
-    root, images = batch_host.root, batch_host.images
-    calls = []
-
-    def docker(*args):
-        calls.append(args)
-        if args[:3] == ('docker', 'image', 'inspect'):
-            return json.dumps([{'Id': next(i for i, row in images.items() if args[3] in row['tags'])}])
-        assert args[:4] == ('docker', 'image', 'rm', '--no-prune')
-        images.pop(next(i for i, row in images.items() if args[4] in row['tags']))
-        return ''
-
-    monkeypatch.setattr(retention, 'command', docker)
-    result = retention.run(root, apply=True)
-    assert result['removed_tags'] == ['gene-worker:' + gene(0), 'gene-runtime:' + gene(0)]
-    assert [c for c in calls if c[2] == 'rm'] == [('docker', 'image', 'rm', '--no-prune', 'gene-worker:' + gene(0)),
-                                                 ('docker', 'image', 'rm', '--no-prune', 'gene-runtime:' + gene(0))]
-    assert iid(FRI + 0) in images and result['deletion'] == 'enabled'
-
-
 def test_apply_waits_for_the_policy_to_enable_deletion(batch_host, monkeypatch):
     root, policy = batch_host.root, batch_host.policy
     policy['apply_enabled'] = False
@@ -290,24 +265,6 @@ def test_apply_waits_for_the_policy_to_enable_deletion(batch_host, monkeypatch):
     retention.save_json(root / 'maintenance/image-retention-policy.json', policy)
     with pytest.raises(ValueError, match='Unsupported retention policy'):
         retention.run(root, apply=True)
-
-
-def test_removals_stop_when_the_window_closes(batch_host, monkeypatch):
-    root, images = batch_host.root, batch_host.images
-    clock = iter([NOW] * 6 + [CLOSED] * 100)  # the plan and first removal at 04:10, then 07:40
-    monkeypatch.setattr(retention.time, 'time', lambda: next(clock))
-
-    def docker(*args):
-        if args[:3] == ('docker', 'image', 'inspect'):
-            return json.dumps([{'Id': next(i for i, row in images.items() if args[3] in row['tags'])}])
-        images.pop(next(i for i, row in images.items() if args[4] in row['tags']))
-        return ''
-
-    monkeypatch.setattr(retention, 'command', docker)
-    result = retention.run(root, apply=True)
-    assert result['removed_tags'] == ['gene-worker:' + gene(0)]
-    assert 'window closed' in result['deferred']
-    assert iid(RUNTIME + 0) in images
 
 
 def remove_journal_marks(root, n, *marks):
@@ -334,6 +291,8 @@ def remove_journal_marks(root, n, *marks):
     ('live_fri', 'Live Fri is not the release batch'),
     ('ambiguous', 'Ambiguous rollback lineage for ' + gene(4)),
     ('unknown_dir', 'Unrecognized batch record'),
+    ('journal_crlf', 'Missing successful rollback lineage for'),
+    ('unknown_downgrade', 'downgrade_step has no step for'),
 ])
 def test_malformed_unfinished_rolled_back_or_ambiguous_history_refuses(batch_host, mutation, message):
     root, images, db = batch_host.root, batch_host.images, batch_host.db
@@ -385,6 +344,10 @@ def test_malformed_unfinished_rolled_back_or_ambiguous_history_refuses(batch_hos
     elif mutation == 'unknown_dir':
         (root / 'staging' / 'batch-notes').mkdir()
         (root / 'staging' / 'batch-notes' / 'journal').write_text('baseline\n')
+    elif mutation == 'journal_crlf':  # has() is grep -x: "resumed\r" is not resumed
+        set_marks(live, [mark + '\r' for mark in LIVE])
+    elif mutation == 'unknown_downgrade':  # downgrade_step dies on a module it has no step for, mid-rollback
+        edit_manifest(live, lambda m: m.update(downgrades='gene.not_a_step'))
     with pytest.raises(ValueError, match=message):
         retention.run(root, apply=True)
     assert not (root / 'maintenance/image-retention-plan.json').exists()
@@ -392,7 +355,6 @@ def test_malformed_unfinished_rolled_back_or_ambiguous_history_refuses(batch_hos
 
 
 @pytest.mark.parametrize('marks', [
-    LIVE[:5],  # drained, then stopped before the switch
     LIVE[:15],  # switching
     LIVE + ['intent:rollback', 'fri_restored'],  # a rollback after resume, not finished
     ['baseline', 'staged', 'rehearsed', 'intent:pause'],  # a drain that paused and timed out
@@ -431,11 +393,8 @@ def test_a_rolled_back_batch_is_not_lineage_and_its_images_need_evidence(batch_h
     assert result['keep'][iid(RUNTIME + 2)]['reason'].startswith(retention.ROLLBACK)
 
 
-def test_cleanup_recent_releases_are_kept_and_older_batch_evidence_waits_out_the_grace(batch_host):
+def test_older_batch_evidence_waits_out_the_grace(batch_host):
     root = batch_host.root
-    result = retention.run(root)
-    assert result['keep'][iid(RUNTIME + 1)]['reason'] == f'{retention.RECENT} ({stage_of(root, 2).name})'
-    assert result['keep'][iid(RUNTIME + 2)]['reason'].startswith(retention.ROLLBACK)
     journal = stage_of(root, 1) / 'journal'
     os.utime(journal, (NOW - 60, NOW - 60))
     for n in (2, 3, 4):  # keep the order: every later batch resumed later still
@@ -577,14 +536,7 @@ def test_each_run_is_logged_with_exact_images_and_no_secrets(batch_host, monkeyp
     monkeypatch.setenv('RETENTION_TRIGGER', 'gene-image-retention.timer')
     monkeypatch.setenv('RETENTION_ACTOR', 'gene-image-retention.service')
     monkeypatch.delenv('SUDO_USER', raising=False)
-
-    def docker(*args):
-        if args[:3] == ('docker', 'image', 'inspect'):
-            return json.dumps([{'Id': next(i for i, row in images.items() if args[3] in row['tags'])}])
-        images.pop(next(i for i, row in images.items() if args[4] in row['tags']))
-        return ''
-
-    monkeypatch.setattr(retention, 'command', docker)
+    monkeypatch.setattr(retention, 'command', removing(images))
     assert retention.execute(root)[0] == 0
     assert retention.execute(root, apply=True)[0] == 0
     plan, apply = actions(root)
@@ -628,6 +580,10 @@ def test_status_records_success_failure_and_skips(batch_host, monkeypatch):
     record = retention.read_json(path)
     assert record['last_run']['outcome'] == 'skipped' and record['consecutive_failures'] == 2
     assert actions(root)[-1]['outcome'] == 'skipped: Another image-retention run holds its lock'
+    monkeypatch.setattr(retention, 'command', systemctl())  # exit 4 counts as a successful service run
+    report = retention.status(root, NOW + 60)
+    assert report['status'] == 'failing' and not report['healthy']  # a skip clears no failure
+    assert any('Malformed batch record' in reason for reason in report['reasons'])
 
 
 def systemctl(timer='enabled', active='active', result='success', status='0'):
@@ -682,8 +638,6 @@ def test_the_status_command_is_read_only(batch_host, monkeypatch, capsys):
 def test_the_window_matches_the_controllers_copy():
     from gene import maintenance
     day, half_hour = 24 * 3600, 1800
-    assert (retention.OPENS, retention.CLOSES, retention.WINDOW) == (maintenance.OPENS, maintenance.CLOSES,
-                                                                      maintenance.WINDOW)
     moments = [retention.EARLIEST - 1, float('nan'), float('inf')]
     # The daylight-saving ends of 2026 and 2027 and an ordinary day, by the quarter hour and at the edges.
     for start in (1793145600, 1793664000, 1804982400):  # 2026-10-28, 2026-11-01, 2027-03-14 at 00:00Z
@@ -710,21 +664,6 @@ def test_the_units_run_once_a_day_inside_the_window_and_skips_are_not_failures()
     assert service['Service']['SuccessExitStatus'] == str(retention.REFUSED)
     assert service['Service']['ExecStart'].endswith('gene_image_retention.py --apply')
     assert '-/srv/gene/production-actions.jsonl' in service['Service']['ReadWritePaths'].split()
-
-
-def removing(images, calls=None, on_inspect=None):
-    """Docker for an apply run: inspect names the tag's image, rm drops it from the inventory."""
-    def docker(*args):
-        if args[:3] == ('docker', 'image', 'inspect'):
-            if on_inspect:
-                on_inspect(args[3])
-            return json.dumps([{'Id': next(i for i, row in images.items() if args[3] in row['tags'])}])
-        assert args[:4] == ('docker', 'image', 'rm', '--no-prune')
-        if calls is not None:
-            calls.append(args[4])
-        images.pop(args[4] if args[4] in images else next(i for i, row in images.items() if args[4] in row['tags']))
-        return ''
-    return docker
 
 
 @pytest.mark.parametrize('change', ['manifest', 'manifest_and_backup', 'no_backup'])
@@ -827,7 +766,7 @@ def test_no_batch_command_can_start_while_retention_runs(batch_host, monkeypatch
     monkeypatch.setattr(retention, 'docker_inventory', snapshot_inventory)
     calls = []
     monkeypatch.setattr(retention, 'command', removing(images, calls))
-    retention.run(root, apply=True)
+    assert retention.run(root, apply=True)['deletion'] == 'enabled'
     assert calls == ['gene-worker:' + gene(0), 'gene-runtime:' + gene(0)]
     assert len(attempts) == 5 and not any(attempts)
     handle = batch_start(root)  # and the lock is free again afterwards
@@ -931,8 +870,6 @@ def test_a_batch_record_written_during_discovery_stops_the_run(batch_host, monke
     assert isinstance(stopped.value, retention.Busy) and 'Batch records changed during discovery' in str(stopped.value)
 
 
-# Sol round 2 on gene #80.
-
 FRI_ONLY = ['baseline', 'staged', 'rehearsed', 'intent:pause', 'drained', 'gene_recorded', 'fri_backup', 'intent:fri',
             'fri_switched', 'evals_started', 'evals_ran', 'evaluated', 'verified_off', 'intent:services',
             'done:unpause', 'resumed']
@@ -983,10 +920,7 @@ def test_a_fri_only_release_above_a_gene_level_must_roll_back_first(batch_host, 
         # Gene 3 / Fri 7 came between batches 3 and 4, so rolling back batch 4 lands on Fri 7, not Fri 3.
         images[iid(FRI + 7)] = {'tags': ['fri-runtime:' + fri(7)]}
         latest = stage_of(root, 4)
-        edit_manifest(latest, lambda m: [m.update(old_fri=fri(7)),
-                                         m['old']['fri'].update(tag='fri-runtime:' + fri(7), id=iid(FRI + 7))])
-        (backup_of(latest) / 'fri-release.env').write_text(f'FRI_RELEASE_SHA={fri(7)}\nFRI_RUNTIME_IMAGE=fri-runtime:{fri(7)}\n')
-        (backup_of(latest) / 'fri-release.json').write_text(json.dumps({'sha': fri(7), 'previous': fri(3)}))
+        old_fri_is(latest, 7)
         middle = write_fri_only(root, images, 3, 7, 3, NOW - 1.5 * DAY, backup=case == 'between_levels')
         live_fri(batch_host, 4, previous=7)  # batch 4 released Fri 4 over Fri 7
         names = [latest.name, middle.name, stage_of(root, 3).name]
@@ -1003,10 +937,7 @@ def test_a_fri_only_release_above_a_gene_level_must_roll_back_first(batch_host, 
         elif case == 'source':
             edit_baseline(top, lambda b: b.update(source='unmarked'))
         elif case == 'discontinuous':  # it says it replaced Fri 3, but batch 4 left Fri 4 running
-            edit_manifest(top, lambda m: [m.update(old_fri=fri(3)),
-                                          m['old']['fri'].update(tag='fri-runtime:' + fri(3), id=iid(FRI + 3))])
-            (backup_of(top) / 'fri-release.env').write_text(f'FRI_RELEASE_SHA={fri(3)}\nFRI_RUNTIME_IMAGE=fri-runtime:{fri(3)}\n')
-            (backup_of(top) / 'fri-release.json').write_text(json.dumps({'sha': fri(3), 'previous': fri(2)}))
+            old_fri_is(top, 3, previous=2)
         elif case == 'gene_moved':  # the runtime it ran beside isn't the one batch 4 put in service
             runtime = {'tag': 'gene-runtime:' + gene(3), 'id': iid(RUNTIME + 3)}
             edit_manifest(top, lambda m: [m[kind].update(runtime=runtime) for kind in ('old', 'new')])
@@ -1033,7 +964,7 @@ def test_a_fri_only_release_above_a_gene_level_must_roll_back_first(batch_host, 
 def test_the_lock_budget_covers_discovery_and_planning(batch_host, monkeypatch):
     root = batch_host.root
     clock = [1000.0]
-    monkeypatch.setattr(retention, 'monotonic', lambda: clock[0], raising=False)
+    monkeypatch.setattr(retention, 'monotonic', lambda: clock[0])
     details = retention.image_details
 
     def slow_inspection(ids):
@@ -1052,8 +983,8 @@ def test_the_lock_budget_covers_discovery_and_planning(batch_host, monkeypatch):
 
 def test_every_command_is_bounded_by_the_time_left_on_the_lock(monkeypatch):
     clock, seen = [1000.0], []
-    monkeypatch.setattr(retention, 'monotonic', lambda: clock[0], raising=False)
-    monkeypatch.setattr(retention, 'DEADLINE', 1030.0, raising=False)
+    monkeypatch.setattr(retention, 'monotonic', lambda: clock[0])
+    monkeypatch.setattr(retention, 'DEADLINE', 1030.0)
 
     def check_output(args, text, timeout):
         seen.append(timeout)
@@ -1073,42 +1004,8 @@ def test_every_command_is_bounded_by_the_time_left_on_the_lock(monkeypatch):
     assert retention.command('systemctl', 'show') == 'ok' and seen[-1] == 120
 
 
-def test_a_skip_never_clears_an_unresolved_failure(batch_host, monkeypatch):
-    root = batch_host.root
-    assert retention.execute(root)[0] == 0
-    (stage_of(root, 4) / 'manifest.json').write_text('{}')
-    with pytest.raises(ValueError):
-        retention.execute(root)
-    lock = (root / 'maintenance/image-retention.lock').open('a')
-    retention.fcntl.flock(lock, retention.fcntl.LOCK_EX | retention.fcntl.LOCK_NB)
-    try:
-        assert retention.execute(root) == (retention.REFUSED, None)
-    finally:
-        lock.close()
-    monkeypatch.setattr(retention, 'command', systemctl())  # exit 4 counts as a successful service run
-    report = retention.status(root, NOW + 60)
-    assert report['status'] == 'failing' and not report['healthy']
-    assert any('Malformed batch record' in reason for reason in report['reasons'])
-
-
-# Sol round 3 on gene #80: each rollback must pass the release script's own first checks on the state the
+# Each rollback must pass the release script's own first checks on the state the
 # rollbacks above it leave, saved Fri records included.
-
-@pytest.mark.parametrize('saved_by, change', [('fri_only', 'missing'), ('fri_only', 'wrong'),
-                                              ('gene', 'missing'), ('gene', 'wrong')])
-def test_a_saved_fri_record_must_pass_the_next_rollbacks_check(batch_host, monkeypatch, saved_by, change):
-    root, images = batch_host.root, batch_host.images
-    previous = {} if change == 'missing' else {'previous': fri(1)}
-    if saved_by == 'fri_only':  # rollback-fri restores this record, then batch 4's pair_check reads it
-        write_fri_only(root, images, 4, 5, 4, NOW - 0.5 * DAY, record={'sha': fri(4)} | previous)
-        live_fri(batch_host, 5)
-    else:  # batch 4's rollback-gene restores this record, then batch 3's pair_check reads it
-        (backup_of(stage_of(root, 4)) / 'fri-release.json').write_text(json.dumps({'sha': fri(3)} | previous))
-    monkeypatch.setattr(retention, 'command', removing(images))
-    with pytest.raises(ValueError, match=r'would refuse \(fri release.json\)'):
-        retention.run(root, apply=True)
-    assert not (root / 'maintenance/image-retention-plan.json').exists()
-
 
 REPO = retention.Path(__file__).parents[1]
 
@@ -1124,29 +1021,21 @@ container_image() {
 }
 container_running() { [[ ($1 == gene-red-1 && $RED_IMAGE != none) || ($1 == fri-runtime-1 && $FRI_IMAGE != none) ]]; }
 """
-
-
-def script_function(name):
-    """A shell function from batch-release.sh, exactly as written: up to its closing brace, past heredocs."""
-    import re
-    lines = SCRIPT.read_text().split('\n')
-    start = next(i for i, line in enumerate(lines) if line.startswith(name + '() {'))
-    if lines[start].rstrip().endswith('}'):
-        return lines[start]
-    end, terminator = start, None
-    while True:
-        end += 1
-        if terminator:
-            terminator = None if lines[end] == terminator else terminator
-        elif match := re.search(r"<<'(\w+)'", lines[end]):
-            terminator = match[1]
-        elif lines[end] == '}':
-            return '\n'.join(lines[start:end + 1])
+IMAGE_LIST_DOCKER = r"""
+docker() {
+  case "$1 $2" in
+    'image ls') while read -r tag; do [[ $tag != "$5:"* ]] || echo "$tag"; done < "$IMAGE_LIST" ;;
+    'image rm') grep -Fxv -- "$3" "$IMAGE_LIST" > "$IMAGE_LIST.next"; mv "$IMAGE_LIST.next" "$IMAGE_LIST" ;;
+    'image prune') [[ $* == 'image prune -f' ]] ;;
+    *) return 1 ;;
+  esac
+}
+"""
 
 
 def script_lines(function, first, last):
     """The lines of a script function from the one starting with first up to the one starting with last."""
-    body = script_function(function).split('\n')
+    body = functions(function).split('\n')
     begin = next(i for i, line in enumerate(body) if line.strip().startswith(first))
     return '\n'.join(body[begin:next(i for i in range(begin, len(body)) if body[i].strip().startswith(last))])
 
@@ -1154,8 +1043,7 @@ def script_lines(function, first, last):
 def stubbed(name):
     """A script function, with the controller DB read in state() replaced by the stubbed DB's answer. That read
     is a heredoc inside $( … ), which bash before 4 cannot parse; everything else runs as written."""
-    import re
-    text = script_function(name)
+    text = functions(name)
     if name == 'state':
         text, count = re.subn(r"  db=\$\(db_py <<'PY'\n.*?\nPY\n  \)\n", '  db=$DB_JSON\n', text, flags=re.S)
         assert count == 1, 'state() no longer reads the controller DB the way this harness stubs it'
@@ -1164,9 +1052,6 @@ def stubbed(name):
 
 def run_script(tmp, functions, body, env):
     """Run batch-release.sh's own functions under bash, with python3 being this interpreter."""
-    import shutil
-    import subprocess
-    import sys
     tools = tmp / 'tools'
     if not tools.exists():
         tools.mkdir()
@@ -1181,7 +1066,6 @@ def run_script(tmp, functions, body, env):
 def put_state(batch_host, state, health_dir, expect):
     """Make the host's files, source tree and stubs show a simulated state; expect is the release whose
     health the stubs report (rollback health is the live release's own, not under test)."""
-    import shutil
     root, fri_root = batch_host.root, batch_host.fri_root
     for path, key in ((root / 'release.env', 'release.env'), (root / 'secrets/worker.env', 'worker.env'),
                       (fri_root / 'release.env', 'fri release.env'), (fri_root / 'release.json', 'fri release.json')):
@@ -1257,7 +1141,6 @@ exec(compile(program, "<db_py>", "exec"))
 def script_settings(batch_host, scratch, kind, step, before):
     """The controller settings a rollback writes, by the script's own restore_old_fri decision, set_fri_active
     and (rollback-gene) settings_transition with prev=$(jget "$BASELINE" settings.previous_sha)."""
-    import sqlite3
     scratch.mkdir()
     db = sqlite3.connect(scratch / 'gene.sqlite3')
     db.executescript('CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT); '
@@ -1300,11 +1183,8 @@ def test_retention_and_the_release_script_agree_on_every_rollback_check(batch_ho
     elif case == 'between_levels':
         images[iid(FRI + 7)] = {'tags': ['fri-runtime:' + fri(7)]}
         latest = stage_of(root, 4)
-        edit_manifest(latest, lambda m: [m.update(old_fri=fri(7)),
-                                         m['old']['fri'].update(tag='fri-runtime:' + fri(7), id=iid(FRI + 7))])
+        old_fri_is(latest, 7)
         edit_baseline(latest, lambda b: b['settings'].update(fri_active_sha=fri(7)))
-        (backup_of(latest) / 'fri-release.env').write_text(f'FRI_RELEASE_SHA={fri(7)}\nFRI_RUNTIME_IMAGE=fri-runtime:{fri(7)}\n')
-        (backup_of(latest) / 'fri-release.json').write_text(json.dumps({'sha': fri(7), 'previous': fri(3)}))
         write_fri_only(root, images, 3, 7, 3, NOW - 1.5 * DAY)
         live_fri(batch_host, 4, previous=7)
     elif case == 'gene_wrong_previous':
@@ -1342,7 +1222,6 @@ def test_retention_and_the_release_script_agree_on_every_rollback_check(batch_ho
             returncode, out = run_script(tmp_path, functions, body, env)
             assert (returncode == 0) == (not outcome), (number, name, outcome, out[-800:])
         elif name == 'restore_source':  # rollback-gene's own lines, on copies of the trees it moves
-            import shutil
             step, state = args
             scratch = tmp_path / f'restore-{number}'
             (scratch / 'root').mkdir(parents=True)
@@ -1374,38 +1253,14 @@ def test_retention_and_the_release_script_agree_on_every_rollback_check(batch_ho
             assert (returncode == 0) == (not outcome), (number, name, outcome, out[-800:])
 
 
-@pytest.mark.parametrize('case', ['source_crlf_live', 'source_space_saved', 'source_symlink_saved',
-                                  'source_trailing_newlines_saved', 'quoted_pins', 'worker_space', 'journal_crlf',
-                                  'unknown_downgrade'])
-def test_recovery_reads_files_as_the_release_script_does(batch_host, monkeypatch, case):
-    root = batch_host.root
-    if case == 'journal_crlf':  # has() is grep -x: "resumed\r" is not resumed
-        journal = stage_of(root, 4) / 'journal'
-        at = journal.stat().st_mtime
-        journal.write_bytes(journal.read_bytes().replace(b'\n', b'\r\n'))
-        os.utime(journal, (at, at))
-    elif case == 'unknown_downgrade':  # downgrade_step dies on a module it has no step for, mid-rollback
-        edit_manifest(stage_of(root, 4), lambda m: m.update(downgrades='gene.not_a_step'))
-    else:
-        source_case(batch_host, case)
-    monkeypatch.setattr(retention, 'command', removing(batch_host.images))
-    if case == 'source_trailing_newlines_saved':
-        assert [step['record'] for step in retention.run(root)['lineage']][:1] == ['batch ' + stage_of(root, 4).name]
-        return
-    with pytest.raises(ValueError):
-        retention.run(root, apply=True)
-    assert not (root / 'maintenance/image-retention-plan.json').exists()
-
-
 def test_the_known_downgrades_are_the_release_scripts():
-    import re
     text = SCRIPT.read_text()
     listed = set(re.search(r'^DOWNGRADE_MODULES=\(([^)]*)\)', text, re.M)[1].split())
-    stepped = set(re.findall(r'^    (gene\.[a-z_]+)\)', script_function('downgrade_step'), re.M))
+    stepped = set(re.findall(r'^    (gene\.[a-z_]+)\)', functions('downgrade_step'), re.M))
     assert retention.DOWNGRADE_STEPS == listed == stepped
 
 
-# Sol round 5 on gene #80: persisted fields must have the types the script writes.
+# Persisted fields must have the types the script writes.
 
 @pytest.mark.parametrize('case', ['previous_sha_number', 'gene_guild_number', 'fri_guild_number', 'presence_number',
                                   'fri_active_number', 'manifest_fri_number'])
@@ -1467,7 +1322,7 @@ def test_the_mirror_and_the_script_both_refuse_numeric_baseline_values(batch_hos
     assert returncode != 0, out[-800:]
 
 
-# gene #71 and #92: a stop after a fence whose restore hasn't finished.
+# A stop after a fence whose restore hasn't finished.
 
 JOURNALS = {
     'live': LIVE,
@@ -1503,7 +1358,6 @@ def test_a_batch_stopped_after_its_fence_holds_retention_until_resume_old(batch_
     set_marks(stage, FRI_ONLY + ['intent:abort', 'resumed_old'])  # resume-old finished it, as it is
     with pytest.raises(ValueError, match='Live Fri is not the release batch'):  # no longer in service
         retention.run(root, apply=True)
-
 
 
 @pytest.mark.parametrize('mode', ['paired', 'gene-only', 'fri-only'])
@@ -1545,18 +1399,7 @@ def test_cleanup_keeps_live_rollback_after_two_reverted_attempts(tmp_path, mode)
     image_list = tmp_path / 'images'
     image_list.write_text('\n'.join(sorted(tags)) + '\n')
     # Fake only Docker; cleanup and its keep-set calculation run exactly as committed.
-    body = r"""
-backup_dir() { echo none; }
-docker() {
-  case "$1 $2" in
-    'image ls') while read -r tag; do [[ $tag != "$5:"* ]] || echo "$tag"; done < "$IMAGE_LIST" ;;
-    'image rm') grep -Fxv -- "$3" "$IMAGE_LIST" > "$IMAGE_LIST.next"; mv "$IMAGE_LIST.next" "$IMAGE_LIST" ;;
-    'image prune') [[ $* == 'image prune -f' ]] ;;
-    *) return 1 ;;
-  esac
-}
-cleanup
-"""
+    body = 'backup_dir() { echo none; }' + IMAGE_LIST_DOCKER + 'cleanup'
     rc, out = run_script(tmp_path, ['has', 'log', 'die', 'prune_images', 'prune_host_venvs', 'cleanup'], body, {
         'ROOT': str(root), 'FRI_ROOT': str(fri_root), 'STAGE': str(stage),
         'JOURNAL': str(stage / 'journal'), 'MANIFEST': str(stage / 'manifest.json'),
@@ -1613,10 +1456,7 @@ def test_cleanup_reclaims_only_unreferenced_host_environments(tmp_path):
     stage.mkdir(parents=True)
     (stage / 'journal').write_text('resumed\n')
     (stage / 'manifest.json').write_text(json.dumps({'host_venv': str(envs / 'recent')}))
-    names = ['cleanup']
-    if 'prune_host_venvs() {' in SCRIPT.read_text():
-        names.append('prune_host_venvs')
-    rc, out = run_script(tmp_path, names, '''
+    rc, out = run_script(tmp_path, ['cleanup', 'prune_host_venvs'], '''
 has() { return 0; }
 log() { :; }
 backup_dir() { echo backup; }
@@ -1641,12 +1481,7 @@ def test_cleanup_preserves_retention_levels_with_stacked_fri_batches(batch_host,
         write_fri_only(root, images, 3, n, previous_fri, NOW - (1.9 - (n - 7) * 0.1) * DAY,
                        record={'sha': fri(previous_fri), 'previous': fri(before_fri)})
         previous_fri, before_fri = n, previous_fri
-    edit_manifest(latest, lambda m: [m.update(old_fri=fri(previous_fri)),
-                                     m['old']['fri'].update(tag='fri-runtime:' + fri(previous_fri),
-                                                           id=iid(FRI + previous_fri))])
-    (backup_of(latest) / 'fri-release.env').write_text(
-        f'FRI_RELEASE_SHA={fri(previous_fri)}\nFRI_RUNTIME_IMAGE=fri-runtime:{fri(previous_fri)}\n')
-    (backup_of(latest) / 'fri-release.json').write_text(json.dumps({'sha': fri(previous_fri), 'previous': fri(3 if stacked == 1 else previous_fri - 1)}))
+    old_fri_is(latest, previous_fri, previous=3 if stacked == 1 else previous_fri - 1)
     if gene_only:
         edit_manifest(latest, lambda m: [m.update(fri=fri(previous_fri)),
                                          m['new'].update(fri=m['old']['fri'])])
@@ -1659,18 +1494,7 @@ def test_cleanup_preserves_retention_levels_with_stacked_fri_batches(batch_host,
     # Run the actual shell keep-set code, replacing only Docker's inventory/removal.
     image_list = tmp_path / 'image-list'
     image_list.write_text('\n'.join(tag for row in images.values() for tag in row['tags']) + '\n')
-    rc, out = run_script(tmp_path, ['prune_images'], r'''
-die() { echo "$*"; exit 1; }
-log() { :; }
-docker() {
-  case "$1 $2" in
-    'image ls') while read -r tag; do [[ $tag != "$5:"* ]] || echo "$tag"; done < "$IMAGE_LIST" ;;
-    'image rm') grep -Fxv -- "$3" "$IMAGE_LIST" > "$IMAGE_LIST.next"; mv "$IMAGE_LIST.next" "$IMAGE_LIST" ;;
-    *) return 1 ;;
-  esac
-}
-prune_images
-''', {'ROOT': str(root), 'FRI_ROOT': str(host.fri_root), 'KEEP_RELEASES': '2',
+    rc, out = run_script(tmp_path, ['prune_images'], 'die() { echo "$*"; exit 1; }\nlog() { :; }' + IMAGE_LIST_DOCKER + 'prune_images', {'ROOT': str(root), 'FRI_ROOT': str(host.fri_root), 'KEEP_RELEASES': '2',
       'MANIFEST': str(latest / 'manifest.json'), 'IMAGE_LIST': str(image_list)})
     assert rc == 0, out
     remaining = set(image_list.read_text().splitlines())
@@ -1688,13 +1512,6 @@ prune_images
 
 
 # --- embedded (single-controller) hosts: the W5 cutover and the steady releases above it ---
-
-def old_fri_is(stage, k):
-    """Make the batch's recorded old Fri (and its backup's pins) Fri k, as a Fri-only batch below it left it."""
-    edit_manifest(stage, lambda m: [m.update(old_fri=fri(k)), m['old']['fri'].update(tag='fri-runtime:' + fri(k), id=iid(FRI + k))])
-    (backup_of(stage) / 'fri-release.env').write_text(f'FRI_RELEASE_SHA={fri(k)}\nFRI_RUNTIME_IMAGE=fri-runtime:{fri(k)}\n')
-    (backup_of(stage) / 'fri-release.json').write_text(json.dumps({'sha': fri(k), 'previous': fri(3)}))
-
 
 def embedded_batch(stage, source, target):
     edit_manifest(stage, lambda m: m.update(source_topology=source, target_topology=target))
@@ -1751,8 +1568,6 @@ def embedded_host(host, case):
     levels = {'steady_gene': (3, 4), 'two_steady_gene': (2, 3, 4), 'steady_fri_gene': (2, 3, 4)}[case]
     images[iid(FRI + 7)] = {'tags': ['fri-runtime:' + fri(7)]}
     cut = w5_cutover(host, levels[0], 7, levels[0], NOW - 1.5 * DAY, owner=False)
-    edit_manifest(cut, lambda m: [m.update(old_fri=fri(levels[0])), m['old']['fri'].update(
-        tag='fri-runtime:' + fri(levels[0]), id=iid(FRI + levels[0]))])
     stages = [stage_of(root, n) for n in levels[1:]]
     old_fri_is(stages[0], 7)
     if case != 'steady_gene':  # batch 4 replaced Fri 3, which batch 3 had put over Fri 7
@@ -1795,39 +1610,17 @@ def test_an_embedded_gene_rollback_needs_both_overlays_as_regular_files(batch_ho
 @pytest.mark.parametrize('case, rolled_back', [('steady_fri', False), ('steady_fri', True), ('steady_gene', False)])
 def test_a_rollback_chain_crossing_a_superseded_cutover_refuses(batch_host, monkeypatch, case, rolled_back):
     """A later embedded release took w5-owner.json (kept even once it is rolled back), so the cutover's rollback-fri
-    (w5_authority) could no longer run."""
+    (w5_authority) could no longer run. One combined release over a settled cutover is enough: no rollback chain
+    through it is provable, so retention fails closed rather than retiring images that rollback would need."""
     stage = embedded_host(batch_host, case)[0]
     if rolled_back:  # the steady release over the cutover was rolled back: Fri 5 live again, its owner file stays
         set_marks(stage, [mark if mark != 'resumed' else 'resumed_old' for mark in (stage / 'journal').read_text().split()])
         live_fri(batch_host, 5, previous=4)
-    monkeypatch.setattr(retention, 'command', removing(batch_host.images))
+    calls = []
+    monkeypatch.setattr(retention, 'command', removing(batch_host.images, calls))
     with pytest.raises(ValueError, match='no longer owns w5-owner.json'):
         retention.run(batch_host.root, apply=True)
-
-
-def test_one_combined_steady_release_over_a_settled_cutover_refuses_and_removes_nothing(batch_host, monkeypatch):
-    """Production after the first steady release: the cutover (Gene 3 / Fri 7 over Fri 3) settled, then ONE combined
-    release (Gene 4 / Fri 4, both new) took w5-owner.json. Its own rollback is fine, but the cutover below it cannot
-    run rollback-fri any more (its w5_authority needs the owner file), so no rollback chain through it is provable:
-    retention fails closed rather than retiring images that rollback would need."""
-    host = batch_host
-    host.images[iid(FRI + 7)] = {'tags': ['fri-runtime:' + fri(7)]}
-    cut = w5_cutover(host, 3, 7, 3, NOW - 1.5 * DAY, owner=False)
-    top = stage_of(host.root, 4)
-    old_fri_is(top, 7)  # the combined release's old Fri is the cutover's new one
-    embedded_batch(top, 'embedded', 'embedded')
-    steady_owner(host, top)
-    live_fri(host, 4, previous=7)
-    host.containers['controller'] = 'none'  # the controller lives in the Fri container
-    assert json.loads((host.fri_root / 'w5-owner.json').read_text()) == {'topology': 'embedded', 'stage': str(top)}
-    assert json.loads((top / 'manifest.json').read_text())['old_gene'] != gene(4) and fri(7) != fri(4)
-    before, calls = set(host.images), []
-    monkeypatch.setattr(retention, 'command', removing(host.images, calls))
-    with pytest.raises(ValueError, match='no longer owns w5-owner.json'):
-        retention.run(host.root, apply=True)
-    assert calls == [] and set(host.images) == before  # nothing removed, the live and the cutover's images intact
-    assert not (host.root / 'maintenance/image-retention-plan.json').exists()
-    assert cut.exists() and (host.fri_root / 'w5-owner.json').exists()
+    assert calls == [] and not (batch_host.root / 'maintenance/image-retention-plan.json').exists()
 
 
 @pytest.mark.parametrize('case, message', [

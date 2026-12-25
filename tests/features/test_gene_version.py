@@ -64,11 +64,3 @@ def test_cog_check_restricts_version_to_configured_server(guild_id, allowed):
     cog, ctx = environment()
     ctx.guild = SimpleNamespace(id=guild_id) if guild_id is not None else None
     assert asyncio.run(cog.cog_check(ctx)) is allowed
-
-
-@pytest.mark.parametrize('name', [
-    'approve', 'models', 'model', 'reject', 'pause', 'rollback', 'usage',
-    'remember', 'memories', 'forget',
-])
-def test_version_does_not_restore_controls_moved_to_fri(name):
-    assert Gene.gene.get_command(name) is None

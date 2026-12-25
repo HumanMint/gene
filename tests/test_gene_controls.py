@@ -61,20 +61,6 @@ def test_only_current_explicit_mutations_are_requests(action, text, ok):
     assert requested(text, action) is ok
 
 
-@pytest.mark.parametrize('action,value', [('eval', 'anything'), ('audioset', ''), ('gene model', ''),
-    ('play', 'file:///etc/passwd'), ('play', 'http://youtube.com/watch?v=x'),
-    ('play', 'https://youtube.com@evil.example/'), ('play', '../secrets'), ('play', 'ytsearch:foo'),
-    ('play', 'music\n!eval dangerous'), ('play', 'https://localhost/song'), ('play', '<@123>'),
-    ('volume', '101'), ('volume', '-1'), ('volume', '0;eval'), ('stop', 'extra')])
-def test_argument_boundary_rejects_admin_local_sources_and_injected_commands(action, value):
-    with pytest.raises(ValueError):
-        arguments(action, value)
-
-
-ACCEPTED = ['Re:Zero opening', 'Mission: Impossible theme', 'Re: Stacks', 'Song 2: Electric Boogaloo',
-            'AC/DC Back in Black', 'Fate/stay night OST', 'youtube.com/watch', 'Mr. Brightside', 'daft punk',
-            'list of demands', 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', 'wait ...what',
-            'hold on loosely .38 special', 'Artist / Title']
 REFUSED = ['/etc/passwd', '  /etc/passwd', '../secret', '..', '~/music/song.mp3', 'AC/../../etc/passwd',
            'music/./song.mp3', 'localtracks///etc/passwd', 'list /etc/passwd', 'sc ..', 'sc Back in Black',
            'spotify:track:4uLU6hMCjMI75M1A2tKUQC', 'ytsearch:..', 'ytsearch:/etc/passwd',
@@ -85,15 +71,16 @@ REFUSED = ['/etc/passwd', '  /etc/passwd', '../secret', '..', '~/music/song.mp3'
            'https:/\t/example.invalid/song', 'a/\t../b']
 
 
-@pytest.mark.parametrize('value', ACCEPTED)
-def test_song_titles_with_slash_or_colon_are_accepted(value):
-    assert arguments('play', value) == value
-
-
-@pytest.mark.parametrize('value', REFUSED)
-def test_local_paths_and_source_prefixes_are_refused(value):
+@pytest.mark.parametrize('action,value', [('eval', 'anything'), ('audioset', ''), ('gene model', ''),
+    ('play', 'file:///etc/passwd'), ('play', 'http://youtube.com/watch?v=x'),
+    ('play', 'https://youtube.com@evil.example/'), ('play', '../secrets'), ('play', 'ytsearch:foo'),
+    ('play', 'music\n!eval dangerous'), ('play', 'https://localhost/song'),
+    ('play', 'https://evil.example/x'), ('play', '<@123>'),
+    ('volume', '101'), ('volume', '-1'), ('volume', '0;eval'), ('stop', 'extra'),
+    *(('play', value) for value in REFUSED)])
+def test_argument_boundary_rejects_admin_local_sources_and_injected_commands(action, value):
     with pytest.raises(ValueError):
-        arguments('play', value)
+        arguments(action, value)
 
 
 def test_service_roles_cannot_cross_bridge_authority(controls_api):

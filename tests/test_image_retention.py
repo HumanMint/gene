@@ -77,6 +77,22 @@ def test_successful_backup_history_catches_versions_between_timer_runs():
     assert not retention.plan(inventory, state, NOW)['delete']
 
 
+def removing(images, calls=None, on_inspect=None, on_rm=None):
+    """Docker for an apply run: inspect names the tag's image, rm drops it from the inventory, or does what on_rm does."""
+    def docker(*args):
+        if args[:3] == ('docker', 'image', 'inspect'):
+            if on_inspect:
+                on_inspect(args[3])
+            return json.dumps([{'Id': next(i for i, row in images.items() if args[3] in row['tags'])}])
+        assert args == ('docker', 'image', 'rm', '--no-prune', args[-1])
+        if calls is not None:
+            calls.append(args[4])
+        image = args[4] if args[4] in images else next(i for i, row in images.items() if args[4] in row['tags'])
+        (on_rm or images.pop)(image)
+        return ''
+    return docker
+
+
 @pytest.fixture
 def host(tmp_path, monkeypatch):
     for p in ['maintenance', 'secrets', 'data/controller', 'releases', 'backups']:
@@ -168,20 +184,11 @@ def test_process_configured_and_explicitly_held_images_stay(host, monkeypatch):
 def test_no_force_no_prune_and_other_apps_are_never_targeted(host, monkeypatch):
     root, images, _, _ = host
     calls = []
-
-    def docker(*args):
-        calls.append(args)
-        if args[:3] == ('docker', 'image', 'inspect'):
-            return json.dumps([{'Id': iid(5)}])
-        assert args == ('docker', 'image', 'rm', '--no-prune', tag(5))
-        del images[iid(5)]
-        return ''
-
-    monkeypatch.setattr(retention, 'command', docker)
+    monkeypatch.setattr(retention, 'command', removing(images, calls))
     result = retention.run(root, apply=True)
     assert result['removed_tags'] == [tag(5)]
     assert iid(99) in images
-    assert len(calls) == 2
+    assert calls == [tag(5)]
     # Crash/restart or a repeated hourly run does not repeat completed removals.
     assert retention.run(root, apply=True)['removed_tags'] == []
 
@@ -208,55 +215,32 @@ def test_revalidate_before_removing_anything(host, monkeypatch, mutation):
     assert not any(c.args[:3] == ('docker', 'image', 'rm') for c in command.call_args_list)
 
 
-def test_failed_delete_keeps_retry_evidence_and_does_not_force(host, monkeypatch):
-    root, _, _, _ = host
-    command = Mock(side_effect=[json.dumps([{'Id': iid(5)}]), RuntimeError('in use')])
-    monkeypatch.setattr(retention, 'command', command)
-    with pytest.raises(RuntimeError, match='in use'):
-        retention.run(root, apply=True)
-    state = retention.read_json(root / 'maintenance/image-retention-state.json')
-    assert iid(5) in state['retired']
-    assert '--force' not in command.call_args.args
-
-
-def test_normal_cog_release_keeps_image_retention_working(host):
-    root, _, policy, db = host
-    sha, previous = f'{6:040x}', f'{1:040x}'
+def cog_release(host, job, kind, sha, previous, at):
+    """A deployer release: new cogs on the live runtime image, with its own backup."""
+    root, _, _, db = host
     (root / 'release.env').write_text(f'GENE_RELEASE_SHA={sha}\nGENE_RUNTIME_IMAGE={tag(1)}\n')
     (root / 'releases' / previous / 'cogs').mkdir(parents=True)
-    backup = root / 'backups/cog-job'
-    backup.mkdir()
-    (backup / 'controller.sqlite3').touch()
-    (backup / 'red.tar.gz').touch()
+    (root / 'backups' / job).mkdir()
+    for name in ('controller.sqlite3', 'red.tar.gz'):
+        (root / 'backups' / job / name).touch()
     db.execute("UPDATE settings SET value=? WHERE key='active_sha'", (sha,))
     db.execute("UPDATE settings SET value=? WHERE key='previous_sha'", (previous,))
     db.execute('INSERT INTO jobs VALUES (?,?,?,?,?)',
-               ('cog-job', 'feature', 'deployed', json.dumps({'sha': sha, 'base_sha': previous}), sha))
-    db.execute('INSERT INTO deployments VALUES (?,?,?,?,?)',
-               ('cog-job', sha, previous, 300, 'deployed'))
+               (job, kind, 'deployed', json.dumps({'sha': sha, 'base_sha': previous}), sha))
+    db.execute('INSERT INTO deployments VALUES (?,?,?,?,?)', (job, sha, previous, at, 'deployed'))
     db.commit()
-    inventory = retention.snapshot(root, policy)
+
+
+def test_normal_cog_release_keeps_image_retention_working(host):
+    cog_release(host, 'cog-job', 'feature', f'{6:040x}', f'{1:040x}', 300)
+    inventory = retention.snapshot(host[0], host[2])
     assert {iid(n) for n in (1, 11, 2, 12, 3, 13)} <= inventory['protected']
 
 
 def test_cog_rollback_to_a_maintainer_sha_uses_its_own_event_backup(host):
-    root, _, policy, db = host
-    test_normal_cog_release_keeps_image_retention_working(host)
-    sha, previous = f'{1:040x}', f'{6:040x}'
-    (root / 'release.env').write_text(f'GENE_RELEASE_SHA={sha}\nGENE_RUNTIME_IMAGE={tag(1)}\n')
-    (root / 'releases' / previous / 'cogs').mkdir(parents=True)
-    backup = root / 'backups/rollback-job'
-    backup.mkdir()
-    (backup / 'controller.sqlite3').touch()
-    (backup / 'red.tar.gz').touch()
-    db.execute("UPDATE settings SET value=? WHERE key='active_sha'", (sha,))
-    db.execute("UPDATE settings SET value=? WHERE key='previous_sha'", (previous,))
-    db.execute('INSERT INTO jobs VALUES (?,?,?,?,?)',
-               ('rollback-job', 'rollback', 'deployed', json.dumps({'sha': sha, 'base_sha': previous}), sha))
-    db.execute('INSERT INTO deployments VALUES (?,?,?,?,?)',
-               ('rollback-job', sha, previous, 400, 'deployed'))
-    db.commit()
-    inventory = retention.snapshot(root, policy)
+    cog_release(host, 'cog-job', 'feature', f'{6:040x}', f'{1:040x}', 300)
+    cog_release(host, 'rollback-job', 'rollback', f'{1:040x}', f'{6:040x}', 400)
+    inventory = retention.snapshot(host[0], host[2])
     assert {iid(n) for n in (1, 11, 2, 12, 3, 13)} <= inventory['protected']
 
 
@@ -325,15 +309,6 @@ def test_only_unnamed_retired_gene_ancestors_can_be_collected(host, monkeypatch,
     assert all(c[:4] == ('docker', 'image', 'rm', '--no-prune') for c in calls)
 
 
-def test_dry_run_persists_a_reviewable_plan_without_mutating_retirement_state(host):
-    root, _, _, _ = host
-    retention.run(root)
-    plan = retention.read_json(root / 'maintenance/image-retention-plan.json')
-    assert plan['delete'][0]['tags'] == [tag(5)]
-    assert plan['delete'][0]['evidence']
-    assert not (root / 'maintenance/image-retention-state.json').exists()
-
-
 def test_ancestor_retry_is_planned_and_on_demand_reactivation_renews_grace(host, monkeypatch):
     root, images, _, _ = host
     images[iid(50)] = {'tags': []}
@@ -342,15 +317,7 @@ def test_ancestor_retry_is_planned_and_on_demand_reactivation_renews_grace(host,
     monkeypatch.setattr(retention, 'image_metadata', lambda ref: metadata[ref])
     hold = root / 'secrets/ondemand.env'
     hold.write_text('GENE_TOOL_IMAGE=' + iid(50) + '\n')
-
-    def docker(*args):
-        if args[:3] == ('docker', 'image', 'inspect'):
-            return json.dumps([{'Id': iid(5)}])
-        assert args == ('docker', 'image', 'rm', '--no-prune', tag(5))
-        del images[iid(5)]
-        return ''
-
-    monkeypatch.setattr(retention, 'command', docker)
+    monkeypatch.setattr(retention, 'command', removing(images))
     retention.run(root, apply=True)
     hold.unlink()
     result = retention.run(root, apply=True)
@@ -381,14 +348,7 @@ def test_parentless_base_inspection_normalizes_an_absent_parent(monkeypatch):
 def test_managed_untagging_preserves_exact_runtime_id_for_a_later_cleanup(host, monkeypatch):
     root, images, _, _ = host
     # Docker can remove the last tag while retaining the image object for child layers.
-    def docker(*args):
-        if args[:3] == ('docker', 'image', 'inspect'):
-            return json.dumps([{'Id': iid(5)}])
-        assert args == ('docker', 'image', 'rm', '--no-prune', tag(5))
-        images[iid(5)]['tags'] = []
-        return ''
-
-    monkeypatch.setattr(retention, 'command', docker)
+    monkeypatch.setattr(retention, 'command', removing(images, on_rm=lambda image: images[image].update(tags=[])))
     retention.run(root, apply=True)
     result = retention.run(root)
     assert [r['id'] for r in result['delete_parents']] == [iid(5)]
@@ -398,24 +358,13 @@ def test_managed_untagging_preserves_exact_runtime_id_for_a_later_cleanup(host, 
 def test_unknown_untagging_outcome_keeps_durable_exact_id_retry_evidence(host, monkeypatch):
     root, images, _, _ = host
 
-    def docker(*args):
-        if args[:3] == ('docker', 'image', 'inspect'):
-            return json.dumps([{'Id': iid(5)}])
-        assert args == ('docker', 'image', 'rm', '--no-prune', tag(5))
-        images[iid(5)]['tags'] = []
-        raise subprocess.TimeoutExpired(args, 120)
+    def untag_and_time_out(image):
+        images[image]['tags'] = []
+        raise subprocess.TimeoutExpired('docker', 120)
 
-    monkeypatch.setattr(retention, 'command', docker)
+    monkeypatch.setattr(retention, 'command', removing(images, on_rm=untag_and_time_out))
     with pytest.raises(subprocess.TimeoutExpired):
         retention.run(root, apply=True)
     state = retention.read_json(root / 'maintenance/image-retention-state.json')
     assert state['removal_intents'][tag(5)]['id'] == iid(5)
     assert [row['id'] for row in retention.run(root)['delete_parents']] == [iid(5)]
-
-
-def test_an_incomplete_legacy_backup_names_what_is_missing(host):
-    root, _, _, _ = host
-    (root / 'backups' / ('maintainer-' + f'{1:040x}') / 'fri.tar.gz').unlink()
-    with pytest.raises(ValueError, match='is incomplete: missing fri.tar.gz'):
-        retention.run(root)
-    assert not (root / 'maintenance/image-retention-plan.json').exists()

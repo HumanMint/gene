@@ -33,18 +33,13 @@ def mode(path):
     return stat.S_IMODE(path.stat().st_mode)
 
 
-def test_template_ships_without_service_tokens():
-    template = dev.read_env(dev.ROOT / '.env.example')
-    assert all(template[key] == '' for key in dev.SERVICE_TOKENS)
-    assert all(key in template for key in dev.RED_KEYS)
-
-
 def test_init_writes_the_template_with_no_tokens_and_says_which_it_needs(tmp_path, capsys):
     path = tmp_path / '.env.local'
     dev.main(['--env', str(path), 'init'])
     assert mode(path) == 0o600
     assert path.read_text() == (dev.ROOT / '.env.example').read_text()
-    assert all(dev.read_env(path)[key] == '' for key in dev.SERVICE_TOKENS)
+    template = dev.read_env(path)
+    assert all(template[key] == '' for key in dev.SERVICE_TOKENS) and all(key in template for key in dev.RED_KEYS)
     out = capsys.readouterr().out
     assert all(f'{key}=' in out for key in dev.SERVICE_TOKENS) and 'scripts/dev.py token' in out
 

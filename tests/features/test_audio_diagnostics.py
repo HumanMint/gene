@@ -124,8 +124,7 @@ def test_listener_lifecycle_deduplicates_and_removes_only_its_callback(monkeypat
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize('with_diagnostics', [False, True])
-def test_real_red_notification_and_recovery_run_once(monkeypatch, caplog, with_diagnostics):
+def test_real_red_notification_and_recovery_run_once(monkeypatch, caplog):
     # Exercise installed Red's handler and Lavalink's raw-event normalization.
     # Only Discord delivery, configuration, and node lookup are local doubles.
     from redbot.cogs.audio.core.events import lavalink as red_events
@@ -158,8 +157,7 @@ def test_real_red_notification_and_recovery_run_once(monkeypatch, caplog, with_d
             await red_events.LavalinkEvents.lavalink_event_handler(audio, *args)
 
         lavalink.register_event_listener(red_handler)
-        if with_diagnostics:
-            await cog.cog_load()
+        await cog.cog_load()
         monkeypatch.setattr(client.node, 'get_node', Mock(return_value=SimpleNamespace(
             get_player=Mock(return_value=player))))
         before = asyncio.all_tasks()
@@ -180,11 +178,10 @@ def test_real_red_notification_and_recovery_run_once(monkeypatch, caplog, with_d
         player.stop.assert_not_awaited()
         player.disconnect.assert_not_awaited()
         cog.api.assert_not_awaited()
-        assert len(diagnostics(caplog)) == int(with_diagnostics)
+        assert len(diagnostics(caplog)) == 1
         # Notifications are output, not another input to Gene's diagnostics.
         assert not any(name == 'on_message' for name, _ in Gene.__cog_listeners__)
-        if with_diagnostics:
-            assert diagnostics(caplog)[0]['threshold_ms'] == 10000
-            await cog.cog_unload()
+        assert diagnostics(caplog)[0]['threshold_ms'] == 10000
+        await cog.cog_unload()
 
     asyncio.run(scenario())

@@ -97,9 +97,8 @@ unused because those services are masked.
 | Red integration and audio | `runtime.py`, `runtime_controls.py`, `runtime_audio.py`, `audio_resolver.py`, `audio_relay_server.py` |
 
 `fri_workspace_api.py` and the workspace stores serve the standalone controller only; Fri
-serves saved work from its own controller. See [Fri workspace](fri-foundation.md) and
-[Fri migration](fri-migration.md) for those specs. New companion behaviour
-belongs in the Fri repository.
+serves saved work from its own controller. New companion behaviour belongs in the Fri
+repository.
 
 ## The contract with Fri
 

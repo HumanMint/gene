@@ -491,74 +491,11 @@ closed. Lab controls still cannot operate FF music, and Red's own command checks
 
 ## Privacy
 
-Shared memory consists of explicit owner-approved facts and operational request/release records.
-Fri retains six exchanges per person and conversation for seven days, plus short personal notes for
-90 days. The notes are exact, validated self-disclosures for nickname, games, music, hobbies,
-conversation style, or projects (what the member is working on, building, maining or has been
-playing), with at most three separate entries per category. Each member has one server
-profile (up to fifteen notes) for what they told Fri in a channel everyone in the server can read;
-Fri decides that from Discord's permissions when it saves, and the profile appears in every
-conversation with that member in the server, including their DMs. Notes said in a DM, the private
-/fri panel, a restricted channel or a private thread stay in that conversation (up to ten each), as
-do all notes saved before member profiles. A projects note always stays in the conversation where
-it was said, even in a channel everyone can read; only the member's own Share server-wide in My
-memory moves one into their profile. Fri also sees the member's own latest two messages to it
-from other everyone-readable channels in the past twelve hours, without its replies there, since a
-reply can draw on a note that stays in its own conversation; private conversations never reach
-another conversation. A Fri that doesn't ask for profiles (an older release) gets only the current
-conversation's notes, as before, so its lists stay within the bounds it was built for, and none
-that was learned while another member's words were in view, since it can't carry their provenance
-into a reply. Users and
-guilds stay separate. The attention adapter additionally
-keeps a 15-minute, 30-message RAM buffer per configured channel and bounded recent-history
-summaries as described below; it does not import an unrestricted server archive.
-“fri what do you remember about me?” inspects the notes the current conversation can see; in a DM it
-lists every note Fri holds about the member, labelled by where it shows. “fri forget me”
-erases all that user's Fri notes and chat turns and disables retention; “fri remember me again”
-re-enables it. These controls run without inference and invalidate in-flight replies so deleted
-data cannot be written back. **Forget my chats** clears recent turns while retaining personal notes.
-Anonymous usage counts survive erasure. Personal notes are never shared with the development worker.
-**My memory** edits or removes an individual entry without inference; in a DM it covers every
-note, in any scope. An edited note keeps its place: the new wording shows wherever the note did, as
-the list labels it. A note learned while other members' words were in view keeps their provenance, like
-the turn that saved it, and goes when any of them erases or changes their privacy settings. A note
-saved before this, or learned from channel history, has no record of whose words were in view: it stays
-a conversation note, shown only where it was said, as before, and a profile note always has one. Rewording
-a note makes it the member's own words. Changes are revision-fenced, clear stale recent context and research receipts
-(every conversation in the server for a profile note), and prevent historical learning from restoring
-the removed disclosure: nothing the member said there before the change becomes a note, archive
-observation or channel summary, and a message or outside @mention sent before it but answered after
-keeps nothing (`/chat/turn` answers `kept: false`); `/agent/context` reports the member's latest edit as
-`removed_at`, so Fri's own short-lived channel caches drop what they said before it. Other
-excerpts of the same words (one containing the other) go with the note, under any category; for a
-profile note, wherever a single conversation kept them, and its removal covers older messages in every
-conversation of the server. A fresh disclosure afterwards still counts.
-**Member summary.** Fri also keeps one short summary per member (at most 500 characters) of what they
-talked about with it lately, beside the six recent exchanges, so a topic that fell out of them can be
-picked back up. It is the only model-written text about a member the controller stores, and Fri's model
-sees it labelled as Fri's own untrusted summary, never instructions. Fri builds it in its background
-loop with the internal summary model (`summary_model` / `summary_effort`, Luna at medium by default),
-only while background work and learning are on, at most once per member a day and 50 times a day in
-all, once the member's latest exchange is an hour old and at least two new ones are kept
-(`/agent/member-summary/claim`, then `/finish`). It reads only the member's own words in exchanges saved
-from channels everyone in the server could read, at their current privacy revision, never Fri's replies,
-DMs, the /fri panel or a restricted channel, plus the previous summary, and Fri drops any whose channel
-is no longer readable by everyone before the call. The finish is fenced: it keeps nothing if the member's
-revision or that of anyone those words drew on changed since the claim (409). The summary carries that
-provenance and goes when any of them erases or changes their privacy settings; the member's own
-revision change (forget me, memory off, Forget my chats, any note edit) removes it too. It expires 30
-days after its last refresh. Fri shows it to its model in DMs and in channels everyone can read, while
-every channel it came from still is, and never in another member's turn; replies built on it inherit
-its provenance. In a DM, "what do you remember" and My memory show it, and My memory edits or clears it
-(`/chat/memory/summary`, private conversations only), which, like a profile note edit, clears the
-member's saved chats across the server and moves their revision. Only a Fri that sends `summaries`
-gets it in `/chat/context` and `/chat/memory/notes`; the contract advertises `member-summaries`.
-The item-storage upgrade preserves existing IDs and dates in one SQLite savepoint. A rollback to
-the earlier single-note release needs its matching database backup, because that older writer
-expects a different uniqueness constraint. Retain the pre-release database backup with the code SHA.
-New commands can still hold a five-minute clarification and bounded execution receipts
-while personal memory is disabled; these operational records do not become personal notes.
-Owner **Saved context** controls remain the only way to add shared facts.
+What Fri remembers, for how long, and how members see and erase it is in
+[Fri's operations guide](https://github.com/HumanMint/fri/blob/main/docs/operations.md#member-profiles) and
+[its limits](https://github.com/HumanMint/fri/blob/main/docs/limits.md#notes-and-summaries).
+Saved chats are a member's last six exchanges per conversation, kept for seven days.
+
 `gene forgetme true` removes the caller's request text, chats, personal notes, links and approved facts from
 the active database, and cancels pending proposals. It cannot recall inputs already
 sent to a running job or delete Discord/GitHub records. Raw failed-job logs/worktrees
@@ -574,139 +511,9 @@ Keep at most 7 days of backups and failed-job diagnostics once the lab has stabi
 
 ## Fri attention and gradual learning
 
-### Conversation access to learning
-
-Fri can now select one bounded harness action during an ordinary conversation:
-`learning_overview`, `read_recent`, or `run_learning`. The model selects a structured
-request; trusted Python checks the actual Discord identity and audience, the controller
-checks owner identity for learning administration, and the final Sol reply uses the
-confirmed result. Learning actions use one action and two conversation model calls per turn. The
-only two-action path is a web lookup followed by one explicitly requested Gene command,
-using at most three conversation calls. Every call has a separate usage receipt.
-
-In a private owner conversation, ask “what have you learned about us?” for up to three
-recent learning reports and five current summaries, or “run a learning pass now” for
-one pass. Manual passes use the existing cursor, batch size, daily reserved scan budget,
-pause state and report-delivery gate. They may bypass the scheduled due time, but run
-at most once every five minutes and cannot replay an exhausted archive. Reports say
-“Conversation summary”; their contents remain untrusted evidence internally.
-
-“Have a look around” or “read recent chat in memba-chat” can read up to 20 recent text
-messages from one configured, non-NSFW channel the requester can currently read.
-Public replies can only retrieve their own channel; private replies can use another
-approved channel visible to the requester. Private threads are excluded. Bot messages
-and opted-out authors are skipped. Default history is at most seven days, with fri-chat
-additionally limited to messages after this agent was enabled. Explicit quoted archive
-search remains available separately; old Fri output is never startup personality data.
-These reads inspect text only, not meme images or attachments.
-
-Access and source privacy are checked again after inference. Lookup-derived replies
-are not persisted as chat turns or personal notes. Only a neutral action/channel receipt
-is kept alongside the request, so follow-ups can fetch fresh evidence without leaving
-copies of someone else's messages after source erasure. Learning reports and
-administrative details are only available through these actions to the owner privately.
-Questions about learning no longer go straight to the settings helper.
-
-Fri uses they/them. They answer pronoun questions briefly and can make a light correction
-in conversations they already participate in; this does not change attention/admission rules
-or cause them to interrupt unrelated messages. The compact voice foundation is
-defined by the separate Fri runtime. It uses a few contrasting tone examples rather
-than retaining a full style quiz in every prompt. Owner voice notes remain a separate, versioned preference;
-style examples never count as evidence of completed actions or bypass approval.
-
-Live chat requires an actual Discord `Message` or `Interaction` object at the
-harness boundary. The controller also requires matching author, channel and guild
-source metadata before saving a turn. Each new turn retains its event ID, display
-name at the time, and event timestamp; message sources include a Discord link.
-The current speaker's ID and current server display name are supplied explicitly.
-IDs distinguish members with identical nicknames; names provide natural addressing.
-Old records without source receipts are marked `legacy_unverified`, not silently
-promoted into verified quotations. Previous bot replies and style examples never
-prove a member said something. The voice should stay brief for casual check-ins
-and verify disputed attribution rather than arguing from uncertain memory.
+Fri's settings, channel lists and limits are in [Fri's limits](https://github.com/HumanMint/fri/blob/main/docs/limits.md).
 
 Never fake owner messages for a live smoke test: use Fri's isolated evaluator, `python -m fri.fri_eval`.
-
-### Daily public statuses
-
-Enable `status_enabled` through a versioned owner preview or an audited maintainer change.
-One `gpt-6-luna` / `low` task creates a daily batch of up to four short lines; the cached
-batch rotates every six hours without further inference. `status_model`, `status_effort`
-and `status_rotation_minutes` are visible and owner-adjustable. Generation is limited
-to one attempt per rolling 24 hours, including failures/restarts, and avoids the previous
-12 generated lines. Failures keep a cached/neutral line, with bounded gateway retries.
-Usage appears as "daily statuses." Invisibility or disabling status generation clears the
-activity and avoids source reads/inference. This never changes the online/invisible setting.
-
-Set `FRI_STATUS_CONTEXT_CHANNEL_IDS` in controller.env to the explicit read-only source
-allowlist, such as memba-chat and public-chat. Once per daily batch, read at most 20 human
-messages per channel from the past seven days, in at most two channels. Existing membership,
-opt-out, source permissions and NSFW checks apply and are rechecked after inference.
-Only canonical labels from a small game/music/meme vocabulary enter the model.
-Raw messages, identities, quotes, histories, owner voice notes and learning reports do not.
-Private memba-chat may inform broad topics only because the owner explicitly allowed it;
-the resulting public status must not expose its conversations. A quiet server gets generic
-FF flavor rather than a fabricated recent event. This vocabulary deliberately omits unknown
-new topics; expand it through normal maintainer review when useful.
-
-Giving Fri additional Discord read permissions does not expand their status-source,
-learning, reply, command or reaction allowlists. Status-context access has a separate
-privacy-only endpoint and grants no chat-write capability. The private
-`/data/rotating-status.json` stores only public lines, daily reservations and delivery state.
-It survives restart, and its reserved schedule must not be reset to force retries.
-
-Statuses use Discord's [custom activity state](https://docs.discord.com/developers/events/gateway-events#activity-object).
-The generator uses the existing subscription with [structured output](https://developers.openai.com/api/docs/guides/structured-outputs),
-local output validation, and no tools. No API key is needed. `fri-health.json` includes a
-status receipt; a sent gateway payload alone does not establish how every Discord client renders it.
-
-Set `FRI_CHANNEL_IDS` in both controller.env and fri.env to the explicit allowed
-channels. Set `FRI_HISTORY_CHANNEL_IDS` and `FRI_LEARNING_ROLE_ID` in controller.env.
-Set `FRI_CHAT_CHANNEL_ID` and `GENE_BOT_ID` in fri.env. Give Fri only the necessary
-View Channel, Read Message History, and Send Messages permissions in those channels.
-The application's Server Members Intent must be enabled for archive rotation's
-bounded roster reads. The runtime keeps Members/Presence gateway subscriptions off.
-Only current FF ADMEN IDs/nicknames enter rotation; historical author membership
-is rechecked with bounded individual member lookups before reading history.
-
-Fri's optional meme attention is separate from text learning and ambient help.
-Set `FRI_MEME_CHANNEL_IDS` in controller.env to explicitly approved text channels,
-then enable `meme_enabled` through the owner's versioned behavior settings or an
-audited maintainer change. Give Fri View Channel, Read Message History and Add
-Reactions on those channels. This does not expand ordinary chat, commands, history
-learning, or development scope. It requires no upstream Red changes.
-
-The default is a 30-minute check of up to 20 messages from the last 24 hours,
-inspecting at most two unseen eligible posts per pass and 24 per rolling day.
-Luna/medium receives the caption, up to two small still images, Fri's base voice
-and current owner voice preferences. No other members' histories or personal
-profiles enter this task. Its only choices are quiet or a bounded emoji palette.
-It first decides whether it enjoys the joke, then chooses a contextual callback
-(for example, 💩 for a poop punchline), without defaulting to laughter faces or
-reacting just because an object has a matching emoji.
-Quiet is normal; only a high-confidence matching joke can get a reaction, at most
-one per hour and four per rolling day. These are ceilings, never targets.
-`meme_model`, `meme_effort`, `meme_interval_minutes`, `meme_daily_checks`, and
-`meme_daily_reactions` are visible and owner-adjustable with the normal preview/Apply
-flow. Channels and permissions remain maintainer-only configuration.
-
-Only actual PNG/JPEG/WebP attachments or Discord-proxied still-image embeds are
-loaded, in memory, up to 4 MiB each. The [image input format](https://developers.openai.com/api/docs/guides/images-vision)
-uses the existing subscription OAuth connection; no separate API key is used.
-CDN requests have no auth headers and follow no redirects. GIFs, videos, spoilers,
-oversized files and external link-only posts are skipped, rather than judging a
-video from its thumbnail. Images/captions are untrusted evidence with no tools,
-commands, settings or approval powers. Current membership, opt-out, source edits,
-channel access and runtime settings are checked again before reacting.
-
-`/data/meme-attention.json` keeps private, atomic message-ID receipts and reserved
-budgets across restarts. A reserved or ambiguous send is never retried. It retains
-no captions, images, model observations or member profiles; old IDs expire after
-three days. Usage appears separately as "meme checks." The health file and owner
-DM context include actual check/image/reaction times, not invented observations.
-Other conversations only receive status for their own channel. A successful
-model check does not prove a Discord reaction was delivered; only a completed
-Discord call records `reacted`.
 
 For a second, chat-only testing room, set `FRI_TEST_GUILD_ID` and
 `FRI_TEST_CHANNEL_ID` in controller.env. Fri reads this scope from the controller.
@@ -719,82 +526,6 @@ still apply so the room tests the real personality. Lab is excluded from automat
 history learning, Gene error investigation, and feature/release requests. Owner
 settings remain in FF or owner DMs. Privacy opt-out is global for that user.
 The Fri health file includes Lab connection and view/send/history permission checks.
-
-Set `FRI_WEB_SEARCH_ENABLED=true` in controller.env to offer live public web lookup.
-It uses the same official subscription OAuth and the selected conversation model
-and effort, with `web_search` and `external_web_access: true`; no API key is needed.
-Fri chooses a lookup when current or uncertain public facts warrant it. A lookup
-receives only a short exact excerpt naming the public topic, plus the current UTC
-date. The excerpt comes from the current message, a pending web question, or, when
-the member asks to look again, one of their own earlier messages in that conversation
-that the controller still keeps as a saved exchange (not withdrawn, edited, or from
-before they last turned memory off; never in a mention's one-off invitation). The
-controller checks that source before the search. It receives no other Discord history,
-Fri's replies, other members' words, owner reports, saved facts, personal notes, or
-credentials. If none of those names the topic, Fri asks which one they mean. Private identifiers and local addresses
-are rejected. There is one lookup per reply, a 90-second deadline, and the stream
-stops after observing a fourth search/open operation. This bounds the local attempt,
-not a guaranteed provider billing limit; the subscription route has no supported
-`max_tool_calls` field. No tool runs at all for ordinary chat.
-
-Only a completed web call with provider citation annotations can produce a search
-receipt. Fri keeps up to two useful verified inline links, with no numbered source
-footer. The last three public research receipts (query, answer, up to eight source
-URLs, and checked time) stay in the requesting member’s conversation for 24 hours.
-A later source question can retrieve them without searching again. These are public
-evidence, never hidden reasoning. Sources are dated, and opt-out, clear, and erasure
-remove them and invalidate in-flight saves. Explicit source requests may show a
-bounded list; unusually long lists indicate how many links remain. Failures do not
-produce a searched answer. A webpage cannot authorize an action or a feature job.
-Live access allows fresh page retrieval, but search indexes, inaccessible sites, and
-page publication dates still affect freshness. Usage appears separately as
-`web_search`; the ordinary selection and reply calls remain `conversation` usage.
-See the official [live web access documentation](https://developers.openai.com/api/docs/guides/tools-web-search#live-internet-access)
-and [subscription route limitations](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations#responses-api-requirements).
-
-The rollout uses memba-chat and public-chat for retrospective learning, the existing
-fri-chat for fresh conversation, ff_beta for the workshop, and bot-commands for
-Gene error observation. Old fri-chat history is explicitly excluded from startup
-learning, even if accidentally added to the history list. No bot-authored messages
-enter background personal learning. Each pass examines at most 30 messages, seven
-days back, with a 360-message scan allowance per 24 hours from enablement. The
-first 24 hours use a 30-minute interval; later passes use six hours. These are
-owner-adjustable within validated bounds. Channels rotate each pass. Once the
-initial backward scan finishes, a separate forward cursor checks new messages in
-chronological batches. Full batches advance only through the newest examined
-message, so later posts remain queued for another pass. Empty/short successful
-scans return unused reservations. Failed passes preserve their cursor and reserved
-allowance. Cursors and the scan allowance survive restarts. Legacy completed
-cursors resume from enablement, bounded by the seven-day retention floor.
-
-A trusted maintainer can set a versioned temporary learning window with
-`AgentStore.start_learning_window(minutes=30, hours=24, version=..., actor=...)`.
-This uses the current settings revision, records an audit event, and makes the next
-pass immediately eligible. It does not reset history, quotas, or enablement time.
-During the window, the remaining daily scan allowance is spread across scheduled
-passes (still at most 30 messages per pass). Expiry automatically restores the
-normal cadence; an owner interval change also supersedes the temporary window.
-The active window is visible in settings, learning overviews and reports. This is
-a local maintainer operation, not a new Discord or model-controlled endpoint.
-`fri-health.json` separately reports heartbeat task state and last tick timestamps;
-a Discord connection alone does not establish that the learning loop is running.
-
-Every history pass queues a compact owner DM: who/channel, search term, outcome,
-brief findings, rotation progress and next check. Empty or previously checked
-results explicitly say there are no new notes. **Details** opens the full
-record in the same message, including date limits, exact saved disclosures,
-model/effort, measured usage and scan allowance. **Summary**, **Back**, and **Next**
-navigate without extra messages or attachments. The buttons survive restarts;
-only the configured owner with current server membership can open them.
-Presentation adds no model call. Old reports without summary metadata still
-open under Details, and cleared/expired reports explain that they are unavailable.
-No eligible source means no model call. An undelivered report pauses further
-history learning. A crashed claim reserves its original allowance and produces
-an interruption report rather than replaying indefinitely. Reports are retained
-until delivered and seven days old; detail buttons expire seven days after the
-pass. Privacy erasure deletes the report and its companion presentation metadata.
-Discord delivery can be repeated after a crash
-between sending and acknowledgement; the batch identifier makes this visible.
 
 ### Autonomous archive exploration
 
@@ -853,95 +584,12 @@ The separate Fri runtime defines this task's planning and summarization prompts.
 The owner can guide future exploration through versioned `learning_notes` previews
 without changing Fri's conversational voice or any authority boundary.
 
-Luna low decides whether new shared-channel activity warrants participation or
-investigation. Luna medium summarizes bounded source batches and suggests exact
-self-disclosed preferences. Sol High handles Fri's voice, owner setting proposals,
-archive answers, and read-only Gene error assessment. Background model/effort
-choices are visible and configurable. Usage is grouped by role, model and effort,
-including incomplete/failed attempts. API prices are not subscription quotas.
-
-Conversations receive recent context from their own channel only. An active
-exchange continues for two minutes without repeated invocation; short message
-bursts are grouped. Dedicated fri-chat receives natural conversation. DMs receive
-no public-channel buffer or summaries. Source text and summaries are always
-untrusted input. Background preferences require a valid source ID, role, exact
-first-person evidence, permitted category, and unchanged privacy revision. Older
-history cannot overwrite a more recent disclosure. Summaries expire after two
-days; personal notes use the established 90-day limit. Opt-out erases derived
-summaries and retained reports, clears the runtime buffer, and blocks in-flight
-memory resurrection. Already delivered Discord messages and backups are separate.
-
-An explicit request such as `fri search history in #fri-chat for "Minecraft"
-before 2025-01-01` checks at most 50 messages before that date and returns at most
-five matches with links. The requesting member must currently be able to view
-and read history in that configured channel. Old bot replies are source evidence
-only. Public results stay in their source channel; cross-channel lookups require a
-private DM. Archive search does not store personal notes or change Fri's personality.
-This is a bounded slice, not a claim to search the entire server archive.
-
-Members get eight DM/private-panel turns or twenty public turns per 30-minute
-window before a randomized 10-20 minute conversation cooldown. Allowances are
-persistent and shared across channels within each space. One prepared notice is
-sent; repeated pings do not cause model calls. This is not a Discord moderation
-timeout and does not affect Gene. The owner is exempt, and privacy controls work
-without inference even while a member is on cooldown.
-
-The owner can DM Fri `show settings`, `show usage`, `refresh models`, or describe
-an adjustment, such as `change learning to once an hour` or `change your voice to
-be less sarcastic`. Natural-language changes produce a concrete JSON preview and
-an owner-only Apply button, expiring after ten minutes. The controller checks
-identity, allowed keys, bounds, catalog membership, and the settings revision.
-Changes are audited; stale previews fail instead of overwriting newer changes.
-Voice, attention and learning notes affect only their respective tasks. Channels,
-permissions, identity, release policy, and execution access are not editable here.
-No new code release is needed for these narrow runtime preferences.
-
-Only errors actually authored by Gene can trigger automatic read-only investigation.
-Luna must select the error first, then Sol assesses its bounded text and controller
-status. With the owner-authorized repair policy enabled, a proposed repair may enter
-isolated verification. Otherwise it uses stored-request owner review. The controller
-still binds every release to an exact SHA. No shell or Docker credentials are exposed
-to Fri's conversation model.
-
-
 ### Reply checks
 
-Off by default. The owner turns them on through the normal settings preview
-(`reply_check_enabled`); `reply_check_private` adds DMs and private panel conversations,
-`reply_check_minutes` (10–720, default 30) and `reply_check_daily_pairs` (10–400, default 120)
-bound cost, and `reply_check_model`/`reply_check_effort` default to Luna/low. The controller
-advertises the `reply-checks` capability; Fri only runs checks against a controller that does.
-
-The controller offers Fri pairs from saved turns in the main server: Fri's verbatim reply, then the
-same member's next turn in that conversation within 15 minutes. Both turns must come after reply checks
-were last switched on (turning either `enabled` or `reply_check_enabled` back on moves that boundary and
-drops any batch claimed before it).
-Only conversations Fri may chat in right now qualify: a public conversation in a channel listed in
-`FRI_CHANNEL_IDS` (turns don't record a thread's parent, so threads under a configured channel are
-skipped) or, with `reply_check_private`, a private one while the workshop is configured. Reactions,
-breadcrumbs, unattributed turns and members whose privacy revision moved are never offered.
-Turns are walked in `(at, id)` order, so equal timestamps are neither skipped nor repeated. Each message
-is cut to 600 characters with Discord mentions, channel and role links, emoji ids, message links and long
-numbers replaced by neutral placeholders, and the offered pairs carry no member, channel or message
-identifiers. Fri claims a batch only once its background model slot is free.
-
-Fri's model returns only clear cases of a member being unhappy with the reply (a correction, a re-ask,
-an ignored request, a failed action, frustration aimed at Fri), as four labels from fixed lists:
-category, severity, topic and suggested fix. No model text is accepted or stored. The controller
-rereads both turns (matching id, time, member and conversation, so a reused id doesn't stand in) and
-applies the current settings and channel scope before keeping a finding: a pruned or erased turn,
-a privacy change since the claim, checks or `enabled` turned off, or private checks turned off for a
-private pair drops it. A privacy change also removes the member's pairs from a pending batch, and a
-batch Fri abandons is settled as interrupted by housekeeping after ten minutes. A failed batch is
-retried as the same batch twice, while newer turns wait, and is then skipped; a retry the allowance
-cuts short keeps the rest of the batch and its attempt count. Every model call counts
-against the daily allowance, retries included; nothing is refunded.
-
-Findings live 30 days in `fri_reply_findings` with the member and provenance revisions, so any
-privacy change by the member or anyone the pair drew on deletes them, and reads re-check the fence.
-Expiry runs with the controller health check, whether or not checks are on. The owner can ask Fri for
-a summary in DMs (“show reply checks”). Maintainers read the anonymized digest on the host without
-starting anything:
+What Fri checks, the settings and the limits are in
+[Fri's operations guide](https://github.com/HumanMint/fri/blob/main/docs/operations.md#reply-checks) and
+[its limits](https://github.com/HumanMint/fri/blob/main/docs/limits.md#reply-checks).
+Maintainers read the anonymized digest on the host without starting anything:
 
 ```bash
 sudo /srv/gene/venv/bin/python -m gene.fri_reply_checks export /srv/gene/data/controller/gene.sqlite3 7
@@ -1122,23 +770,10 @@ be reproduced safely are deliberately escalated rather than guessed at.
 
 ### Telling the reporter
 
-When a repair a member reported ships, the owner's deployed DM can offer **Tell reporter**.
-Pressing it sends one fixed reply to the member's report, in its channel or DM, with mentions
-off and no request text. The controller keeps a mark per job (`requester_notices`), so a
-second press, a restart or a redelivered DM never replies twice. A reply Discord refused can be
-tried again. One that may have posted (a timeout, a server error, a crash mid-send) is never
-retried. Only deployed jobs that repair intake recorded for a member's report qualify, including ones the
-owner finished after the automatic checks handed them over. Those now get the same status DMs
-(approved, deploying, deployed) as other requests, since they carry no intake approval. An erased report, a rollback
-deployed after the repair, any newer release now live, another release still going out, or an approved rollback
-of this release still waiting for the deployer refuses the reply: "fixed now" has to describe what's running. Fri claims the mark only after its Discord reads, right before the send,
-so the claim is the send-time check. Recording the outcome runs the same checks again, since one can land
-while the claim is on its way to Fri or while Fri sends (gene #47): a sent reply whose checks no longer hold
-is recorded as `invalidated`, with no message ID, and never tried again, since it may still be up. The
-answer names the recorded state and why (`requester-notice-recheck`), so Fri can act on it; an older Fri
-ignores it. A refused or unconfirmed reply is recorded as Fri saw it. Claiming and recording the outcome both carry the owner and
-this server, and the controller refuses either one for anyone else. A Fri older than that (a
-Fri-only rollback) sends only the lease on the outcome, which is still recorded.
+How Fri's **Tell reporter** button works is in
+[Fri's operations guide](https://github.com/HumanMint/fri/blob/main/docs/operations.md#when-gene-gets-fixed) and
+[its limits](https://github.com/HumanMint/fri/blob/main/docs/limits.md#telling-the-reporter).
+
 Older controllers lack the table and the `requester-notices` capability, and Fri then shows no
 button. A downgrade leaves the table in place, unread. An older controller that finds an `invalidated` mark
 refuses another claim for that job, as it does for an unconfirmed one.

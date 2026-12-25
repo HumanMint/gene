@@ -14,7 +14,6 @@ from gene.fri_memory import personal_note
 from gene.store import Store
 from tests.test_fri_conversation import assert_linear
 from tests.test_fri_memory_main_bound import (
-    BOUNDS,
     BREAKS,
     CHAINED_REPORTS,
     CLAIMS,
@@ -27,11 +26,8 @@ from tests.test_fri_memory_main_bound import (
     asided,
     keeps,
     leaks,
-    reference,
 )
 
-# Main now: #245 (#239), the same module at 117db20 and 07eefd8. This only ever refuses more than it.
-BOUND = {**BOUNDS, '117db20': reference('117db20')}
 NOTE = {'category': 'games', 'evidence': 'i like chess'}
 
 
@@ -129,12 +125,11 @@ def line_broken_reports(count, seed):
         yield category, evidence, text
 
 
-@pytest.mark.parametrize('sha', BOUND)
-def test_line_broken_reports_are_never_kept_where_a_bound_refuses_them(sha):
+def test_line_broken_reports_are_never_kept_where_a_bound_refuses_them():
     messages = list(asided(line_broken_reports(4000, 260), 260, SEPARATED_FACES, MODIFIED_HEDGES, BREAKS,
                            CHAINED_REPORTS))
     assert sum(keeps(personal_note, c, e, t) for c, e, t in messages) > 300
-    assert not leaks(messages, BOUND[sha])
+    assert not leaks(messages)
 
 
 def test_a_line_before_that_is_joined_once_whatever_runs_before_it():

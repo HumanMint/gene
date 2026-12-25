@@ -1,23 +1,12 @@
-"""Sol round 2 of #178: gene #172 and #173 only ever refuse more than main did (8aad087). And Sol round 1 of #189: gene
-#186 and #187 only ever refuse more than #178 did (8f0ac36). And gene #190 only ever refuses more than #189 did
-(7689069). And gene #198 only ever refuses more than #196 did (7e79220). And gene #201 only ever refuses more than
-#200 and #204 did (50008b5). And gene #207 and #201's item 4 only ever refuse more than #205 did (b1d4b88). And gene
-#212's items 1-3 only ever refuse more than #211 did (ba5a0a6, the same validator as 1d59371), with no exemption: its
-item 4 stays open (Sol round 1 of #217). And gene #221's F1 and F2 only ever refuse more than #217 did (7914787),
-with no exemption. And gene #226's items 2 and 3 only ever refuse more than #225 did (a5bdada), with no exemption.
-And gene #231 only ever refuses more than #229 did (3bddd69), with no exemption. And gene #236 only ever refuses more
-than #235 did (dd7441e, main with #235), with no exemption.
-Each validator, kept verbatim beside this test as a reference, must keep every note this one keeps: for the reviewed
-repros, and for generated and fuzzed messages, with and without emoji, symbols, invisible characters and apostrophes
-spelled other ways."""
+"""Gene's note rules only ever refuse more than main's did (117db20, gene #245). That validator, kept verbatim beside
+this test as a reference, must keep every note this one keeps: for the reviewed repros, and for generated and fuzzed
+messages, with and without emoji, symbols, invisible characters and apostrophes spelled other ways."""
 import functools
 import importlib.util
 import itertools
 import random
 import re
 from pathlib import Path
-
-import pytest
 
 from gene.fri_memory import personal_note
 
@@ -31,36 +20,18 @@ def reference(sha):
     return module.personal_note
 
 
-MAIN = reference('8aad087')  # Before #178.
-CURRENT = reference('8f0ac36')  # #178, before #189.
-PREVIOUS = reference('7689069')  # #189, before #190.
-LATEST = reference('7e79220')  # #196 (#190), before #198 and #199.
-NEWEST = reference('50008b5')  # #200 (#198, #199) and #204 (#203), before #201.
-STACKED = reference('b1d4b88')  # #205 (#201), before #207.
-ASIDED = reference('ba5a0a6')  # #211 (#207, #201 item 4), before #212.
-HEDGED = reference('7914787')  # #217 (#212 items 1-3), before #221.
-MODIFIED = reference('a5bdada')  # #225 (#221 F1, F2), before #226.
-BRIDGED = reference('3bddd69')  # #229 (#226 items 2, 3), before #231.
-REJOINED = reference('dd7441e')  # #235 (#231 items 1, 3), before #236.
-# Main now: #238 (#236), and the same module at 571fb78. #245 only ever refuses more than it (Sol round 2 of #245).
-WIDENED = reference('2cdaffc')
-# Main now: #245 (#239), the same module at e9adf67. #254 only ever refuses more than it (Sol round 1 of #259: an
-# object exemption reopened reports).
 PASSIVE = reference('117db20')
-BOUNDS = {'8aad087': MAIN, '8f0ac36': CURRENT, '7689069': PREVIOUS, '7e79220': LATEST, '50008b5': NEWEST,
-          'b1d4b88': STACKED, 'ba5a0a6': ASIDED, '7914787': HEDGED, 'a5bdada': MODIFIED, '3bddd69': BRIDGED,
-          'dd7441e': REJOINED, '2cdaffc': WIDENED, '117db20': PASSIVE}
 CLAIMS = [('games', 'i like chess'), ('nickname', 'call me dan'), ('nickname', 'my nickname is dan'),
           ('music', 'my fav band is slowdive'), ('projects', 'im building a mod'), ('nickname', 'call me comet')]
 
 
-# Every bound reads the same messages: this module's answers are worked out once, not once per bound.
+# The tests ask about the same messages more than once: each answer is worked out once.
 @functools.lru_cache(maxsize=2**16)
 def keeps(validator, category, evidence, text):
     return validator({'category': category, 'evidence': evidence}, text) is not None
 
 
-def leaks(messages, bound=MAIN):
+def leaks(messages, bound=PASSIVE):
     """Each (category, evidence, text) this module keeps and the bound refuses."""
     return [(category, evidence, text) for category, evidence, text in messages
             if keeps(personal_note, category, evidence, text) and not keeps(bound, category, evidence, text)]
@@ -128,11 +99,10 @@ REVIEWED = [
 ]
 
 
-@pytest.mark.parametrize('sha', BOUNDS)
-def test_no_reviewed_repro_is_kept_where_a_bound_refuses_it(sha):
+def test_no_reviewed_repro_is_kept_where_a_bound_refuses_it():
     messages = [(category, evidence, text) for text in REVIEWED for category, evidence in CLAIMS if evidence in text]
     assert len(messages) == len(REVIEWED)
-    assert not leaks(messages, BOUNDS[sha])
+    assert not leaks(messages)
 
 
 SUBJECTS = ['', 'i ', 'we ', 'my mom ', 'jo ', 'she ', 'they ', 'people ', 'you ', 'ya ', 'u ', 'fri ', 'bro ', 'May ',
@@ -220,33 +190,29 @@ def condition_lines(count, seed):
         yield 'nickname', evidence, '\n'.join(lines) + ending + rng.choice(['', 'please ', 'pls ', 'and ']) + evidence
 
 
-@pytest.mark.parametrize('sha', BOUNDS)
-def test_generated_condition_lines_are_never_kept_where_a_bound_refuses_them(sha):
+def test_generated_condition_lines_are_never_kept_where_a_bound_refuses_them():
     messages = list(condition_lines(20000, 186))
-    assert sum(keeps(BOUNDS[sha], c, e, t) for c, e, t in messages) > 2000  # Many kept.
-    assert not leaks(messages, BOUNDS[sha])
+    assert sum(keeps(PASSIVE, c, e, t) for c, e, t in messages) > 2000  # Many kept.
+    assert not leaks(messages)
 
 
-@pytest.mark.parametrize('sha', BOUNDS)
-def test_generated_reports_and_conditions_are_never_kept_where_a_bound_refuses_them(sha):
+def test_generated_reports_and_conditions_are_never_kept_where_a_bound_refuses_them():
     messages = list(generated(20000, 172))
-    assert sum(not keeps(BOUNDS[sha], c, e, t) for c, e, t in messages) > 5000  # Many refused.
-    assert not leaks(messages, BOUNDS[sha])
+    assert sum(not keeps(PASSIVE, c, e, t) for c, e, t in messages) > 5000  # Many refused.
+    assert not leaks(messages)
 
 
-@pytest.mark.parametrize('sha', BOUNDS)
-def test_generated_attributions_past_a_noun_or_activity_are_never_kept_where_a_bound_refuses_them(sha):
+def test_generated_attributions_past_a_noun_or_activity_are_never_kept_where_a_bound_refuses_them():
     messages = list(attributions(20000, 189))
     # Many kept, by #189 too (836), which refuses most of these attributions already.
-    assert sum(keeps(BOUNDS[sha], c, e, t) for c, e, t in messages) > 500
-    assert not leaks(messages, BOUNDS[sha])
+    assert sum(keeps(PASSIVE, c, e, t) for c, e, t in messages) > 500
+    assert not leaks(messages)
 
 
-@pytest.mark.parametrize('sha', BOUNDS)
-def test_fuzzed_messages_are_never_kept_where_a_bound_refuses_them(sha):
+def test_fuzzed_messages_are_never_kept_where_a_bound_refuses_them():
     messages = list(fuzzed(20000, 173))
     assert sum(keeps(personal_note, c, e, t) for c, e, t in messages) > 1000
-    assert not leaks(messages, BOUNDS[sha])
+    assert not leaks(messages)
 
 
 SPRINKLES = ['\U0001F602', '\u2764\uFE0F', '\U0001F468\u200D\U0001F469\u200D\U0001F467', '<:kek:123456789012345678>',
@@ -275,13 +241,12 @@ def sprinkled(messages, seed):
         yield category, evidence, scatter(head) + evidence + scatter(tail)
 
 
-@pytest.mark.parametrize('sha', BOUNDS)
-def test_messages_with_emoji_and_other_apostrophes_are_never_kept_where_a_bound_refuses_them(sha):
+def test_messages_with_emoji_and_other_apostrophes_are_never_kept_where_a_bound_refuses_them():
     messages = list(sprinkled(itertools.chain(generated(8000, 190), condition_lines(8000, 1900),
                                               attributions(4000, 19000), fuzzed(8000, 190000)), 190))
     assert sum(keeps(personal_note, c, e, t) for c, e, t in messages) > 2000
-    assert sum(keeps(BOUNDS[sha], c, e, t) for c, e, t in messages) > 2000
-    assert not leaks(messages, BOUNDS[sha])
+    assert sum(keeps(PASSIVE, c, e, t) for c, e, t in messages) > 2000
+    assert not leaks(messages)
 
 
 # gene #207's shapes: obfuscations stacked in one place. What shows nothing inside a face or a keycap, keycaps inside a
@@ -315,13 +280,12 @@ def stacked(messages, seed):
         yield category, evidence, stack(text[:at]) + evidence + stack(text[at + len(evidence):])
 
 
-@pytest.mark.parametrize('sha', BOUNDS)
-def test_messages_with_stacked_obfuscations_are_never_kept_where_a_bound_refuses_them(sha):
+def test_messages_with_stacked_obfuscations_are_never_kept_where_a_bound_refuses_them():
     messages = list(stacked(itertools.chain(generated(6000, 207), condition_lines(6000, 2070),
                                             fuzzed(6000, 20700)), 207))
     assert sum(keeps(personal_note, c, e, t) for c, e, t in messages) > 1500
-    assert sum(not keeps(BOUNDS[sha], c, e, t) for c, e, t in messages) > 5000
-    assert not leaks(messages, BOUNDS[sha])
+    assert sum(not keeps(PASSIVE, c, e, t) for c, e, t in messages) > 5000
+    assert not leaks(messages)
 
 
 # gene #212's shapes: slash faces with a nose, a trailing bracket or a backslash, attached or alone, with a space inside;
@@ -371,13 +335,12 @@ def asided(messages, seed, faces=None, hedges=None, breaks=None, rests=None):
         yield category, evidence, stack(text[:at]) + evidence + stack(text[at + len(evidence):])
 
 
-@pytest.mark.parametrize('sha', BOUNDS)
-def test_messages_with_212s_shapes_are_never_kept_where_a_bound_refuses_them(sha):
+def test_messages_with_212s_shapes_are_never_kept_where_a_bound_refuses_them():
     messages = list(asided(itertools.chain(generated(6000, 212), condition_lines(6000, 2120),
                                            fuzzed(6000, 21200)), 212))
     assert sum(keeps(personal_note, c, e, t) for c, e, t in messages) > 1500
-    assert sum(not keeps(BOUNDS[sha], c, e, t) for c, e, t in messages) > 5000
-    assert not leaks(messages, BOUNDS[sha])
+    assert sum(not keeps(PASSIVE, c, e, t) for c, e, t in messages) > 5000
+    assert not leaks(messages)
 
 
 # gene #221's shapes: slash faces with horizontal whitespace around the nose or the slash (F2), and hedges past
@@ -388,13 +351,12 @@ MODIFIED_HEDGES = ['i probably think', 'i definitely believe', 'i firmly believe
                    'i genuinely guess', 'i believe', 'i guess']
 
 
-@pytest.mark.parametrize('sha', BOUNDS)
-def test_messages_with_221s_shapes_are_never_kept_where_a_bound_refuses_them(sha):
+def test_messages_with_221s_shapes_are_never_kept_where_a_bound_refuses_them():
     messages = list(asided(itertools.chain(generated(6000, 221), condition_lines(6000, 2210), fuzzed(6000, 22100)),
                            221, SPACED_FACES, MODIFIED_HEDGES))
     assert sum(keeps(personal_note, c, e, t) for c, e, t in messages) > 1500
-    assert sum(not keeps(BOUNDS[sha], c, e, t) for c, e, t in messages) > 5000
-    assert not leaks(messages, BOUNDS[sha])
+    assert sum(not keeps(PASSIVE, c, e, t) for c, e, t in messages) > 5000
+    assert not leaks(messages)
 
 
 # gene #226's shapes: slash faces with a Unicode space separator inside (item 2), and a line break after a face,
@@ -404,13 +366,12 @@ SEPARATED_FACES = [':-' + chr(0xA0) + '/', ':' + chr(0x2009) + '/', ':' + chr(0x
 BREAKS = ['\n', '\r\n', ' \n ', '\n\n', chr(0xA0), chr(0x2028), ' ']
 
 
-@pytest.mark.parametrize('sha', BOUNDS)
-def test_messages_with_226s_shapes_are_never_kept_where_a_bound_refuses_them(sha):
+def test_messages_with_226s_shapes_are_never_kept_where_a_bound_refuses_them():
     messages = list(asided(itertools.chain(generated(6000, 226), condition_lines(6000, 2260), fuzzed(6000, 22600)),
                            226, SEPARATED_FACES, MODIFIED_HEDGES, BREAKS))
     assert sum(keeps(personal_note, c, e, t) for c, e, t in messages) > 1500
-    assert sum(not keeps(BOUNDS[sha], c, e, t) for c, e, t in messages) > 5000
-    assert not leaks(messages, BOUNDS[sha])
+    assert sum(not keeps(PASSIVE, c, e, t) for c, e, t in messages) > 5000
+    assert not leaks(messages)
 
 
 # gene #231's shapes: a line break inside the report itself, between an auxiliary or a modifier and its verb, after a
@@ -426,22 +387,20 @@ CHAINED_REPORTS = ['would\nhave\nsaid', 'would\noften\nsay', 'has been\nsaying',
                    'whispered', 'pointed out', 'is always\nexplaining', 'would say', 'would\nsometimes\nsay']
 
 
-@pytest.mark.parametrize('sha', BOUNDS)
-def test_messages_with_236s_shapes_are_never_kept_where_a_bound_refuses_them(sha):
+def test_messages_with_236s_shapes_are_never_kept_where_a_bound_refuses_them():
     messages = list(asided(itertools.chain(generated(6000, 236), condition_lines(6000, 2360), fuzzed(6000, 23600)),
                            236, SEPARATED_FACES, MODIFIED_HEDGES, BREAKS, CHAINED_REPORTS))
     assert sum(keeps(personal_note, c, e, t) for c, e, t in messages) > 1500
-    assert sum(not keeps(BOUNDS[sha], c, e, t) for c, e, t in messages) > 5000
-    assert not leaks(messages, BOUNDS[sha])
+    assert sum(not keeps(PASSIVE, c, e, t) for c, e, t in messages) > 5000
+    assert not leaks(messages)
 
 
-@pytest.mark.parametrize('sha', BOUNDS)
-def test_messages_with_231s_shapes_are_never_kept_where_a_bound_refuses_them(sha):
+def test_messages_with_231s_shapes_are_never_kept_where_a_bound_refuses_them():
     messages = list(asided(itertools.chain(generated(6000, 231), condition_lines(6000, 2310), fuzzed(6000, 23100)),
                            231, SEPARATED_FACES, MODIFIED_HEDGES, BREAKS, BROKEN_REPORTS))
     assert sum(keeps(personal_note, c, e, t) for c, e, t in messages) > 1500
-    assert sum(not keeps(BOUNDS[sha], c, e, t) for c, e, t in messages) > 5000
-    assert not leaks(messages, BOUNDS[sha])
+    assert sum(not keeps(PASSIVE, c, e, t) for c, e, t in messages) > 5000
+    assert not leaks(messages)
 
 
 
@@ -494,13 +453,12 @@ def passive_and_object_reports(count, seed):
         yield category, evidence, text
 
 
-@pytest.mark.parametrize('sha', BOUNDS)
-def test_messages_with_239s_and_242s_shapes_are_never_kept_where_a_bound_refuses_them(sha):
+def test_messages_with_239s_and_242s_shapes_are_never_kept_where_a_bound_refuses_them():
     messages = list(asided(passive_and_object_reports(18000, 239), 239, SEPARATED_FACES, MODIFIED_HEDGES, BREAKS,
                            CHAINED_REPORTS))
     assert sum(keeps(personal_note, c, e, t) for c, e, t in messages) > 1500
-    assert sum(not keeps(BOUNDS[sha], c, e, t) for c, e, t in messages) > 5000
-    assert not leaks(messages, BOUNDS[sha])
+    assert sum(not keeps(PASSIVE, c, e, t) for c, e, t in messages) > 5000
+    assert not leaks(messages)
 
 
 # gene #254 items 1 and 2's shapes: a report heard with something after it ("i hear birds, …"), and a passive verb with
@@ -528,11 +486,10 @@ def perceptions(count, seed):
                  ' on monday', ' from my mom', ' about it', ' lol', ' the', ' last week', ' secondhand'])
 
 
-@pytest.mark.parametrize('sha', BOUNDS)
-def test_messages_with_254s_objects_are_never_kept_where_a_bound_refuses_them(sha):
+def test_messages_with_254s_objects_are_never_kept_where_a_bound_refuses_them():
     messages = list(asided(perceptions(6000, 254), 254, SEPARATED_FACES, MODIFIED_HEDGES, BREAKS, CHAINED_REPORTS))
     assert sum(keeps(personal_note, c, e, t) for c, e, t in messages) > 200
-    assert not leaks(messages, BOUNDS[sha])
+    assert not leaks(messages)
 
 # Sol round 2 of #259 (R2-B1): evidence holding a passive verb or a report heard of its own, with what may follow it in
 # the message. CLAIMS hold none, and main's passive reading reads one in the evidence alone, so the two differ and main
@@ -556,108 +513,27 @@ def evidence_with_verbs(count, seed):
                                    rng.choice(VERB_TAILS) + rng.choice(['', '.', '\nlol', ' haha', ', i like chess']))
 
 
-@pytest.mark.parametrize('sha', BOUNDS)
-def test_evidence_with_a_verb_of_its_own_is_never_kept_where_a_bound_refuses_it(sha):
+def test_evidence_with_a_verb_of_its_own_is_never_kept_where_a_bound_refuses_it():
     messages = list(asided(evidence_with_verbs(4000, 259), 259, SEPARATED_FACES, MODIFIED_HEDGES, BREAKS,
                            CHAINED_REPORTS))
-    assert sum(not keeps(BOUNDS[sha], c, e, t) for c, e, t in messages) > 500
-    assert not leaks(messages, BOUNDS[sha])
+    assert sum(not keeps(PASSIVE, c, e, t) for c, e, t in messages) > 500
+    assert not leaks(messages)
 
 
 def test_the_bound_is_a_real_check():
-    """A validator that keeps what a bound refuses fails it: neither reference is this module under another name."""
-    assert MAIN is not personal_note and MAIN({'category': 'games', 'evidence': 'i like chess'},
-                                              'i was saying earlier, i like chess') is None
-    assert CURRENT is not personal_note and CURRENT is not MAIN
-    assert CURRENT({'category': 'games', 'evidence': 'i like chess'}, 'my writing is messy, i like chess') is None
-    assert MAIN({'category': 'games', 'evidence': 'i like chess'}, 'my writing is messy, i like chess') is not None
-    assert PREVIOUS is not personal_note and PREVIOUS not in (MAIN, CURRENT)
-    hidden = 'i like chess, my mom \U0001F602 would say'
-    assert PREVIOUS({'category': 'games', 'evidence': 'i like chess'}, hidden) is not None
-    assert personal_note({'category': 'games', 'evidence': 'i like chess'}, hidden) is None
-    assert LATEST is not personal_note and LATEST not in (MAIN, CURRENT, PREVIOUS)
-    for hidden in ('i like chess, my mom :) would say', 'i like chess, my mom would sa\U0001F602y',
-                   'i like chess, my mom \U0000200B would say'):
-        assert LATEST({'category': 'games', 'evidence': 'i like chess'}, hidden) is not None
-        assert personal_note({'category': 'games', 'evidence': 'i like chess'}, hidden) is None
-    assert NEWEST is not personal_note and NEWEST not in (MAIN, CURRENT, PREVIOUS, LATEST)
-    for hidden in ('i like chess, my mom would sa1\uFE0F\u20E3y', 'i like chess y\u200B\u2018all say',
-                   'i like chess, my mom:P) would say', 'i like chess, my mom:P] would say'):
-        assert NEWEST({'category': 'games', 'evidence': 'i like chess'}, hidden) is not None
-        assert personal_note({'category': 'games', 'evidence': 'i like chess'}, hidden) is None
-    assert STACKED is not personal_note and STACKED not in (MAIN, CURRENT, PREVIOUS, LATEST, NEWEST)
-    for category, evidence, hidden in (
-            ('games', 'i like chess', 'i like chess, my mom:\U0000200BP] would say'),
-            ('games', 'i like chess', 'i like chess, my mom would sa1\U0000FE0F\U0000200B\U000020E3y'),
-            ('games', 'i like chess', 'i like chess, my mom:/ would say'),
-            ('nickname', 'call me dan', 'don1\U0000FE0F\U000020E3\U000002BC1\U0000FE0F\U000020E3t ever please call me dan'),
-            ('nickname', 'call me dan', 'if i win ;P i guess\nplease call me dan')):
-        assert STACKED({'category': category, 'evidence': evidence}, hidden) is not None
-        assert personal_note({'category': category, 'evidence': evidence}, hidden) is None
-    assert ASIDED is not personal_note and ASIDED not in (MAIN, CURRENT, PREVIOUS, LATEST, NEWEST, STACKED)
-    for category, evidence, hidden in (
-            ('games', 'i like chess', 'i like chess, my mom:^/ would say'),
-            ('games', 'i like chess', 'i like chess, my mom:\\ would say'),
-            ('nickname', 'call me dan', 'if i win ;P i believe\nplease call me dan'),
-            ('games', 'i like chess', 'i like chess, my mom:\U0001BCA0P] would say')):
-        assert ASIDED({'category': category, 'evidence': evidence}, hidden) is not None
-        assert personal_note({'category': category, 'evidence': evidence}, hidden) is None
-    for category, evidence, hidden in (  # Pre-existing in #211, found in Sol round 1 of #217 (B5-B7).
-            ('games', 'i like chess', 'i like chess, my mom :-\\ would say'),
-            ('games', 'i like chess', 'i like chess, my mom:/ ) would say'),
-            ('games', 'i like chess', 'i like chess, my mom:~/ would say'),
-            ('nickname', 'call me dan', 'if i win ;P i absolutely believe\nplease call me dan'),
-            ('games', 'i like chess', 'i like chess, my mom would' + chr(0xFFF9) + 'say'),
-            ('games', 'i like chess', 'i like chess, my mom would sa' + chr(0xFFFA) + 'y')):
-        assert ASIDED({'category': category, 'evidence': evidence}, hidden) is not None
-        assert personal_note({'category': category, 'evidence': evidence}, hidden) is None
-    assert HEDGED is not personal_note and HEDGED not in (MAIN, CURRENT, PREVIOUS, LATEST, NEWEST, STACKED, ASIDED)
-    for category, evidence, hidden in (  # Pre-existing in #217, found in Sol round 2 of #217 (gene #221 F1, F2).
-            ('nickname', 'call me dan', 'if i win ;P i probably think\nplease call me dan'),
-            ('nickname', 'call me dan', 'if i win ;P i definitely believe\nplease call me dan'),
-            ('nickname', 'call me dan', 'if i win ;P i firmly believe\nplease call me dan'),
-            ('nickname', 'call me dan', 'if i win ;P i seriously think\nplease call me dan'),
-            ('games', 'i like chess', 'i like chess, my mom :- / would say'),
-            ('games', 'i like chess', 'i like chess, my mom : / would say')):
-        assert HEDGED({'category': category, 'evidence': evidence}, hidden) is not None
-        assert personal_note({'category': category, 'evidence': evidence}, hidden) is None
-    assert MODIFIED is not personal_note and MODIFIED not in (MAIN, CURRENT, PREVIOUS, LATEST, NEWEST, STACKED, ASIDED,
-                                                              HEDGED)
-    for category, evidence, hidden in (  # Pre-existing in #225, found in Sol round 1 of #225 (gene #226 items 2, 3).
-            ('games', 'i like chess', 'i like chess, my mom :-' + chr(0xA0) + '/ would say'),
-            ('games', 'i like chess', 'i like chess, my mom :' + chr(0x3000) + '/ would say'),
-            ('nickname', 'call me dan', 'if i win ;P\ni probably think\nplease call me dan'),
-            ('games', 'i like chess', 'i like chess, my mom :- /\nwould say'),
-            ('games', 'i like chess', 'i like chess, my mom\n:- / would say'),
-            ('games', 'i like chess', 'i like chess, my mom :-\n/ would say')):
-        assert MODIFIED({'category': category, 'evidence': evidence}, hidden) is not None
-        assert personal_note({'category': category, 'evidence': evidence}, hidden) is None
-    assert BRIDGED is not personal_note and BRIDGED not in (MAIN, CURRENT, PREVIOUS, LATEST, NEWEST, STACKED, ASIDED,
-                                                            HEDGED, MODIFIED)
-    for hidden in ('i like chess, my mom :- /\nwould\nsay', 'i like chess, my mom :- /\r\nwould\r\nsay',  # gene #231.
-                   'i like chess, my mom would\nsay', 'i like chess, my mom :- /\ndid\ntell me'):
-        assert BRIDGED({'category': 'games', 'evidence': 'i like chess'}, hidden) is not None
-        assert personal_note({'category': 'games', 'evidence': 'i like chess'}, hidden) is None
-    assert REJOINED is not personal_note and REJOINED not in (MAIN, CURRENT, PREVIOUS, LATEST, NEWEST, STACKED, ASIDED,
-                                                              HEDGED, MODIFIED, BRIDGED)
-    for hidden in ('i like chess, my mom would\nhave\nsaid', 'i like chess, my mom would\noften\nsay',  # gene #236.
-                   'i like chess, my mom would announce', 'i like chess, my mom explained'):
-        assert REJOINED({'category': 'games', 'evidence': 'i like chess'}, hidden) is not None
-        assert personal_note({'category': 'games', 'evidence': 'i like chess'}, hidden) is None
-    assert list(itertools.islice(generated(5, 1), 5)) == list(itertools.islice(generated(5, 1), 5))
+    """The bound is not this module under another name: it refuses a report, and keeps one this module refuses."""
+    note = {'category': 'games', 'evidence': 'i like chess'}
+    assert PASSIVE(note, 'i like chess, my mom would say') is None
+    assert PASSIVE(note, 'i was told\nthat i like chess') is not None
+    assert personal_note(note, 'i was told\nthat i like chess') is None
 
 
 def test_every_name_mains_validator_has_keeps_its_value():
     """gene #226: a new reading's names never shadow one main's rules read (a regex string named CONTINUES once
     replaced the condition lines' continuation words, and kept what main refused). Every constant and pattern of main's
-    module (dd7441e, gene #236) is the same here; only functions differ."""
+    module (117db20, gene #245) is the same here; only functions differ."""
     import gene.fri_memory as current
-    spec = importlib.util.spec_from_file_location('gene._fri_memory_names', Path(__file__).with_name(
-        'reference_fri_memory_dd7441e.py'))
-    main = importlib.util.module_from_spec(spec)
-    main.__package__ = 'gene'
-    spec.loader.exec_module(main)
-    for name, value in vars(main).items():
+    for name, value in PASSIVE.__globals__.items():
         if name.startswith('__') or callable(value) and not hasattr(value, 'pattern'):
             continue
         mine = getattr(current, name)

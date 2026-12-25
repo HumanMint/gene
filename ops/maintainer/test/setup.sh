@@ -8,8 +8,9 @@ REPO=$(cd "$H/../../.." && pwd)
 R=$BATCH_ROOT FR=$BATCH_FRI_ROOT
 rm -rf "$MOCK"; mkdir -p "$MOCK"; chmod 755 "$MOCK"
 mkdir -p "$R"/{secrets,data/controller,data/red,data/fri,source/ops,source/src,releases/"$OLD_G"/cogs,backups,venv/bin} "$FR/backups" "$MOCK/docker"
-# The live release's own manifests, so stage compares the candidate's with what is really installed (gene #116).
-git -C "$REPO" archive "$OLD_G" pyproject.toml uv.lock | tar -x -C "$R/source"
+# The live release's own code and manifests, so the script's embedded steps run what is installed until gene switches
+# the source, and stage compares the candidate's with what is really there (gene #116).
+git -C "$REPO" archive "$OLD_G" src pyproject.toml uv.lock | tar -x -C "$R/source"
 git -C "$REPO" archive "$OLD_G" ops/compose.yml ops/fri-compose.yml ops/gene-worker.service ops/gene-deployer.service | tar -x -C "$R/source"
 echo old > "$R/source/src/marker"
 [[ $OLD_SOURCE == unmarked ]] || echo "$OLD_SOURCE" > "$R/source/.release-sha"
@@ -43,7 +44,8 @@ ids = {'gene-runtime:'+old_g: 'sha256:oldruntime', 'gene-worker:'+old_g: 'sha256
        'gene-runtime:'+'1'*40: 'sha256:staleruntime', 'gene-worker:'+'1'*40: 'sha256:staleworker',
        'fri-runtime:'+'2'*40: 'sha256:stalefri', 'fri-runtime:'+'3'*40: 'sha256:usedfri', 'gene-runtime:bootstrap': 'sha256:bootstrap'}
 images = {tag: {'id': i, 'label': tag.split(':')[1], 'size': 1000} for tag, i in ids.items()}
-containers = {'gene-controller-1': {'image': 'sha256:oldruntime', 'running': separate, 'health': 'healthy'},
+# On an embedded host the old controller's stopped container is from the release that moved it.
+containers = {'gene-controller-1': {'image': 'sha256:oldruntime' if separate else 'sha256:cutover', 'running': separate, 'health': 'healthy'},
               'gene-red-1': {'image': 'sha256:oldruntime', 'running': True, 'health': 'healthy', 'red_embedded': not separate},
               'fri-runtime-1': {'image': 'sha256:oldfri', 'running': True, 'health': 'healthy', 'embedded': not separate},
               'fri-legacy-1': {'image': 'sha256:usedfri', 'running': False, 'health': 'unhealthy'}}
@@ -53,7 +55,7 @@ json.dump({'images': images, 'containers': containers}, open(M+'/docker.json', '
 PY
 printf 'gene-worker\ngene-deployer\n' > "$MOCK/units"
 if [[ ${MOCK_W5:-} == 1 ]]; then  # A Fri install the real FriRelease accepts, masked units, the overlays and the private input
-  mkdir -p "$R/data/fri-auth"; cp "$REPO/ops/fri-embedded.yml" "$REPO/ops/red-embedded.yml" "$R/source/ops/"
+  mkdir -p "$R/data/fri-auth"; git -C "$REPO" archive "$OLD_G" ops/fri-embedded.yml ops/red-embedded.yml | tar -x -C "$R/source"
   touch "$MOCK/masked"; : > "$MOCK/units"
   echo FRI_WEB_SEARCH_ENABLED=true >> "$R/secrets/controller.env"
   grep '^GENE_RUNTIME_TOKEN=' "$R/secrets/controller.env" > "$R/secrets/runtime.env"
@@ -101,13 +103,14 @@ else
     'from fri.state.api import create_app; from fri.state.embed import settings_from_env; create_app(settings_from_env())')
 fi
 as_owner=(setpriv --reuid=10001 --regid=10001 --clear-groups env -i PATH=/usr/bin:/bin PYTHONDONTWRITEBYTECODE=1
-  GENE_DB="$R/data/controller/gene.sqlite3" OLD_G="$OLD_G" OLD_F="$OLD_F")
+  GENE_DB="$R/data/controller/gene.sqlite3" OLD_G="$OLD_G" OLD_F="$OLD_F" MOCK_SEPARATE="${MOCK_SEPARATE:-}")
 "${as_owner[@]}" "${controller[@]}"
 "${as_owner[@]}" "$GENE_PY" -c '
 import os, sqlite3
 with sqlite3.connect(os.environ["GENE_DB"]) as db:
     db.execute("UPDATE settings SET value=? WHERE key=\"active_sha\"", (os.environ["OLD_G"],))
     db.execute("UPDATE settings SET value=? WHERE key=\"previous_sha\"", ("1520659"+"0"*33,))
-    db.execute("UPDATE settings SET value=\"false\" WHERE key=\"paused\"")
+    # A release never lifts the pause once the controller is inside Fri.
+    db.execute("UPDATE settings SET value=? WHERE key=\"paused\"", ("false" if os.environ["MOCK_SEPARATE"] == "1" else "true",))
     db.execute("INSERT INTO settings VALUES (\"fri_active_sha\", ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (os.environ["OLD_F"],))
 '

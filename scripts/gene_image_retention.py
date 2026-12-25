@@ -278,7 +278,8 @@ def batch_lock(root):
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise Busy('A batch-release command holds its lock; retry in the next window') from None
+            raise Busy('A batch-release command or another retention run holds batch-release.lock; '
+                       'retry in the next window') from None
         DEADLINE = monotonic() + LOCK_BUDGET
         yield
     finally:
@@ -1633,12 +1634,7 @@ def execute(root, apply=False, exception=''):
         return REFUSED, None
     folder, progress = root / 'maintenance', {}
     try:
-        with (folder / 'image-retention.lock').open('a') as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                raise Busy('Another image-retention run holds its lock') from None
-            result = run(root, apply, exception, progress)
+        result = run(root, apply, exception, progress)
     except Busy as exc:
         record_status(folder, mode, 'skipped', str(exc))
         log_action(root, mode, started, f'skipped: {exc}', exception, progress.get('result'))

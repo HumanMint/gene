@@ -263,14 +263,13 @@ PY
 
 unpause_if_ours() {  # Unpause only while this batch's pause is still the latest pause or resume, checked and
   # changed in one transaction, so a pause the owner made since (/pause) stays. Exit 3: left as it is, and why.
-  # The baseline's time bounds a pause from the script before audit ids (8deef14), whose row names no batch.
-  db_py "$(pause_id)" "${STAGE##*/}" "$(stat -c %Y "$BASELINE" 2>/dev/null || true)" <<'PY'
+  db_py "$(pause_id)" "${STAGE##*/}" <<'PY'
 import sqlite3, sys, time
-mine, stage, baseline = sys.argv[1:4]
+mine, stage = sys.argv[1:3]
 db = sqlite3.connect('/data/gene.sqlite3', timeout=30, isolation_level=None)
 db.execute('BEGIN IMMEDIATE')
 try:
-    latest = db.execute("SELECT id,action,actor,target,at FROM audit WHERE action IN ('pause','resume') "
+    latest = db.execute("SELECT id,action,actor,target FROM audit WHERE action IN ('pause','resume') "
                         'ORDER BY id DESC LIMIT 1').fetchone()
     # A repeat of a resume killed before its journal line: the latest resume is this batch's own.
     if latest is not None and latest[1:4] == ('resume', 'maintainer:claude', stage):
@@ -281,10 +280,8 @@ try:
         ours = False
     elif mine:
         ours = latest[0] == int(mine)
-    else:  # No id journaled: a pause killed before its id reached the journal is known by the batch its row
-        # names. One from the script before audit ids names none: it counts if made since this batch's baseline.
-        ours = latest[2] == 'maintainer:claude' and (latest[3] == stage or (
-            latest[3] == '' and baseline.isdigit() and latest[4] >= int(baseline)))
+    else:  # No id journaled: a pause killed before its id reached the journal is known by the batch its row names.
+        ours = latest[2:4] == ('maintainer:claude', stage)
     if not ours:
         db.execute('ROLLBACK')
         if latest is None:
@@ -2009,13 +2006,11 @@ aborting() {  # A stop after a fence whose restore hasn't finished
   [[ -f $JOURNAL && $({ grep -x -e intent:abort -e resumed_old "$JOURNAL" || true; } | tail -n 1) == intent:abort ]]
 }
 as_is() {  # The batch's latest stop came after a fence, and no rollback has run since: it stays as it is. Every
-  # rollback run journals intent:rollback, but the script before gene #121 did so once per batch, so a later run of
-  # it shows only in its restore steps: any of them after the stop counts as a rollback too.
-  [[ -f $JOURNAL && $({ grep -x -e intent:abort -e intent:rollback -e intent:restore -e intent:fri_restore -e fri_restored \
-    -e done:downgrade -e gene_rolled_back -e fri_rolled_back "$JOURNAL" || true; } | tail -n 1) == intent:abort ]]
+  # rollback run journals intent:rollback.
+  [[ -f $JOURNAL && $({ grep -x -e intent:abort -e intent:rollback "$JOURNAL" || true; } | tail -n 1) == intent:abort ]]
 }
 fenced_by_rollback() {  # Since development last resumed, rollback-gene has started (intent:rollback) and restored
-  # nothing, by the same lines: at most it fenced. A batch that never resumed is mid-switch, and never counts.
+  # nothing (none of the restore lines below): at most it fenced. A batch that never resumed is mid-switch, and never counts.
   [[ -f $JOURNAL ]] && awk '
     $0 == "resumed" || $0 == "resumed_old" {resumed = 1; started = 0; restored = 0}
     $0 == "intent:rollback" {started = 1}

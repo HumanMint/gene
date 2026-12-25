@@ -272,7 +272,7 @@ Measure `df` before and after. Docker's own reclaimable figure is not used.
 the window so the day's batch has usually resumed, with up to five minutes' delay and no catch-up
 (`Persistent=false`), so its hold on `batch-release.lock`, ten minutes at most, ends by the close.
 Planning and removal both run only inside the maintenance window, [03:30, 07:30): a plan run takes
-the tool's lock and writes the plan and status files, so it is a production action too. Outside the window a run takes no lock, writes
+`batch-release.lock` and writes the plan and status files, so it is a production action too. Outside the window a run takes no lock, writes
 nothing but its log line and exits 4; `MAINTENANCE_EXCEPTION='<who, when, why>'`, on the owner's
 explicit words, lets it run and is logged. The window is checked again right before each Docker removal, after
 that image's inspection and recorded intent; at the close the rest wait for the next window (`deferred`). Removal needs both `--apply` (the service
@@ -304,7 +304,6 @@ The maintenance policy and state live privately under `/srv/gene/maintenance/`:
 - `image-retention-plan.json`, `image-retention-result.json` and `image-retention-status.json`: the
   latest plan, removals and health record. They contain image metadata, never environment
   credentials or conversation data.
-- `image-retention.lock`: held across discovery and cleanup.
 
 The hardened service allows controller-directory access for SQLite's WAL shared-memory and
 locking files, and appends to the action log. Controller queries use `mode=ro` and `query_only`;
@@ -328,7 +327,7 @@ check them: `systemd-analyze verify` and `systemd-analyze calendar '*-*-* 07:10 
 sudo python3 /srv/gene/maintenance/current/gene_image_retention.py
 ```
 
-It takes `maintenance/image-retention.lock` and `batch-release.lock` for its run, writes `image-retention-plan.json` and
+It takes `batch-release.lock` for its run, writes `image-retention-plan.json` and
 `image-retention-status.json`, and appends one action-log line. It reads Docker metadata, the
 controller DB read-only and the staging records; it starts no container and removes nothing.
 Review the plan; only then set `"apply_enabled": true` in the policy, in a window, and log it.

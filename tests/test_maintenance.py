@@ -697,18 +697,20 @@ def test_a_refused_fri_release_changes_nothing_and_is_recorded(tmp_path, monkeyp
 
 
 def controller_db(path):
-    """The tables batch-release.sh reads and writes in the controller's database, without a controller. The release
-    mocks run the script on the database Fri's own code creates."""
+    """The tables these tests need in the controller's database, without a controller: like the real one, it uses a
+    write-ahead log and has another setting and an earlier audit row. The release mocks run the script on a full one."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with sqlite3.connect(path) as db:
         db.executescript('''
+            PRAGMA journal_mode=WAL;
             CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE jobs (id TEXT PRIMARY KEY, kind TEXT NOT NULL);
             CREATE TABLE deployments (job_id TEXT PRIMARY KEY, sha TEXT NOT NULL, previous_sha TEXT NOT NULL,
                 state TEXT NOT NULL, at REAL NOT NULL);
             CREATE TABLE audit (id INTEGER PRIMARY KEY, at REAL NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL,
                 target TEXT NOT NULL, detail TEXT NOT NULL);
-            INSERT INTO settings VALUES ('paused', 'false');''')
+            INSERT INTO settings VALUES ('active_sha', ''), ('paused', 'false');
+            INSERT INTO audit(at,actor,action,target,detail) VALUES (0, 'system', 'bootstrap', '', '');''')
     return path
 
 
@@ -898,12 +900,14 @@ def test_a_batch_drained_before_the_log_existed_counts_by_its_journal(tmp_path):
 
 
 def claimed(root, job, kind, when, state='deployed'):
-    """A deployment the controller's deployer claimed, without a line in the production-action log. No kind: its job is gone."""
+    """A deployment the controller's deployer claimed, without a line in the production-action log. No kind: its job is gone.
+    Returns the connection: while it is open, the row is only in the write-ahead log, as under a running controller."""
     path = root/'data/controller/gene.sqlite3'
     with sqlite3.connect(path if path.exists() else controller_db(path)) as db:
         if kind:
             db.execute('INSERT INTO jobs VALUES (?,?)', (job, kind))
         db.execute('INSERT INTO deployments VALUES (?,?,?,?,?)', (job, G, OLD_G, state, at(when)))
+    return db
 
 
 @needs_bash4
@@ -931,8 +935,9 @@ def test_the_daily_cap_counts_a_deployment_the_controller_claimed_without_a_log_
     ('repair', '2026-10-29T01:00:00-07:00'),  # dated later than now: the clock went back
 ])
 def test_the_daily_cap_counts_deployments_as_the_controller_does(tmp_path, job_kind, claimed_at):
-    claimed(tmp_path/'srv/gene', 'job-1', job_kind, claimed_at)
+    controller = claimed(tmp_path/'srv/gene', 'job-1', job_kind, claimed_at)
     out, _, _ = script(tmp_path, 'baseline', '2026-10-28T04:40:00-07:00')
+    controller.close()
     assert out.returncode == 4
     assert f'the controller claimed an automatic deployment today: {job_kind or "unrecorded"} job job-1' in out.stderr
 
@@ -991,6 +996,7 @@ die() {{ echo "FAIL: $*" >&2; exit 1; }}
     with sqlite3.connect(tmp_path/'data/gene.sqlite3') as db:
         paused = db.execute("SELECT value FROM settings WHERE key='paused'").fetchone()[0]
         events = db.execute("SELECT actor,action FROM audit WHERE action IN ('pause','resume') ORDER BY id").fetchall()
+        assert db.execute("SELECT value FROM settings WHERE key='active_sha'").fetchone() == ('',)  # only `paused` changed
     journal = (tmp_path/'journal').read_text().split() if (tmp_path/'journal').exists() else []
     return out, paused, events, journal
 

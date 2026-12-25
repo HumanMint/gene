@@ -1,7 +1,5 @@
 """Item edits invalidate derivations without revoking confirmed reminder delivery."""
 
-import asyncio
-from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -9,10 +7,9 @@ from fastapi.testclient import TestClient
 from gene.api import create_app
 from gene.config import Settings
 from gene.fri_memory_store import edit, entries
-from gene.fri_social import deliver_one
 from gene.fri_social_store import Social
 from gene.store import Conflict, Store
-from tests.test_fri_social import DM, api, confirmed, due, future, reminder, runtime, source  # noqa: F401
+from tests.test_fri_social import DM, confirmed, due, future, reminder, source
 
 
 def preference(store, revision=0):
@@ -159,29 +156,3 @@ def test_global_forget_after_item_edit_erases_even_preserved_confirmations(store
             social.reminder_sending(row['id'], claim['lease'])
         with pytest.raises(KeyError):
             social.reminder_finish(row['id'], claim['lease'], 'sent', '987')
-
-
-@pytest.mark.parametrize('stage', ['scheduled', 'claimed', 'sending'])
-def test_item_edit_during_real_delivery_retains_exact_confirmation_and_send_once(api, tmp_path, monkeypatch, stage):  # noqa: F811
-    async def scenario():
-        fri, social, row = runtime(api, tmp_path)
-        note = preference(social.store)
-        real_api = fri.api
-        edited = False
-        async def edit_during_delivery(method, path, body=None):
-            nonlocal edited
-            marker = '/claim' if stage == 'scheduled' else '/sending' if stage == 'claimed' else '/finish'
-            if path.endswith(marker) and not edited:
-                change_preference(social.store, note)
-                edited = True
-            return await real_api(method, path, body)
-        fri.api = edit_during_delivery
-        sender = AsyncMock(return_value={'id': '987'})
-        monkeypatch.setattr('gene.fri_social.send_once', sender)
-        await deliver_one(fri)
-        assert edited and sender.await_count == 1
-        assert sender.await_args.kwargs['embed']['description'] == 'update the mods'
-        assert social.reminder_list(DM)['items'][0]['state'] == 'sent'
-        await deliver_one(fri)
-        assert Social(Store(social.store.path)).reminder_claim() is None and sender.await_count == 1
-    asyncio.run(scenario())

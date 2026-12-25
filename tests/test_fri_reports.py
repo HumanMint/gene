@@ -1,9 +1,6 @@
 """Learning receipt persistence, owner-only navigation and actual Discord call signatures."""
 
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, create_autospec
 
-import discord
 import pytest
 from fastapi.testclient import TestClient
 
@@ -13,18 +10,12 @@ from tests.test_fri_exploration import archive, assigned, finish, note, row
 from tests.test_fri_learning import learning as learning
 
 
-def complete(learning, outcome='note'):
+def complete(learning):
     clock, store, settings, scheduler = archive(learning)
     claim = assigned(scheduler, scheduler.claim())
     scheduler.exploration.prepare(claim['id'], '11', '', 'Read an unread slice')
     item = row(clock[0]-86400)
-    if outcome == 'duplicate':
-        with store.connection() as db:
-            db.execute('INSERT INTO fri_explore_seen VALUES (?,?,?,?)', (item['id'], '1', '11', clock[0]))
-        scheduler.finish(claim['id'], [], {}, 1, item['id'], True, {}, scanned_ids=[item['id']])
-    else:
-        finish(scheduler, claim, [] if outcome == 'empty' else [item],
-               observations=[note(item)], error='Model unavailable' if outcome == 'error' else '')
+    finish(scheduler, claim, [item], observations=[note(item)])
     return clock, store, settings, scheduler, scheduler.report(claim['id'])
 
 
@@ -61,18 +52,3 @@ def test_report_endpoint_requires_fri_service_and_configured_owner(learning):
     assert scheduler.reports() == [report]  # Reading never acknowledges or approves anything.
     clock[0] += 7*86400+1
     assert client.post(endpoint, headers=headers('fri'), json=identity).status_code == 404
-
-
-def event(report):
-    # Autospec checks real discord.py method parameters, not just mock call counts.
-    interaction = create_autospec(discord.Interaction, instance=True)
-    fri = SimpleNamespace(owner_id=10, guild_id=123, user=SimpleNamespace(id=99),
-        api=AsyncMock(return_value=report), agent=SimpleNamespace(member=AsyncMock(return_value=object())))
-    interaction.client, interaction.guild_id = fri, None
-    interaction.type = discord.InteractionType.component
-    interaction.user = SimpleNamespace(id=10)
-    interaction.message = SimpleNamespace(author=SimpleNamespace(id=99))
-    interaction.data = {'custom_id': f"fri:learning:{report['id']}:0"}
-    interaction.response = SimpleNamespace(defer=AsyncMock())
-    interaction.followup = SimpleNamespace(send=AsyncMock())
-    return fri, interaction

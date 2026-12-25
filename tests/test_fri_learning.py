@@ -1,10 +1,7 @@
 """Exercise the real Discord iterator, controller API, and persisted learning scheduler offline."""
 
-import datetime as dt
 from dataclasses import replace
-from types import SimpleNamespace
 
-import discord
 import pytest
 
 from gene.config import Settings
@@ -29,33 +26,6 @@ def learning(tmp_path, monkeypatch):
 def value(store, key):
     with store.connection() as db:
         return AgentStore.get(db, key)
-
-
-class HistoryChannel(discord.abc.Messageable):
-    """Use discord.py's pagination/boundary logic against an offline Discord HTTP fixture."""
-
-    def __init__(self):
-        self.id, self.guild = 1, SimpleNamespace(id=123)
-        self.rows, self.reads = [], []
-        self._state = SimpleNamespace(http=SimpleNamespace(logs_from=self.logs),
-            create_message=lambda channel, data: data['message'])
-
-    async def _get_channel(self):
-        return self
-
-    async def logs(self, channel, limit, before=None, after=None, around=None):
-        self.reads.append({'limit': limit, 'before': before, 'after': after})
-        rows = [row for row in self.rows if (before is None or row.id < int(before))
-                and (after is None or row.id > int(after))]
-        rows = sorted(rows, key=lambda row: row.id, reverse=after is None)[:limit]
-        return [{'id': str(row.id), 'message': row} for row in sorted(rows, key=lambda row: row.id, reverse=True)]
-
-    def add(self, at, user=11, bot=False, text='I love trance'):
-        row = SimpleNamespace(id=int(snowflake_floor(at))+1,
-            author=SimpleNamespace(id=user, bot=bot), webhook_id=None, content=text,
-            created_at=dt.datetime.fromtimestamp(at, dt.timezone.utc))
-        self.rows.append(row)
-        return row.id
 
 
 def test_legacy_cursor_resumes_from_enablement_and_failed_summary_retries_same_slice(learning):

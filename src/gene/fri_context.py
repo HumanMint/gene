@@ -45,23 +45,3 @@ class ChatSource(BaseModel):
         if self.kind == 'discord_message':
             data['url'] = f'https://discord.com/channels/{self.guild_id or "@me"}/{self.channel_id}/{self.id}'
         return data
-
-
-def discord_source(event, text=None, bot_id=0):
-    # Imports stay local: the controller need not install the Discord runtime.
-    import discord
-    if isinstance(event, discord.Message):
-        if text is not None:
-            visible = addressed_content(event.content, bot_id) or 'hey'
-            if clean(text, 4000) not in (clean(event.content, 4000), clean(visible, 4000)):
-                raise ValueError('Conversation text does not match its Discord message')
-        author, channel, kind = event.author, event.channel.id, 'discord_message'
-        guild = event.guild.id if event.guild else None
-    elif isinstance(event, discord.Interaction):
-        author, channel, kind = event.user, event.channel_id, 'discord_interaction'
-        guild = event.guild_id
-    else:
-        raise ValueError('Live chat requires a Discord event. Use the isolated voice evaluator for tests.')
-    return ChatSource(kind=kind, id=str(event.id), user_id=str(author.id),
-        display_name=clean(author.display_name, 80), channel_id=str(channel),
-        guild_id=str(guild) if guild is not None else None)

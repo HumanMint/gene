@@ -16,7 +16,7 @@ journal_has host_venv_built
 run 0 rehearse 0; run 0 drain 0; run 0 gene 2
 [[ $(readlink "$BATCH_ROOT/venv") == "$BATCH_ROOT/host-venvs/${ST##*/}" ]] || fail 'venv not switched'
 # Prove fri executes this interpreter, rather than the old stub.
-sed -i '/^import fcntl/i open(__import__("os").environ["MOCK"]+"/new-venv-used", "w").close()' "$BATCH_ROOT/host-venvs/${ST##*/}/bin/python"
+sed -i '/^import os/i open(__import__("os").environ["MOCK"]+"/new-venv-used", "w").close()' "$BATCH_ROOT/host-venvs/${ST##*/}/bin/python"
 run 0 fri 2
 [[ -f $MOCK/new-venv-used ]] || fail 'fri did not use new venv'
 run 0 rollback-gene 2

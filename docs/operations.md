@@ -272,7 +272,7 @@ Measure `df` before and after. Docker's own reclaimable figure is not used.
 the window so the day's batch has usually resumed, with up to five minutes' delay and no catch-up
 (`Persistent=false`), so its hold on `batch-release.lock`, ten minutes at most, ends by the close.
 Planning and removal both run only inside the maintenance window, [03:30, 07:30): a plan run takes
-the tool's lock and writes the plan and status files, so it is a production action too. Outside the window a run takes no lock, writes
+`batch-release.lock` and writes the plan and status files, so it is a production action too. Outside the window a run takes no lock, writes
 nothing but its log line and exits 4; `MAINTENANCE_EXCEPTION='<who, when, why>'`, on the owner's
 explicit words, lets it run and is logged. The window is checked again right before each Docker removal, after
 that image's inspection and recorded intent; at the close the rest wait for the next window (`deferred`). Removal needs both `--apply` (the service

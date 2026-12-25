@@ -955,7 +955,7 @@ def test_missing_or_unreadable_deployment_history_holds_the_batch(tmp_path, hist
 def pausing(tmp_path, *steps):
     """batch-release.sh's pause and resume on their own, against a controller DB at tmp_path/data, and the
     paused setting after: each step is `ours` (the fence's pause), `lost-id` (that pause, killed before its
-    audit id reached the journal), `owner-pause`, `owner-resume`, `resume`
+    audit id reached the journal), `other-batch` (the same, by another batch), `owner-pause`, `owner-resume`, `resume`
     (resume_services) or `lost-done` (that resume, killed before its journal line)."""
     store = Store(tmp_path/'data/gene.sqlite3')
     store.set_paused(False, 'owner')
@@ -965,6 +965,7 @@ def pausing(tmp_path, *steps):
     calls = {
         'ours': 'mark intent:pause; pause_development',
         'lost-id': "mark intent:pause; pause_development; sed -i '/^paused:/d' \"$JOURNAL\"",
+        'other-batch': "mark intent:pause; STAGE=/staging/batch-y pause_development; sed -i '/^paused:/d' \"$JOURNAL\"",
         'owner-pause': owner + ' pause',  # /pause, as the controller records it
         'owner-resume': owner + ' resume',
         'resume': 'resume_services ' + G,
@@ -1025,6 +1026,8 @@ def test_a_pause_whose_id_never_reached_the_journal_is_known_by_its_batch(tmp_pa
     assert paused == 'false' and journal == ['intent:pause', 'done:unpause']
     out, paused, _, _ = pausing(tmp_path/'owner', 'lost-id', 'owner-pause', 'resume')
     assert paused == 'true' and 'development stays paused' in out.stdout
+    out, paused, _, _ = pausing(tmp_path/'other', 'other-batch', 'resume')
+    assert paused == 'true' and "is not this batch's" in out.stdout
 
 
 @needs_bash4

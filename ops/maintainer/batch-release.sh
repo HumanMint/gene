@@ -2010,7 +2010,7 @@ as_is() {  # The batch's latest stop came after a fence, and no rollback has run
   [[ -f $JOURNAL && $({ grep -x -e intent:abort -e intent:rollback "$JOURNAL" || true; } | tail -n 1) == intent:abort ]]
 }
 fenced_by_rollback() {  # Since development last resumed, rollback-gene has started (intent:rollback) and restored
-  # nothing, by the same lines: at most it fenced. A batch that never resumed is mid-switch, and never counts.
+  # nothing (none of the restore lines below): at most it fenced. A batch that never resumed is mid-switch, and never counts.
   [[ -f $JOURNAL ]] && awk '
     $0 == "resumed" || $0 == "resumed_old" {resumed = 1; started = 0; restored = 0}
     $0 == "intent:rollback" {started = 1}

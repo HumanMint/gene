@@ -1,4 +1,5 @@
 # shellcheck shell=bash
+# stage refuses a Gene or Fri archive whose embedded commit is missing or is not the requested one, before it unpacks it.
 . "$(dirname "$0")/common.sh"
 run 0 baseline 0
 upload

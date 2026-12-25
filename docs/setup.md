@@ -52,7 +52,7 @@ The interactive configuration validates the bot identity and channel IDs and wri
 an ignored `.env.local` with new service tokens; it asks before replacing an existing
 one. Keep its tokens private. If using a fork, set `GENE_REPOSITORY` in the
 worker/deployer environment to that fork before enabling coding; the current installer
-defaults to this project's repository.
+defaults to this project's repository. Never start two runtime processes with the same token.
 
 ## Install Gene's runtime/controller (separate-controller mode)
 
@@ -69,7 +69,10 @@ defaults to this project's repository.
    `GENE_RUNTIME_IMAGE=gene-runtime:<full-reviewed-sha>`.
 5. Initialize `/srv/gene/data/controller/gene.sqlite3` once with
    `gene.store.Store(path).bootstrap(full_sha)` using the reviewed runtime package.
-   Keep controller and Red data owned by runtime UID/GID `10001:10001`.
+   Keep controller and Red data owned by runtime UID/GID `10001:10001`. Create the host's
+   Python 3.11 environment at `/srv/gene/venv` from `/srv/gene/source` and its `uv.lock`, with
+   `UV_PROJECT_ENVIRONMENT=/srv/gene/venv uv sync --frozen --no-dev --no-default-groups --extra red`.
+   Keep uv installed for dependency releases.
 6. Start only these services:
 
    ```sh
@@ -99,16 +102,25 @@ Verify actual audible playback; a loaded title or queued track alone is insuffic
 
 ## Optional Fri and coding workflow
 
-Use the separate [Fri repository](https://github.com/HumanMint/fri) and its operations
-guide. It requires this controller's `gene-fri/1` contract. Add only Fri's own bot/service
-credential and existing subscription directory to that runtime.
+Fri has its own [repository](https://github.com/HumanMint/fri) and operations guide, which cover its
+installation, credentials and model access. A fresh host with the controller inside Fri has no
+written install path yet.
 
-For coding jobs, follow the worker setup in the [operator runbook](operations.md):
-create the dedicated account/tools/login, repository-specific Git access and host
-Python environment; build the worker image; then enable worker/deployer units.
-Do not copy personal credentials into candidate/test containers. New jobs start paused.
-Subscription registration for a new Fri owner must be verified separately; the project
-cannot promise that every account can authorize the current self-hosted connection.
+For coding jobs, once the steps above are done:
+
+1. Add the generated public deploy key to the repository with `gh repo deploy-key add
+   <public-key-file> --allow-write`. Install known GitHub host keys from an already trusted SSH
+   configuration. Never disable host key checking.
+2. Build `ops/Dockerfile` target `worker` as `gene-worker:bootstrap`, the tag `install_host.py`
+   writes to `worker.env`.
+3. Create the `gene-coder` account, `/srv/gene/codex` owned by it, and the pinned Codex CLI under
+   `/srv/gene/tools`; the installer does none of this. Sign in with `sudo -u gene-coder env CODEX_HOME=/srv/gene/codex
+   /srv/gene/tools/node_modules/.bin/codex login --device-auth`. Never copy or display another
+   machine's auth cache. Keep the refreshed cache between jobs.
+4. Enable the `gene-worker` and `gene-deployer` systemd units after checks pass. New jobs start
+   paused; `/fri → Owner settings → Resume development` resumes them.
+
+Do not copy personal credentials into candidate/test containers.
 
 Controller, dependency and infrastructure updates remain maintainer operations.
 Discord feature jobs are limited to cogs, feature tests and feature docs. Owner

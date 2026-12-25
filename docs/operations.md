@@ -5,14 +5,12 @@
 > `ops/compose.yml` plus `ops/red-embedded.yml`, with
 > `GENE_CONTROLLER_URL=http://embedded-controller:8787`. `gene-worker.service` and
 > `gene-deployer.service` are masked. The cutover to this topology, and its rollback, run
-> through `ops/maintainer/batch-release.sh` with `BATCH_TARGET_TOPOLOGY=embedded`. The
-> sections below are the historical separate-controller runbook; use them for the
-> `v1.0.9` rollback topology and for the audio, relay and recovery details they cover.
+> through `ops/maintainer/batch-release.sh` with `BATCH_TARGET_TOPOLOGY=embedded`. Image
+> retention, audio, the download relay, the Red playback adapter, maintainer releases, recovery and
+> privacy below are live; the rest is the historical separate-controller runbook, for the `v1.0.9` rollback topology.
 
-For a new installation, start with [setup](setup.md). Fri now runs from
-[its own repository](https://github.com/HumanMint/fri); use its independent release
-coordinator and [migration boundary](fri-migration.md). Older Fri setup sections below
-describe the retained legacy installation and are not the new companion deployment path.
+For a new installation, start with [setup](setup.md). Fri runs from
+[its own repository](https://github.com/HumanMint/fri).
 
 ## Hosts and credentials
 
@@ -36,39 +34,6 @@ Use the GitHub CLI for repository management. `gh auth status` verifies its OAut
 connection; `ssh -T git@github.com` verifies Git transport independently. Credentials
 are never included in repository files, tool output, or Discord messages.
 
-## Initial installation
-
-1. Run `scripts/configure.py` locally with the existing **bot** token. Enable Message
-   Content Intent. The pinned runtime disables Members and Presence intents; test
-   any future cog that needs those separately. Do not use a user-account token.
-2. Select Discord Lab, workshop and meme test channels. Preserve the friend-server
-   configuration separately. Never start two runtime processes with the same token.
-3. Transfer source to `/srv/gene/source` and private configuration to
-   `/srv/gene/upload.env` over SSH. Run `sudo python3 /srv/gene/source/scripts/install_host.py`.
-   It splits credentials and deletes the uploaded combined file; it does not start services.
-4. Add the generated public deploy key to this private repo with `gh repo deploy-key
-   add <public-key-file> --allow-write`. Install known GitHub host keys from an already
-   trusted SSH configuration. Never disable host key checking.
-5. Build `gene-runtime:bootstrap` and `gene-worker:bootstrap` from `ops/Dockerfile`.
-   Create the host Python 3.11 environment from `uv.lock` at `/srv/gene/venv`
-   with `uv sync --frozen --no-dev --no-default-groups --extra red` (set
-   `UV_PROJECT_ENVIRONMENT=/srv/gene/venv` and use `/srv/gene/source` as the project).
-   The host uses the `red` extra, without `audio` or dev dependencies, matching
-   the runtime image. Keep uv installed for maintainer dependency releases.
-   Batch stage builds changed dependencies in stable `host-venvs/` paths, checks
-   lock freshness and artifact hashes, and redirects the editable install to the
-   final source path. Gene switches the live `venv` alias with source under its
-   development fence; rollback restores both. Cleanup keeps live, recent release and
-   backup-referenced environments and removes abandoned builds. See `ops/maintainer/batch-release.md` for paths and recovery.
-6. Archive the initial tested maintainer commit's cogs into `releases/<sha>/cogs`, write
-   `GENE_RELEASE_SHA=<sha>` into `/srv/gene/release.env`, and bootstrap `Store` with
-   that SHA. Start the controller and Red with the compose command below.
-7. Sign in with `sudo -u gene-coder env CODEX_HOME=/srv/gene/codex
-   /srv/gene/tools/node_modules/.bin/codex login --device-auth`. Never copy or display
-   another machine's auth cache. Keep the refreshed cache between jobs.
-8. Enable the `gene-worker` and `gene-deployer` systemd units after checks pass.
-   Development starts paused. `/fri → Owner settings → Resume development` resumes new jobs.
-
 Compose command prefix on Hostinger:
 
 ```bash
@@ -88,10 +53,8 @@ metadata cache are unchanged. Red's `audioset cache` manages metadata, not downl
 music files ([upstream documentation](https://docs.discord.red/en/stable/cog_guides/audio.html#owner-only-audioset-commands)).
 The downloaded-file cache below therefore belongs to the external audio service.
 
-A direct Hostinger test with `yt-dlp[default]==2026.8.19` and Node 24 tried complete
-public audio downloads for Rainbow Road and Far Away. Both required YouTube sign-in /
-bot verification. The configured source uses the home connection; it does not repeat
-these failed VPS attempts for every request or use personal cookies.
+YouTube asks the Hostinger address to sign in or prove it isn't a bot, so downloads go through
+the home connection instead, without personal cookies.
 
 The private path is:
 
@@ -144,7 +107,8 @@ docker compose --env-file /srv/gene/audio-release.env \
 
 `GENE_AUDIO_SHA` pins that project independently of feature releases. Its node joins the
 existing private `gene_default` network as `gene-audio`; no host/public port is published.
-The resolver shares the node's network namespace and binds `127.0.0.1:2334`. Both containers
+The resolver shares the node's network namespace and listens on port 2334 of that private
+network: set `GENE_RESOLVER_BIND=0.0.0.0` in `audio-resolver.env`. Both containers
 share only the dedicated media volume (read-only for Java). The node's password and
 resolver token are separate; the Mac relay has another token.
 
@@ -160,19 +124,11 @@ Install a clean committed release with `--release-sha <full-sha>`. Its immutable
 and environment live in `.audio/relay-releases/<sha>`, served by
 `local.dan.gene.download-relay`. The relay binds only the configured Tailscale address,
 rejects other source IPs, requires its token, and disables forwarded-IP trust.
-`scripts/install_audio.py` now routes to this download-only installer.
 
 Before switching Red, test the candidate's complete download, cache reuse with the Mac
-unavailable, native decoding/seek, and sender timing. Stop the old Mac
-`local.dan.gene.audio`, `.audio.resolver`, and `.audio.proxy` agents only after Hostinger
-is healthy. Archive their plists outside `~/Library/LaunchAgents` so they cannot respawn
-at login. Delete only their `media/` caches after they stop. Keep their immutable binaries
-and archived plists for rollback; rollback can redownload missing songs.
-
-Back up the old runtime/audio configuration before changing `GENE_AUDIO_HOST` to
-`gene-audio`. Preserve the previous bot/controller image and source. A failed switch must
-restore both the runtime's node address and the old Mac agents. A failed future audio
-release restores its previous pinned audio image and relay definition. Never claim
+unavailable, native decoding/seek, and sender timing. Back up the runtime/audio configuration
+and keep the previous image and source. A failed audio release restores its previous pinned audio
+image and relay definition. Never claim
 Discord voice playback is verified merely because a search or health endpoint succeeds.
 The native `audio-plugin/test/PlaybackProbe.java` and `UdpTimingProbe.java` are included
 in the audio image for decoding, seeking, and timed sender checks without a compiler.
@@ -246,35 +202,8 @@ rejects, and the batch tooling needs that reconciled by hand anyway (`baseline` 
 legacy install's rollback has no script to mirror, so nothing below it is simulated. Bytes are only
 compared, never printed or stored.
 
-Every rollback is simulated through to its end, reading files the way the script does:
-
-- **Source.** `rollback-gene`'s source step moves a source marked with G aside, renames `installed-source`
-  into place, and stops unless `source_state` then equals `baseline.json`'s source. The tool simulates
-  that step too.
-  - Markers are read as `$(source_state)` yields them: `[[ -f ]]` and `cat` follow symlinks, and command
-    substitution drops NUL bytes and trailing newlines and nothing else. So a CRLF or space-padded marker
-    reads as the script reads it.
-  - `rename(2)` moves entries as they are, so a symlink at `installed-source`, its `.release-sha`, `ops/`
-    or the compose files refuses. Those would point elsewhere once moved.
-- **`verify old`.** It ends `rollback-gene`, `rollback-fri` and `resume-old`, and checks the restored
-  pins, Fri record, settings, source and images as `state()` reads them: env lines split once with
-  nothing stripped, and `grep -Fx` for the worker pin. Health is the live release's own and isn't
-  simulated.
-- **Journals.** Phases ask `has`, which is `grep -x` on whole lines, so `resumed\r` is not `resumed`. Only
-  `cleanup`'s keep rule splits on whitespace, and the tool mirrors each where it applies.
-- **Downgrades.** Only modules `downgrade_step` knows count. The manifest's backup path is used as written,
-  so it must already be canonical.
-- **Types.** Persisted fields must have the JSON types the script writes. In the manifest, SHAs, tags, image
-  IDs, the backup path and downgrades are strings. In `baseline.json`, the settings are the controller's
-  text, guild IDs are `str(guild_id)`, and presence is the health files' `str(status)`. A number that only
-  prints the same doesn't count: `jget` prints it, `settings_transition` stores the text, and `verify old`
-  then compares text with a number. The simulation restores settings the same way.
-
-The tests run `batch-release.sh`'s own shell functions on every state the tool simulates: `state`,
-`pair_check`, `fri_pair_check`, `gene_unmoved`, `rollback-gene`'s source lines, the settings writers
-(`old_fri_pinned`, `set_fri_active`, `settings_transition`, on a scratch DB), and `verify`. Only Docker,
-curl and the controller DB read are stubbed. If either side changes how it reads these files, the
-tests catch the drift. A legacy maintainer level is complete with
+Every rollback is simulated to its end, including the source move and `verify old`, and a level that
+would stop partway refuses. A legacy maintainer level is complete with
 `installed-source/`, `controller.sqlite3`, `red.tar.gz`, `fri.tar.gz`, pins naming the previous
 release, and its cogs. An incomplete level inside the two protected levels refuses and names what
 is missing; levels beyond them are not consulted.
@@ -333,12 +262,9 @@ Ownership between the two cleanups (owner request, gene #76):
 unnamed ancestor IDs), `keep` (every image object `docker image ls -a` lists, with the reasons it
 stays), `keep_summary` (counts by first reason), `lineage` (each rollback level and its record),
 `live`, `deletion` (`enabled`, `disabled in the policy` or `plan only`) and `bytes`. A planned image
-a kept image is built on carries `docker_keeps`. `bytes` counts the layer bytes the removals free
-without counting a shared layer twice: images share a layer only at the same place in their chain,
-an image's size fixes the cumulative size where its chain ends, and the removals free the chain
-prefixes no kept image uses. Where no image ends at a prefix (BuildKit leaves no intermediates)
-its size is bounded by the images around it, so the plan gives `lower_bytes` and `upper_bytes`,
-equal (`exact`) once every prefix is known. They assume every removal succeeds, and they are
+a kept image is built on carries `docker_keeps`. `bytes` is the layer bytes the removals free, each
+shared layer counted once: between `lower_bytes` and `upper_bytes`, equal (`exact`) when every
+layer's size is known. They assume every removal succeeds, and they are
 Docker's uncompressed sizes: with the containerd image store, compressed blobs are freed too.
 Measure `df` before and after. Docker's own reclaimable figure is not used.
 
@@ -425,7 +351,9 @@ and compares actual image layers after a source-only rebuild. A dependency or ba
 can still add a large layer set: check filesystem headroom before staging, then check retention
 health after cleanup. These cache changes do not authorize deletion of existing unclassified images.
 
-### Maintainer work requested in Codex
+### Maintainer releases
+
+Releases follow [the batch-release guide](../ops/maintainer/batch-release.md).
 
 The optional Claude worker key is configured only when the owner enables the worker. Supply
 `GENE_CLAUDE_KEY_FILE` as a path using a systemd drop-in for `gene-worker.service`.
@@ -433,46 +361,14 @@ Keep the rollback-managed `worker.env` byte-for-byte intact. The key file itself
 and readable by the sandbox UID. While the worker and deployer remain masked, the release
 does not enable either service.
 
-The owner's direct request in this Codex chat authorizes implementation and deployment
-without a second approval, inside the production maintenance window: [03:30, 07:30)
-America/Los_Angeles, one production batch a day across the maintainer batch and automatic
-deployments, unless it's a critical fix (`ops/maintainer/batch-release.md`). Test the change, commit and push it, record the complete
-release SHA, and retain the GitHub diff for review. Do not automatically merge to `main`.
-Before switching a release, pause the worker/deployer, confirm no job is building or
-deploying, and back up the controller, stopped Red state, previous source, and release
-configuration. Install immutable cogs and check a fresh heartbeat for the expected SHA,
-the configured guild connection and presence: Gene online in FF, Fri online after promotion.
-Restore the previous release and environment on failure;
-resume the worker/deployer only after the new or restored release is healthy. Record
-the deployment as chat-authorized maintainer work, without fabricating a Discord approval.
-
-This is a trusted operator workflow. The controller's approval state machine, worker
-scope, and credentials remain protected. Discord requests require owner approval except
-for the bounded existing-feature repair policy below. A Discord message cannot claim
-maintainer authority, select a policy verdict or authorize its own deployment.
-
 ### Models and subscription usage
 
-A fresh install defaults chat and new coding jobs to `gpt-6.2-sol`, high effort; an existing install keeps its saved selection until the owner picks another. Owner settings in `/fri`
-provide **Chat model** and **Coding model** with separate catalogs. Chat refresh uses the
-subscription's official `/v1/models` endpoint; coding refresh uses Codex app-server
-`model/list` between jobs, even while paused. Neither creates an inference turn.
-A refresh never changes the selection. The selected model and effort are recorded per
-chat attempt and snapshotted for each development job. Unavailable selections fail visibly
-rather than silently falling back. Keep the pinned Codex CLI updated deliberately.
-
-**Usage** shows separate chat/development counters. Missing counters remain unknown.
-Cached input is a subset of input; reasoning is a subset of output. Counts are usage
-observations, not dollar charges or remaining plan quota. There is no application token
-budget. Account usage and resets are available at https://chatgpt.com/settings/usage.
-Chat usage is an anonymous ledger separate from conversation retention. Local durable
-usage receipts retry delivery to the controller without duplicating attempts.
-The owner's `/agent/usage` report takes an optional `since` (Unix seconds) and then counts
-only attempts the controller recorded from then on, so a receipt Fri held through an
-outage counts when it arrives. Each row of a windowed report carries the `since` it
-applied. The controller advertises this as the optional `usage-window` capability. Fri
-sends a window only to a controller that offers it, and names the window only when every
-row carries it, so a controller rolled back under a running Fri reads as all-time.
+A fresh install defaults new coding jobs to `gpt-6.2-sol`, high effort; an existing install keeps
+its saved selection until the owner picks another **Coding model** in `/fri`. Its list refreshes from
+Codex app-server `model/list` between jobs, even while paused, without an inference turn. Each job
+keeps the model and effort it started with, and an unavailable selection fails visibly. Keep the
+pinned Codex CLI updated deliberately. Fri's models, failover and usage are in
+[Fri's operations guide](https://github.com/HumanMint/fri/blob/main/docs/operations.md).
 
 ### Connect Fri on the personal VM
 
@@ -627,27 +523,7 @@ once, unless a later claim, a maintainer clear or a recorded release has come si
 The trusted `gene` control cog should remain loadable. If a candidate breaks it, use
 SSH for recovery; Discord commands are not the only recovery path.
 
-Maintainer control-plane updates build a versioned runtime image and set
-`GENE_RUNTIME_IMAGE` in `release.env` before recreating the controller and Red. Ordinary
-cog releases preserve that trusted image setting. Retain the previous image and source
-for rollback; do not overwrite the `bootstrap` image tag with a new control plane.
-
-Release archives may be unpacked under a private service umask. Normalize only the
-verified Git source to readable files and traversable directories before building;
-keep staging, logs, backups, credentials and state private. The runtime and worker
-images retain root ownership of checked-in code while making `/app/src`, `/app/cogs`
-and worker `/app/tests` readable by UID 10001. Before fencing workers or switching
-services, run an isolated image import check as UID 10001, with no network,
-credentials or state mounts, and verify the candidate controller contract. Image
-revision labels alone do not establish that the runtime can import its source.
-
-Maintainer merge checks include a fresh-context independent review of the candidate,
-then offline reproductions and regressions for confirmed issues. Record the reviewed
-SHA, functional outcomes, and limits separately from the overall test count. Deployment
-receipt tests exercise real controller/database state with failed delivery and lost
-acknowledgements, but substitute actual host activation. Thread-control tests connect
-Fri's action handler, the controller, and Red's command checks with fictional Discord
-events; they do not establish audible music playback.
+Do not overwrite the `bootstrap` image tag with a new control plane.
 
 Fri can hand ordinary Gene controls to public threads under approved FF channels.
 The controller retains the actual thread as the destination; Gene rechecks its parent,
@@ -749,31 +625,6 @@ the active database, and cancels pending proposals. It cannot recall inputs alre
 sent to a running job or delete Discord/GitHub records. Raw failed-job logs/worktrees
 and backups are private operator records; remove them when resolving erasure requests.
 Keep at most 7 days of backups and failed-job diagnostics once the lab has stabilized.
-
-## Lab acceptance checklist
-
-Bootstrap verification on 2026-10-18: GitHub CLI authentication, private repository,
-Hostinger services, invisible Discord connection, and lab-only slash registration
-are verified. The core suite has 70 passing checks. A real GPT-6 Astra request
-(`152a3c1aea3f`) repaired its failing test, passed 85 candidate checks and lint in the
-isolated container, and published [the first draft proposal](https://github.com/HumanMint/gene/pull/1).
-GitHub Actions also passed. That Discord proposal remains unapproved and has not been
-deployed. Subsequent maintainer changes added the separate panel and external audio
-source. The combined suite now has 119 passing checks, including owner review and
-DM failure recovery coverage. The preceding playback/panel suite also passed isolated
-Hostinger tests. A complete 174-second cached Nanobii Rainbow Road decode finished
-with zero buffer underruns, as did the direct-stream comparison; the reported voice
-pauses were not reproduced by these source-level checks. Rollback paths have isolated
-test coverage. Sustained listening in Discord remains a human acceptance step.
-
-- Invisible initial connection; no responses or command registration in other servers.
-- Requests, member rejection for owner controls, stale SHA rejection, pause/resume.
-- One real Codex job publishes a tested private branch and records actual usage.
-- Owner approves exact commit; it becomes healthy; a broken release restores prior code.
-- Meme add/remove/dual/self votes, deleted originals, duplicate events, restart recovery.
-- Play/search/queue and at least two sustained tracks in voice; then a Mac-offline test.
-- Controller/worker unavailable while ordinary Red commands remain usable.
-- Historical evidence reviewed before restoring any original-server behavior.
 
 ## Primary references
 

@@ -1,4 +1,5 @@
 # shellcheck shell=bash
+# A Fri-only batch takes no rollback level: cleanup keeps the images of the second Gene level below it.
 . "$(dirname "$0")/common.sh"
 release
 first=$ST/manifest.json

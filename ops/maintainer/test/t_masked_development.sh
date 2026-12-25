@@ -1,4 +1,5 @@
 # shellcheck shell=bash
+# With the worker and deployer masked, a release, its resume, a rollback and resume-old all leave them down.
 . "$(dirname "$0")/common.sh"
 touch "$MOCK/masked"
 systemctl stop gene-worker gene-deployer

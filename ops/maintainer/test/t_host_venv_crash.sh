@@ -1,4 +1,5 @@
 # shellcheck shell=bash
+# The script is killed while it swaps the host environment: rollback-gene puts the old one back.
 . "$(dirname "$0")/common.sh"
 run 0 baseline 0; upload
 echo '# old lock' >> "$BATCH_ROOT/source/uv.lock"

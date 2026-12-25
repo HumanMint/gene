@@ -1,4 +1,5 @@
 # shellcheck shell=bash
+# stage's disk check counts the new host environment together with the images, and first reclaims a partial build.
 . "$(dirname "$0")/common.sh"
 run 0 baseline 0; upload
 echo '# old lock' >> "$BATCH_ROOT/source/uv.lock"

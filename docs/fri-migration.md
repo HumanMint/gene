@@ -1,33 +1,7 @@
 # Independent Fri runtime
 
-> **Superseded in `v1.1.0`.** The "Gene holds all database state" milestone below was
-> replaced by Fri's embedded SQLite controller (`ops/fri-embedded.yml`,
-> `ops/red-embedded.yml`). `src/gene/` remains for `v1.0.9` separate-controller rollback
-> compatibility. The text below is the original extraction record.
-
-Fri is extracted from Gene `7bdf6af858a5231c6e6af0e10662aa126aa4eb2a`, including the
-reviewed detailed-image request fix. The new `HumanMint/fri` package does not import
-Gene or Red. Its build contains no controller, worker, deployer, database stores or
-feature policy implementation. Its service credential and channel/member boundaries
-remain unchanged.
-
-## Ownership
-
-Gene owns Red, cogs, audio, requests, approvals, feature jobs, controller APIs and all
-transactional database state in this first milestone. Fri owns its Discord client,
-conversation/attention/learning orchestration, images/research, UI, outbox delivery,
-subscription refresh, usage spool and presence.
-
-The existing controller uses these Fri-related modules actively, so they are not
-obsolete companion code: `fri_agent_store`, `fri_context`, `fri_conversation`,
-`fri_explore_store`, `fri_memory`, `fri_memory_store`, `fri_operation_store`,
-`fri_pending`, `fri_research`, `fri_responses`, `fri_social_store`,
-`fri_workspace_store`, and their route modules.
-
-The unused companion entry point, orchestration and UI have been retired. Gene
-retains the dependencies of its documented evaluator commands and the live controller.
-Runtime fixes go to the separate Fri repository; controller contract fixes go here.
-Rollback continues to use prior immutable images and captured configuration.
+This page holds the withdrawal, erasure and provenance rules between Fri and the controller, and
+the stand-alone Fri release coordinator. Since `v1.1.0` Fri serves the same contract itself.
 
 The additive `event-mention-chat` capability admits an explicit Discord mention in
 the configured main guild without adding the channel to any allowlist. The Fri-only
@@ -339,38 +313,6 @@ Provenance also reaches what follow-ups inherit:
 
 The legacy companion sends no provenance and is unaffected.
 
-## Member requests in context
-
-`chat_context` also returns `requests`: up to five of the speaker's own requests that are still open
-or settled within the last week, open ones first, with id, kind, state and timestamps. Only the
-requester and the owner see request text in the panel, so a `title` is included only in the member's
-private conversation (DM or `/fri` panel) and only for a request known to hold just their own words:
-submitted with an empty provenance list. Requests saved before this release or by an older companion
-are unattributed and never show a title. A request whose text was withdrawn after a privacy change
-carries `withdrawn: true` and no title, so its `rejected` state isn't mistaken for the owner's
-decision. Withdrawal refreshes `updated`, so it stays listed for a week. With memory off the list is
-empty. Older companions ignore the field.
-
-## Open loops in context
-
-`chat_context` also returns `loops`, the speaker's own unfinished things that belong to that
-conversation, so the companion knows them without a tool call. Each is scoped exactly like the tool or
-card that already shows it there:
-
-- `reminders`: in a private conversation, the speaker's reminders whose `dm_id` matches it (as
-  `reminder_list`), upcoming first, plus any due in the last day with their delivery state, up to five.
-  A pending, scheduled or claimed reminder whose privacy revision no longer matches is
-  `will_not_send`, since confirming and delivering both check it. A `/fri` panel conversation is
-  private too and gets an empty list; the companion nulls it outside DMs.
-- `saved_work`: open items saved in this exact conversation (as `work_list`), title and `updated`.
-- `game_nights`: in a public conversation, cards the speaker organized in that channel or thread that
-  haven't happened (or started under three hours ago), with the card's own availability and RSVP
-  counts. Never who voted or what they chose.
-
-A kind that can't show in the conversation is `null`. With memory off, every list is empty. It runs
-the same prune steps as the list endpoints, so states match. No schema change, and older companions
-ignore the field.
-
 ## Release and recovery
 
 The trusted coordinator is `python -m gene.fri_release <full-reviewed-fri-sha>`.
@@ -389,22 +331,10 @@ stale database, erasure revision, approval, sent receipt or rotating auth sessio
 Failed first cutover restores the legacy process; failed subsequent release restores
 the previous compatible independent image. A failed recovery needs maintainer attention.
 
-Rolling the controller back below `turn-provenance` needs one extra step, because an older
-controller cannot erase state derived from other members. First roll Fri back to a release that
-does not require the capability. Then, with the controller stopped and backed up, run this from the
-current release, in the controller environment, before starting the older controller:
-
-```sh
-python -m gene.provenance_downgrade "$GENE_DB"
-```
-
-It deletes saved turns and pending questions that carry provenance, withdraws requests submitted
-from derived drafts, and drops `agent_summaries.revisions`, which the older controller's positional
-summary insert can't handle. This loses only continuity and those derived requests. The speaker's
-own turns stay. Rolling back Fri alone needs no cleanup: the newer controller keeps enforcing
+Rolling back Fri alone needs no cleanup: the newer controller keeps enforcing
 provenance on everything already saved.
 
-Rolling the controller back below `member-profiles` also needs one step, because an older
+Rolling the controller back below `member-profiles` needs one step, because an older
 controller can neither show nor edit profile notes. With the controller stopped and backed up,
 run this from the current release, in the controller's environment (it reads `FRI_CHANNEL_IDS`
 and `FRI_HISTORY_CHANNEL_IDS`; `--channels 1,2,3` adds more), before starting the older controller:
@@ -419,9 +349,8 @@ removal is first copied to every configured channel and every public conversatio
 knows: an older controller then saves no note, in any category, from a member's messages before
 their removal. If profile removals exist and no channels are given, or a channel isn't a numeric
 Discord id, it changes nothing and exits with an error. It works on the database as it is and never
-applies this release's migrations: a database that never had member profiles is left as it was, and
-when rolling back below both `member-profiles` and `turn-provenance` the two commands can run in
-either order without one undoing the other. An older controller's channel summaries and archive observations don't check
+applies this release's migrations: a database that never had member profiles is left as it was.
+An older controller's channel summaries and archive observations don't check
 removals, and it doesn't remove a note when a member it quoted erases, as before member profiles. Conversation notes and exchanges are kept. Rolling back Fri
 alone needs no cleanup: an older Fri saves nothing to profiles and doesn't ask for them, so the
 controller shows it only each conversation's own notes, leaving out any that quote another member.
@@ -445,13 +374,3 @@ needs no cleanup: an older Fri doesn't send `summaries`, so the controller never
 builder runs. Summaries already stored stay unseen until a newer Fri returns, they expire (30 days),
 or the member's "forget me", memory off or Forget my chats removes them; run the purge as well if they
 should go at once.
-
-The complete `/srv/gene/data/fri` and `/srv/gene/secrets/fri-chatgpt` directories stay
-in place initially. Identity, read/write allowlists, memory, pending controls/reviews,
-reminders, reports and persistent buttons remain unchanged. See Fri's operations
-README for the exact installation JSON and new-installation alternative.
-
-Physical database separation remains a future project. In particular, command
-admission currently checks privacy revisions, source deduplication and pending music
-clarifications in one transaction. Splitting those tables now would weaken that
-boundary without a new cross-service protocol.

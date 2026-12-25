@@ -16,23 +16,15 @@ from gene.store import Store
 
 
 def pytest_cmdline_main(config):
-    """GENE_JOBS=n runs this run's tests in n processes side by side, each with its own share, and prints them in turn."""
+    """GENE_JOBS=n runs this run's tests in n processes side by side, each with its own share."""
     jobs = int(os.environ.get('GENE_JOBS') or 1)
     if jobs == 1:
         return None
     index, count = (int(part) for part in (os.environ.get('GENE_SHARD') or '0/1').split('/'))
-    with TemporaryDirectory(prefix='gene-test-jobs-') as folder:
-        running = []
-        for job in range(jobs):
-            output = Path(folder, str(job)).open('w+')
-            running.append((output, subprocess.Popen(
-                [sys.executable, '-m', 'pytest', *config.invocation_params.args], stdout=output, stderr=output,
-                env={**os.environ, 'GENE_JOBS': '1', 'GENE_SHARD': f'{index + count * job}/{count * jobs}'})))
-        codes = [process.wait() for _, process in running]
-        for output, _ in running:
-            output.seek(0)
-            print(output.read(), flush=True)
-            output.close()
+    running = [subprocess.Popen(
+        [sys.executable, '-m', 'pytest', *config.invocation_params.args],
+        env={**os.environ, 'GENE_JOBS': '1', 'GENE_SHARD': f'{index + count * job}/{count * jobs}'}) for job in range(jobs)]
+    codes = [process.wait() for process in running]
     failed = [code for code in codes if code not in (0, 5)]  # 5: a share without tests, as in a run of one small file.
     return failed[0] if failed else min(codes)
 

@@ -133,8 +133,7 @@ model access on the Fri side. Installing on a server is [host installation](docs
 | [Operator runbook](docs/operations.md) | operators: production operations, audio, releases, recovery, privacy |
 | [Maintainer release](ops/maintainer/batch-release.md) | operators: the Gene + Fri batch release script |
 | [Fri migration](docs/fri-migration.md) | the withdrawal, provenance and erasure rules between Fri and the controller, and the stand-alone Fri release coordinator |
-| [Fri workspace](docs/fri-foundation.md) | historical: the standalone controller's workspace, reminders and plans spec, kept for `v1.0.9` rollback |
-| [Fri tool results](docs/fri-reliability.md), [saved answer IDs](docs/saved-answer-ids.md) | tool-result reliability and the optional saved-answer capability |
+| [Saved answer IDs](docs/saved-answer-ids.md) | the optional saved-answer capability |
 | [Feature notes](docs/features/) | notes for individual features |
 | [Direction](docs/roadmap.md) | where the project is headed |
 | [AGENTS.md](AGENTS.md) | rules for maintainers and coding agents |

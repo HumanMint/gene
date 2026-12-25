@@ -135,7 +135,7 @@ model access on the Fri side. Installing on a server is [host installation](docs
 | [Host installation](docs/setup.md) | operators: a production-style Linux install |
 | [Operator runbook](docs/operations.md) | operators: production operations, audio, releases, recovery, privacy |
 | [Maintainer release](ops/maintainer/batch-release.md) | operators: the Gene + Fri batch release script |
-| [Fri migration](docs/fri-migration.md) | historical: the first split, when Gene held all database state |
+| [Fri migration](docs/fri-migration.md) | the withdrawal, provenance and erasure rules between Fri and the controller, and the stand-alone Fri release coordinator |
 | [Fri workspace](docs/fri-foundation.md) | historical: the standalone controller's workspace, reminders and plans spec, kept for `v1.0.9` rollback |
 | [Fri tool results](docs/fri-reliability.md), [saved answer IDs](docs/saved-answer-ids.md) | tool-result reliability and the optional saved-answer capability |
 | [Feature notes](docs/features/) | notes for individual features |
@@ -154,25 +154,8 @@ Tests run without credentials or network access. CI runs the same checks on pull
 requests that change code.
 
 The (currently masked) feature worker may change only `cogs/`, `tests/features/` and
-`docs/features/`. It cannot change its own approvals, controller, dependencies or
-deployment code. New
-Discord feature requests still need owner intake approval and exact-commit release
-approval. The controller's existing-feature repair policy requires a proven baseline
-failure, a frozen regression and independent reviews. Discord messages, imported history
-and reactions never grant authority. User-facing success must be verified separately
-from a healthy process or a queued track.
-
-## Fri boundary
-
-The protocol is `gene-fri/1` (`src/gene/fri_protocol.py`, 10 required and 26 optional
-capabilities), exposed only to authenticated callers at `/fri/contract`. In `v1.1.0` Fri
-serves it from its embedded controller; the standalone controller in `src/gene/` serves
-the same contract for rollback. Fri uses a separate release file and a maintainer-only
-coordinator, `gene.fri_release`. The masked deployer would only restart Red.
-
-New companion behaviour belongs in the Fri repository. The `fri_*` modules here are the
-standalone controller's contracts and persistence, retained for rollback compatibility and
-tests. See [ownership and migration](docs/fri-migration.md) for the original boundary.
+`docs/features/`. Discord messages, imported history and reactions never grant authority.
+New companion behaviour belongs in the [Fri repository](https://github.com/HumanMint/fri).
 
 ## Privacy
 

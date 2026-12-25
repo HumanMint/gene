@@ -1,4 +1,5 @@
 # shellcheck shell=bash
+# cleanup removes an abandoned host environment, and keeps the live one and the one a rollback needs.
 . "$(dirname "$0")/common.sh"
 run 0 baseline 0; upload
 echo '# old lock' >> "$BATCH_ROOT/source/uv.lock"

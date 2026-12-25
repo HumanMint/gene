@@ -117,53 +117,7 @@ Data an older release would keep serving after its own change to what the data d
 **A member's cutoffs across a rollback (gene #219).** An older release keeps its own clock's times: its erasure deletes the member's note removals and stamps its own time, and its note removal writes its own time over an earlier one's. With its clock behind, either can be earlier than what the newer release kept. The database keeps the later time, whoever writes: a removal deleted within its 90 days, or moved back, is kept in `personal_cutoff_floors`, and an erasure's stamp is never moved back. At its next start the newer release puts each kept removal back, and carries deleted ones into the member's erasure, before it serves anything. While it runs, the older release reads its removals as it wrote them (putting one back at once would refuse its own replacement of a note, which it doesn't check), so in that window a message sent just before a removal can still be kept, as before this change.
 
 ## Offline tests
-`FRI_REPO=<fri checkout> ops/maintainer/test/run.sh [t_name ...]` runs the script against mock hosts: stub docker, systemctl and curl, and a controller DB created by the old code as uid 10001. Each `docker run` executes the real command with the image's code: an export of OLD_G, this checkout for G, and FRI_REPO for F. The live release defaults to `f667001`; tests set `MOCK_OLD_G` / `MOCK_OLD_F` for others. It runs as the requested user and refuses anything it does not model. Every phase's exit code and the resulting state are asserted. Scenarios:
-- the full release, with a failing eval suite, then repeats of resume and cleanup
-- a failed health check with auto-rollback, a repeated rollback, then resume-old
-- players on the audio node for the whole window: no switch, then resume-old
-- the maintenance window: refusals outside it with no lock, staging or journal; the daylight-saving day; a drain, a Gene fence and a Fri-only fence whose waits cross 07:30 and resume the old release themselves; a drain that timed out after pausing, resumed after 07:30; a build, a check container and an eval suite cut off by the close; a stage cut off twice, the second time after rebuilding an image to a new ID; a failed eval rerun cancelling an earlier pass; a rollback with no readable clock; switched halves found after 07:30 rolled back at once; a passing release, and one kept by `accept-evals`, resumed after 07:30 once `verify-off` passed; one batch a day, the owner's exception, and the next day's retry; an automatic deployment that finishes during the drain's fence, which resumes development without draining, then a same-day retry refused until `CRITICAL_FIX`, whose drain is logged and leaves the controller's `batch_drained` hold; the same deployment recorded only in the controller DB, with no action-log line, which also stops the drain and refuses that day's retry. A fake `date` shifts only the window's clock (`TZ=UTC date +%s`); `tests/test_maintenance.py` covers the exact boundaries with a stopped clock.
-- a player appearing mid-switch
-- a failed Fri release that recovers itself, then rollback
-- an interrupted Fri release, reconciled by rollback
-- a rollback after resume, after a member removed a profile note, whose removal the downgrade keeps in the configured channel
-- a rollback to a release with member summaries but not summary dependencies (`34dbbb3`), which runs no downgrade: the old controller withdraws a member's message, and the database's triggers retire another member's reply, pending question, draft and reminder depending on that member's summary there and then
-- a controller env without the configured channels, which the rehearsal refuses
-- `stage` planning dependency and lock changes, refusing unsupported Python/build configuration changes and a `pyproject.toml` it can't parse, each before building; a difference in metadata alone goes through to a full release. The mock's live source tree holds OLD_G's own `pyproject.toml` and `uv.lock`
-- a downgrade probe that fails to run, which stops the rehearsal rather than skipping a downgrade; the rollback then runs the recorded list without probing
-- a rollback after resume with the controller down
-- a crash right after a mutation, then rollback
-- a rollback killed after it stops the new Gene, where resume refuses and a repeated rollback finishes
-- a live state outside the recorded pair, which rollback refuses without changes
-- a deployment that lands a third release while the rollback fence waits, refused before Fri or Gene is touched: the rollback journals its stop and resumes development at that release, and a repeated `resume-old` stays there; when the worker and deployer then fail to start, a repeated rollback refuses and names `resume-old`, which after 07:30 restores development there, and a repeat of it is safe
-- two changes during the rollback fence that no deployment explains, which keep the fence: `release.env` naming another runtime image under the same Gene, and a deployment beside a third Fri record. With the image put back, a repeated rollback after 07:30 finishes; with the Fri record put back, a repeated rollback resumes development at the deployed release, and a repeated `resume-old` stays there
-- a rollback fence that gives up while a deployment is still deploying, which then lands another Gene: a repeated rollback after 07:30 resumes development there rather than refusing the moved release with development paused
-- a Fri-only release rolled back and resumed, then a `rollback-fri` stopped by a moved Gene, then the script from before gene #121 running `rollback-fri` and killed once it stops Fri: `resume-old` checks the old pair rather than resuming as it is, and refuses with Fri stopped and development fenced; a repeated `rollback-fri` after 07:30 restores Fri, and `resume-old` resumes development
-- a Fri coordinator still holding its lock, which rollback waits out
-- a size `du` can't measure, which stops `stage` before it builds anything (every size `stage` and the switch read stops the phase on failure), and then the switch's own disk check after the attempt is journaled, which rolls back
-- backups moved to another filesystem, refused before the switch
-- backups bind-mounted on the same filesystem (same device number, renames refused), refused before the switch
-- the source tree bind-mounted onto itself, refused before the switch with Red still running
-- a killed batch shell whose Gene compose up keeps running, which rollback waits out
-- an owner's pause from before the release, with root-owned journal files at drain, which the release leaves in place
-- an owner's pause from before the release, then a drain fence that dies right after stopping the worker and deployer: `resume-old` after 07:30 starts them again, leaves the pause and says so
-- an owner's pause made during the batch, which stays: during the drain's fence, before `resume-old`, and before `resume` after a full release
-- an owner's pause between the fence's read of the setting and the batch's pause, which the batch never takes for its own, and which `resume-old` reports in its log, action-log `note` and exit message
-- an automatic deployment that lands another Gene during the drain's fence and uses the day, after which the worker and deployer fail to start: the drain journals its stop first, a new drain refuses, and `resume-old` after 07:30 resumes development at the moved Gene; a repeat is safe
-- a drain whose fence gives up while a deployment is still deploying, which then lands another Gene: `resume-old` after 07:30 resumes development there rather than refusing the moved release
-- a batch drained by the script from before pause audit ids (`8deef14`) and finished by this one: `resume-old`, `resume` after a full release, and `rollback-fri`'s stop lift its pause, and an owner's pause after it stays
-- root-owned DB journal files left by an interrupted Fri phase, recovered by rollback
-- a crash right after the pause commits
-- a resume repeated after an interrupted result write and after a complete one, and refused for a different result
-- cleanup pruning older release images while keeping this release's, non-release tags and an image a container uses
-- cleanup keeping the previous release's rollback images and, when repeated after a newer release went live, that release's pinned images, including an idle worker's
-- a rollback after resume retried with `BATCH_ATTEMPT=2`, for a Gene release and a Fri-only one, through resume and cleanup
-- a second-day release from `7d6e36a` (marked source, features already there), whose rollback keeps profile removals and reply-check findings and removes only member summaries
-- a Fri-only release that never touches Gene, then `rollback-fri` after resume, and `resume-old`
-- a Fri-only release whose `rollback-fri` finds Gene moved by a member request, before it starts and during its fence: it refuses with Fri untouched and development running; when the worker and deployer then fail to start, a repeat refuses and names `resume-old`, which restores development at the moved Gene; a repeated `resume-old` after either stays there
-- cleanup, repeated for a finished release while another is staged and drained, keeping every image of the unfinished one
-- a Fri-only coordinator crash mid-switch, a retry that doesn't retake the backup, then `rollback-fri` and a repeat of it
-- a third Fri release after a Fri-only release, which `rollback-fri` refuses without changes
-- a Gene-only release that never touches Fri, then a rollback that leaves Fri alone
+`FRI_REPO=<fri checkout> ops/maintainer/test/run.sh [t_name ...]` runs the script against mock hosts: stub docker, systemctl and curl, and a controller DB created by the old code as uid 10001. Each `docker run` executes the real command with the image's code: an export of OLD_G, this checkout for G, and FRI_REPO for F. The live release defaults to `f667001`; tests set `MOCK_OLD_G` / `MOCK_OLD_F` for others. It runs as the requested user and refuses anything it does not model. Every phase's exit code and the resulting state are asserted. Each `t_*.sh` says at its top what it covers.
 
 ## After the release
 - The owner can DM Fri "fri health" and should see the watch running, the controller up at G, and a fresh Gene heartbeat.
@@ -223,8 +177,7 @@ coding or automatic deployment runs.
 
 ## Host dependency plan
 
-The host install uses Python 3.11, the `red` extra and no dependency groups. The
-bootstrap operations instructions previously omitted extras; `red` follows the
+The host install uses Python 3.11, the `red` extra and no dependency groups. `red` follows the
 runtime Dockerfile and setup instructions. `audio` is not selected.
 
 When installation inputs change, stage checks lock freshness with `uv lock --check`,

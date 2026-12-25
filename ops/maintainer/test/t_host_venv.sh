@@ -1,4 +1,6 @@
 # shellcheck shell=bash
+# A dependency change: stage builds a new host environment beside the live one, gene switches to it, fri runs in it, and a
+# rollback puts the old one back.
 . "$(dirname "$0")/common.sh"
 run 0 baseline 0; upload
 # A candidate lock different from live; the archive itself remains an exact git archive.

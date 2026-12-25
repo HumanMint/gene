@@ -360,7 +360,7 @@ def pair_shell(tmp_path, changes):
     (fri_root/'release.json').write_text(json.dumps(record))
     (tmp_path/'state.json').write_text(json.dumps({
         'settings': settings, 'busy_jobs': 0, 'source': G, 'deployment': deployment,
-        'controller': {'health': 'healthy', 'http': '200', 'image': 'new-runtime'},
+        'controller': {'health': 'healthy', 'http': '200', 'image': 'new-fri'},
         'red': {'image': runtime, 'running': True}, 'fri_container': {'image': 'new-fri', 'running': True}}))
     (tmp_path/'manifest.json').write_text(json.dumps({
         'old': {'runtime': {'tag': f'gene-runtime:{OLD_G}', 'id': 'old-runtime'}, 'fri': {'id': 'old-fri'}},
@@ -374,7 +374,7 @@ def pair_shell(tmp_path, changes):
 
 @pytest.mark.parametrize('changes,rc', [
     ((), 0),
-    (('deployed',), 3),  # a deployment the fence waited out moved Gene: the rollback may resume as it is
+    (('deployed',), 1),  # Fri carries the controller, so even a deployment's change is left to the operator
     # gene #121 round 1: any change no deployment explains keeps the fence (exit 1), release.env included.
     (('runtime image',), 1),  # the same Gene under another runtime image
     (('deployed', 'fri record'), 1),  # a deployment, and a Fri record from outside the pair
@@ -386,7 +386,7 @@ def pair_shell(tmp_path, changes):
     (('deployed', 'no deployment'), 1),
     (('deployed', 'red on the old image'), 1),
 ])
-def test_only_a_deployment_explains_gene_moving_during_the_fence(tmp_path, changes, rc):
+def test_a_gene_that_moved_during_the_fence_is_left_to_the_operator(tmp_path, changes, rc):
     out = pair_shell(tmp_path, changes)
     assert out.returncode == rc, out.stderr
     assert ('outside the recorded old/new pair' in out.stderr) is (rc != 0), out.stderr

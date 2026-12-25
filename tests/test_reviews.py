@@ -4,7 +4,7 @@ import pytest
 
 from gene.reviews import request_reference
 from gene.store import Conflict, Store
-from tests.conftest import proposed
+from tests.controller import proposed
 from tests.test_api import actor, headers
 
 

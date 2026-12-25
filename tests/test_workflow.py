@@ -3,7 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from gene.store import Conflict, Store
-from tests.conftest import proposed, request
+from tests.controller import proposed, request
 
 
 def test_complete_review_deploy_rollback_flow(store):

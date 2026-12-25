@@ -8,7 +8,7 @@ from gene.api import create_app
 from gene.config import Settings
 from gene.deploy import Deployer
 from gene.store import Store
-from tests.conftest import proposed, request
+from tests.controller import proposed, request
 
 
 @pytest.mark.parametrize('candidate_healthy,rollback_healthy', [(True, True), (False, True), (False, False)])

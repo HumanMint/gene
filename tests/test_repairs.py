@@ -9,7 +9,7 @@ from gene.config import Settings
 from gene.repair_policy import ACTOR, POLICY, REVIEW_EFFORT, REVIEW_MODEL, regression_path
 from gene.repair_store import request
 from gene.store import Store
-from tests.conftest import proposed
+from tests.controller import proposed
 
 
 def payload(user='20', channel='1', guild='123', offset=0):

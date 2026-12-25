@@ -2,7 +2,7 @@ import pytest
 
 from gene.models import discover_models
 from gene.store import Conflict
-from tests.conftest import request
+from tests.controller import request
 from tests.test_api import actor, headers
 
 

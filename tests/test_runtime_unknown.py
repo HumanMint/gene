@@ -15,7 +15,7 @@ from gene.config import Settings
 from gene.deploy import Deployer
 from gene.requester_notices import claim
 from gene.store import Conflict, Store
-from tests.conftest import proposed
+from tests.controller import proposed
 from tests.test_requester_notices import shipped
 
 UNKNOWN = 'Release and automatic rollback both failed. Operator recovery required'

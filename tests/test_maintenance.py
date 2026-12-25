@@ -16,7 +16,7 @@ from gene import fri_release, maintenance
 from gene.deploy import Deployer
 from gene.gene_controls import COMMANDS
 from gene.store import Store
-from tests.conftest import proposed, ready_store
+from tests.controller import proposed, ready_store
 
 SCRIPT = Path(__file__).parents[1] / 'ops/maintainer/batch-release.sh'
 G, F = 'b' * 40, 'c' * 40
@@ -696,13 +696,29 @@ def test_a_refused_fri_release_changes_nothing_and_is_recorded(tmp_path, monkeyp
     assert json.loads((root/'release.json').read_text())['sha'] == OLD_F
 
 
+def controller_db(path):
+    """The tables batch-release.sh reads and writes in the controller's database, without a controller. The release
+    mocks run the script on the database Fri's own code creates."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(path) as db:
+        db.executescript('''
+            CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE jobs (id TEXT PRIMARY KEY, kind TEXT NOT NULL);
+            CREATE TABLE deployments (job_id TEXT PRIMARY KEY, sha TEXT NOT NULL, previous_sha TEXT NOT NULL,
+                state TEXT NOT NULL, at REAL NOT NULL);
+            CREATE TABLE audit (id INTEGER PRIMARY KEY, at REAL NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL,
+                target TEXT NOT NULL, detail TEXT NOT NULL);
+            INSERT INTO settings VALUES ('paused', 'false');''')
+    return path
+
+
 # The release script itself, run against an empty root: the gate runs before its lock, staging or
 # anything else, so a refusal leaves only its log line.
 def script(tmp_path, phase, when, journal=(), extra_env=None, g=G, db=True):
     root = tmp_path/'srv/gene'
     root.mkdir(parents=True, exist_ok=True)
     if db and not (root/'data/controller/gene.sqlite3').exists():
-        Store(root/'data/controller/gene.sqlite3')  # The daily cap reads the controller's deployments.
+        controller_db(root/'data/controller/gene.sqlite3')  # The daily cap reads the controller's deployments.
     if journal:
         stage = root/f'staging/batch-{g}-{F}'
         stage.mkdir(parents=True, exist_ok=True)
@@ -881,36 +897,28 @@ def test_a_batch_drained_before_the_log_existed_counts_by_its_journal(tmp_path):
     assert 'REFUSED' not in out.stderr
 
 
-def controller(root):
-    """The controller DB at the path batch-release.sh reads."""
-    return ready_store(root/'data/controller/gene.sqlite3')
-
-
-def deploy(store, job, success):
-    """The deployer claims the job and finishes it, without writing a line to the production-action log."""
-    claimed = store.claim_deploy()
-    assert claimed['id'] == job['id']
-    store.finish_deploy(claimed['id'], claimed['lease'], success, 'Healthy' if success else 'Failed')
+def claimed(root, job, kind, when, state='deployed'):
+    """A deployment the controller's deployer claimed, without a line in the production-action log. No kind: its job is gone."""
+    path = root/'data/controller/gene.sqlite3'
+    with sqlite3.connect(path if path.exists() else controller_db(path)) as db:
+        if kind:
+            db.execute('INSERT INTO jobs VALUES (?,?)', (job, kind))
+        db.execute('INSERT INTO deployments VALUES (?,?,?,?,?)', (job, G, OLD_G, state, at(when)))
 
 
 @needs_bash4
-def test_the_daily_cap_counts_a_deployment_the_controller_claimed_without_a_log_line(tmp_path, monkeypatch):
+def test_the_daily_cap_counts_a_deployment_the_controller_claimed_without_a_log_line(tmp_path):
     # gene #68: the controller's own deployment record decides, whatever reached the action log.
     root = tmp_path/'srv/gene'
-    store = controller(root)
-    clocks(monkeypatch, '2026-10-27T04:10:00-07:00')
-    deploy(store, approved(store, G, 'message-1'), True)  # yesterday's
-    clocks(monkeypatch, '2026-10-28T04:02:00-07:00')
-    deploy(store, store.rollback('guild', 'owner'), True)  # restoring service never counts
+    claimed(root, 'job-1', 'feature', '2026-10-27T04:10:00-07:00')  # yesterday's
+    claimed(root, 'job-2', 'rollback', '2026-10-28T04:02:00-07:00')  # restoring service never counts
     out, _, rows = script(tmp_path, 'baseline', '2026-10-28T04:40:00-07:00')
     assert 'REFUSED' not in out.stderr
-    clocks(monkeypatch, '2026-10-28T04:41:00-07:00')
-    job = approved(store, 'e'*40, 'message-2')
-    deploy(store, job, False)  # claimed today and failed
+    claimed(root, 'job-3', 'feature', '2026-10-28T04:41:00-07:00', 'failed')
     out, _, rows = script(tmp_path, 'stage', '2026-10-28T04:45:00-07:00')
     assert not [row for row in rows if row['action'].startswith('deploy ')]
     assert out.returncode == 4
-    assert f'the controller claimed an automatic deployment today: feature job {job["id"]}' in out.stderr
+    assert 'the controller claimed an automatic deployment today: feature job job-3' in out.stderr
     assert "CRITICAL_FIX='<reason>'" in out.stderr
     assert rows[-1]['action'] == 'batch-release stage' and rows[-1]['outcome'].startswith('refused')
     out, _, _ = script(tmp_path, 'baseline', '2026-10-29T04:05:00-07:00')  # the next day's window
@@ -923,14 +931,7 @@ def test_the_daily_cap_counts_a_deployment_the_controller_claimed_without_a_log_
     ('repair', '2026-10-29T01:00:00-07:00'),  # dated later than now: the clock went back
 ])
 def test_the_daily_cap_counts_deployments_as_the_controller_does(tmp_path, job_kind, claimed_at):
-    root = tmp_path/'srv/gene'
-    controller(root)
-    with sqlite3.connect(root/'data/controller/gene.sqlite3') as db:
-        if job_kind:
-            db.execute('INSERT INTO jobs(id,guild_id,user_id,source_id,source_url,body,state,created,updated,kind) '
-                       "VALUES ('job-1','guild','member','src-1','','request','deployed',?,?,?)",
-                       (at(claimed_at), at(claimed_at), job_kind))
-        db.execute("INSERT INTO deployments VALUES ('job-1',?,?,'deployed',?)", (G, OLD_G, at(claimed_at)))
+    claimed(tmp_path/'srv/gene', 'job-1', job_kind, claimed_at)
     out, _, _ = script(tmp_path, 'baseline', '2026-10-28T04:40:00-07:00')
     assert out.returncode == 4
     assert f'the controller claimed an automatic deployment today: {job_kind or "unrecorded"} job job-1' in out.stderr
@@ -958,11 +959,14 @@ def pausing(tmp_path, *steps):
     paused setting after: each step is `ours` (the fence's pause), `lost-id` (that pause, killed before its
     audit id reached the journal), `other-batch` (the same, by another batch), `owner-pause`, `owner-resume`, `resume`
     (resume_services) or `lost-done` (that resume, killed before its journal line)."""
-    store = Store(tmp_path/'data/gene.sqlite3')
-    store.set_paused(False, 'owner')
+    controller_db(tmp_path/'data/gene.sqlite3')
     (tmp_path/'staging/batch-x').mkdir(parents=True)
-    owner = f'"{sys.executable}" -c "import sys; from pathlib import Path; from gene.store import Store; ' \
-            'Store(Path(sys.argv[1])).set_paused(sys.argv[2] == \'pause\', \'555\')" "$DATA/gene.sqlite3"'
+    (tmp_path/'owner.py').write_text('''import sqlite3, sys, time
+with sqlite3.connect(sys.argv[1]) as db:
+    db.execute("UPDATE settings SET value=? WHERE key='paused'", ('true' if sys.argv[2] == 'pause' else 'false',))
+    db.execute('INSERT INTO audit(at,actor,action,target,detail) VALUES (?,?,?,?,?)', (time.time(), '555', sys.argv[2], '', ''))
+''')
+    owner = f'"{sys.executable}" "{tmp_path}/owner.py" "$DATA/gene.sqlite3"'
     calls = {
         'ours': 'mark intent:pause; pause_development',
         'lost-id': "mark intent:pause; pause_development; sed -i '/^paused:/d' \"$JOURNAL\"",
@@ -988,7 +992,7 @@ die() {{ echo "FAIL: $*" >&2; exit 1; }}
         paused = db.execute("SELECT value FROM settings WHERE key='paused'").fetchone()[0]
         events = db.execute("SELECT actor,action FROM audit WHERE action IN ('pause','resume') ORDER BY id").fetchall()
     journal = (tmp_path/'journal').read_text().split() if (tmp_path/'journal').exists() else []
-    return out, paused, events[1:], journal  # the fixture's own first resume left out
+    return out, paused, events, journal
 
 
 @needs_bash4

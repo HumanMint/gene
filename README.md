@@ -117,7 +117,7 @@ model access on the Fri side. Installing on a server is [host installation](docs
 | --- | --- |
 | `cogs/` | Red extensions: the Gene panel and commands, meme highlights |
 | `src/gene/` | Red integration (`runtime*.py`), release helpers, audio adapters, and the legacy standalone controller, worker and deployer |
-| `scripts/` | local development (`dev.py`), configuration, host install, audio and history tools |
+| `scripts/` | local development (`dev.py`), configuration, host install, audio and image-retention tools |
 | `ops/` | Dockerfiles, Compose files (including `fri-embedded.yml` and `red-embedded.yml`), systemd units, the maintainer release script |
 | `audio-plugin/` | the Lavalink source plugin and playback probes |
 | `tests/` | state, authorization, persistence, failure-recovery and feature tests |

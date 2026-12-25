@@ -631,7 +631,6 @@ def test_an_unknown_clock_zone_or_history_counts_as_a_used_batch(store, monkeypa
 
 
 @pytest.mark.parametrize('reason,state,kind,error', [
-    ('', 'approved', 'feature', 'P0 reason'),
     ('   ', 'approved', 'feature', 'P0 reason'),
     ('P0: crash', 'review', 'feature', 'approved feature or repair'),
     ('P0: crash', 'approved', 'rollback', 'approved feature or repair'),

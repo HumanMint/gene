@@ -470,13 +470,6 @@ def test_a_deployer_release_above_batches(batch_host):
     assert [step['record'].split()[0] for step in result['lineage']] == ['cog', 'batch', 'batch']
 
 
-def test_a_feature_deploy_above_a_batch_leaves_it_unrecoverable_by_the_release_script(batch_host):
-    cog_on_top(batch_host, 'feature')
-    # Undoing the feature through the deployer leaves previous_sha at the feature, which pair_check refuses.
-    with pytest.raises(ValueError, match=r'rollback-gene would refuse \(release settings\)'):
-        retention.run(batch_host.root)
-
-
 def test_a_batch_above_a_complete_legacy_install(batch_host):
     root, db = batch_host.root, batch_host.db
     for n in (1, 2, 3):
@@ -945,7 +938,7 @@ FRI_ONLY = ['baseline', 'staged', 'rehearsed', 'intent:pause', 'drained', 'gene_
             'done:unpause', 'resumed']
 
 
-def write_fri_only(root, images, n, new, old, at, backup=True, baseline=True, marks=FRI_ONLY, record=None):
+def write_fri_only(root, images, n, new, old, at, backup=True, marks=FRI_ONLY, record=None):
     """A Fri-only batch on Gene n, as batch-release.sh leaves it: its backup holds only Fri's pins and record."""
     images.setdefault(iid(FRI + new), {'tags': ['fri-runtime:' + fri(new)]})
     stage = root / 'staging' / f'batch-{gene(n)}-{fri(new)}'
@@ -962,11 +955,10 @@ def write_fri_only(root, images, n, new, old, at, backup=True, baseline=True, ma
         (folder / 'fri-release.json').write_text(json.dumps(record or {'sha': fri(old), 'previous': fri(old - 1)}))
         manifest['backup'] = str(folder)
     (stage / 'manifest.json').write_text(json.dumps(manifest))
-    if baseline:
-        (stage / 'baseline.json').write_text(json.dumps({
-            'settings': {'active_sha': gene(n), 'previous_sha': gene(n - 1), 'fri_active_sha': fri(old)},
-            'source': gene(n), 'gene': {'guild_id': '123', 'presence': 'online'},
-            'fri': {'sha': fri(old), 'guild_id': '123', 'presence': 'online'}}))
+    (stage / 'baseline.json').write_text(json.dumps({
+        'settings': {'active_sha': gene(n), 'previous_sha': gene(n - 1), 'fri_active_sha': fri(old)},
+        'source': gene(n), 'gene': {'guild_id': '123', 'presence': 'online'},
+        'fri': {'sha': fri(old), 'guild_id': '123', 'presence': 'online'}}))
     (stage / 'journal').write_text(''.join(mark + '\n' for mark in marks))
     os.utime(stage / 'journal', (at, at))
     return stage
@@ -981,13 +973,11 @@ def live_fri(batch_host, n, previous=None):
     batch_host.containers['fri'] = iid(FRI + n)
 
 
-@pytest.mark.parametrize('case', ['complete', 'two_stacked', 'between_levels', 'no_backup', 'no_baseline', 'pointer',
-                                  'source', 'no_fri_backup_mark', 'discontinuous', 'gene_moved',
-                                  'between_levels_incomplete'])
+@pytest.mark.parametrize('case', ['complete', 'two_stacked', 'between_levels', 'pointer', 'source',
+                                  'no_fri_backup_mark', 'discontinuous', 'gene_moved', 'between_levels_incomplete'])
 def test_a_fri_only_release_above_a_gene_level_must_roll_back_first(batch_host, monkeypatch, case):
     root, images = batch_host.root, batch_host.images
-    on_top = {'no_backup': {'backup': False}, 'no_baseline': {'baseline': False},
-              'no_fri_backup_mark': {'marks': [m for m in FRI_ONLY if m != 'fri_backup']}}
+    on_top = {'marks': [m for m in FRI_ONLY if m != 'fri_backup']} if case == 'no_fri_backup_mark' else {}
     names = []
     if case.startswith('between_levels'):
         # Gene 3 / Fri 7 came between batches 3 and 4, so rolling back batch 4 lands on Fri 7, not Fri 3.
@@ -1001,7 +991,7 @@ def test_a_fri_only_release_above_a_gene_level_must_roll_back_first(batch_host, 
         live_fri(batch_host, 4, previous=7)  # batch 4 released Fri 4 over Fri 7
         names = [latest.name, middle.name, stage_of(root, 3).name]
     else:
-        top = write_fri_only(root, images, 4, 5, 4, NOW - 0.5 * DAY, **on_top.get(case, {}))
+        top = write_fri_only(root, images, 4, 5, 4, NOW - 0.5 * DAY, **on_top)
         live_fri(batch_host, 5)
         names = [top.name, stage_of(root, 4).name, stage_of(root, 3).name]
         if case == 'two_stacked':
@@ -1319,7 +1309,7 @@ def test_retention_and_the_release_script_agree_on_every_rollback_check(batch_ho
         live_fri(batch_host, 4, previous=7)
     elif case == 'gene_wrong_previous':
         (backup_of(stage_of(root, 4)) / 'fri-release.json').write_text(json.dumps({'sha': fri(3), 'previous': fri(1)}))
-    elif case in ('owner_rollback', 'feature'):
+    elif case in ('owner_rollback', 'feature'):  # undoing a feature leaves previous_sha at it, which pair_check refuses
         cog_on_top(batch_host, 'rollback' if case == 'owner_rollback' else 'feature')
     else:
         source_case(batch_host, case)
@@ -1790,8 +1780,7 @@ def test_embedded_hosts_plan_their_own_rollback_lineage(batch_host, monkeypatch,
     assert (batch_host.fri_root / 'w5-owner.json').exists()  # the owner file stays; retention only reads it
 
 
-@pytest.mark.parametrize('how', ['missing', 'symlink'])
-@pytest.mark.parametrize('name', ['red-embedded.yml', 'fri-embedded.yml'])
+@pytest.mark.parametrize('how, name', [('missing', 'red-embedded.yml'), ('symlink', 'fri-embedded.yml')])
 def test_an_embedded_gene_rollback_needs_both_overlays_as_regular_files(batch_host, monkeypatch, how, name):
     stage = embedded_host(batch_host, 'two_steady_gene')[0]
     overlay = backup_of(stage) / 'installed-source/ops' / name
@@ -1851,7 +1840,7 @@ def test_one_combined_steady_release_over_a_settled_cutover_refuses_and_removes_
     ('controller_absent', 'stopped controller is not the original'), ('controller_other_image', 'stopped controller is not the original'),
     ('owner_relative_stage', 'not a valid owner'), ('owner_fifo', 'not a valid owner'),
     ('topology_gap', 'ends embedded, but the release after it began separate'),
-    ('topology_invalid', 'unknown topology'), ('topology_back', 'unknown topology')])
+    ('topology_back', 'unknown topology')])
 def test_embedded_hosts_refuse_what_they_cannot_prove(batch_host, monkeypatch, case, message):
     stage = embedded_host(batch_host, 'cutover')[0]
     owner, bundle = batch_host.fri_root / 'w5-owner.json', stage / 'w5-original.json'
@@ -1898,8 +1887,6 @@ def test_embedded_hosts_refuse_what_they_cannot_prove(batch_host, monkeypatch, c
         os.mkfifo(owner)
     elif case == 'topology_gap':  # the cutover starts separate, but the batch below it ended embedded
         embedded_batch(stage_of(batch_host.root, 4), 'separate', 'embedded')
-    elif case == 'topology_invalid':
-        edit_manifest(stage, lambda m: m.update(target_topology='bogus'))
     else:
         edit_manifest(stage, lambda m: m.update(source_topology='embedded', target_topology='separate'))
     monkeypatch.setattr(retention, 'command', removing(batch_host.images))

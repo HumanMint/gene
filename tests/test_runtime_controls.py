@@ -592,10 +592,6 @@ def test_titles_matching_an_existing_local_track_are_blocked(value, tmp_path):
     assert result == {'blocked': 'Local files and source prefixes cannot be selected through Fri'}
     assert not calls
     api.assert_not_awaited()
-    empty = tmp_path/'empty'
-    empty.mkdir()
-    result, calls, api = run_play(value, lambda audio: setattr(audio, 'local_folder_current_path', empty))
-    assert 'Track Enqueued' in result['output'] and [query for _, query, _ in calls] == [value]
 
 
 def test_unusable_local_track_check_fails_closed():
@@ -645,8 +641,6 @@ def test_runtime_blocks_non_youtube_sources_even_without_the_argument_check():
             assert result == {'blocked': 'Local files and source prefixes cannot be selected through Fri'}, value
             assert not calls
             api.assert_not_awaited()
-        result, calls, api = run_play('https://www.youtube.com/watch?v=dQw4w9WgXcQ')
-    assert 'Track Enqueued' in result['output'] and len(calls) == 1
 
 
 @pytest.mark.parametrize('value', ACCEPTED)

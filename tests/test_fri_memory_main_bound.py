@@ -10,6 +10,7 @@ than #235 did (dd7441e, main with #235), with no exemption.
 Each validator, kept verbatim beside this test as a reference, must keep every note this one keeps: for the reviewed
 repros, and for generated and fuzzed messages, with and without emoji, symbols, invisible characters and apostrophes
 spelled other ways."""
+import functools
 import importlib.util
 import itertools
 import random
@@ -53,11 +54,16 @@ CLAIMS = [('games', 'i like chess'), ('nickname', 'call me dan'), ('nickname', '
           ('music', 'my fav band is slowdive'), ('projects', 'im building a mod'), ('nickname', 'call me comet')]
 
 
+# Every bound reads the same messages: this module's answers are worked out once, not once per bound.
+@functools.lru_cache(maxsize=2**16)
+def keeps(validator, category, evidence, text):
+    return validator({'category': category, 'evidence': evidence}, text) is not None
+
+
 def leaks(messages, bound=MAIN):
     """Each (category, evidence, text) this module keeps and the bound refuses."""
     return [(category, evidence, text) for category, evidence, text in messages
-            if personal_note({'category': category, 'evidence': evidence}, text) is not None
-            and bound({'category': category, 'evidence': evidence}, text) is None]
+            if keeps(personal_note, category, evidence, text) and not keeps(bound, category, evidence, text)]
 
 
 # Every leak the reviews found, and the shapes around them: none may be kept.
@@ -217,14 +223,14 @@ def condition_lines(count, seed):
 @pytest.mark.parametrize('sha', BOUNDS)
 def test_generated_condition_lines_are_never_kept_where_a_bound_refuses_them(sha):
     messages = list(condition_lines(20000, 186))
-    assert sum(BOUNDS[sha]({'category': c, 'evidence': e}, t) is not None for c, e, t in messages) > 2000  # Many kept.
+    assert sum(keeps(BOUNDS[sha], c, e, t) for c, e, t in messages) > 2000  # Many kept.
     assert not leaks(messages, BOUNDS[sha])
 
 
 @pytest.mark.parametrize('sha', BOUNDS)
 def test_generated_reports_and_conditions_are_never_kept_where_a_bound_refuses_them(sha):
     messages = list(generated(20000, 172))
-    assert sum(BOUNDS[sha]({'category': c, 'evidence': e}, t) is None for c, e, t in messages) > 5000  # Many refused.
+    assert sum(not keeps(BOUNDS[sha], c, e, t) for c, e, t in messages) > 5000  # Many refused.
     assert not leaks(messages, BOUNDS[sha])
 
 
@@ -232,14 +238,14 @@ def test_generated_reports_and_conditions_are_never_kept_where_a_bound_refuses_t
 def test_generated_attributions_past_a_noun_or_activity_are_never_kept_where_a_bound_refuses_them(sha):
     messages = list(attributions(20000, 189))
     # Many kept, by #189 too (836), which refuses most of these attributions already.
-    assert sum(BOUNDS[sha]({'category': c, 'evidence': e}, t) is not None for c, e, t in messages) > 500
+    assert sum(keeps(BOUNDS[sha], c, e, t) for c, e, t in messages) > 500
     assert not leaks(messages, BOUNDS[sha])
 
 
 @pytest.mark.parametrize('sha', BOUNDS)
 def test_fuzzed_messages_are_never_kept_where_a_bound_refuses_them(sha):
     messages = list(fuzzed(20000, 173))
-    assert sum(personal_note({'category': c, 'evidence': e}, t) is not None for c, e, t in messages) > 1000
+    assert sum(keeps(personal_note, c, e, t) for c, e, t in messages) > 1000
     assert not leaks(messages, BOUNDS[sha])
 
 
@@ -273,8 +279,8 @@ def sprinkled(messages, seed):
 def test_messages_with_emoji_and_other_apostrophes_are_never_kept_where_a_bound_refuses_them(sha):
     messages = list(sprinkled(itertools.chain(generated(8000, 190), condition_lines(8000, 1900),
                                               attributions(4000, 19000), fuzzed(8000, 190000)), 190))
-    assert sum(personal_note({'category': c, 'evidence': e}, t) is not None for c, e, t in messages) > 2000
-    assert sum(BOUNDS[sha]({'category': c, 'evidence': e}, t) is not None for c, e, t in messages) > 2000
+    assert sum(keeps(personal_note, c, e, t) for c, e, t in messages) > 2000
+    assert sum(keeps(BOUNDS[sha], c, e, t) for c, e, t in messages) > 2000
     assert not leaks(messages, BOUNDS[sha])
 
 
@@ -313,8 +319,8 @@ def stacked(messages, seed):
 def test_messages_with_stacked_obfuscations_are_never_kept_where_a_bound_refuses_them(sha):
     messages = list(stacked(itertools.chain(generated(6000, 207), condition_lines(6000, 2070),
                                             fuzzed(6000, 20700)), 207))
-    assert sum(personal_note({'category': c, 'evidence': e}, t) is not None for c, e, t in messages) > 1500
-    assert sum(BOUNDS[sha]({'category': c, 'evidence': e}, t) is None for c, e, t in messages) > 5000
+    assert sum(keeps(personal_note, c, e, t) for c, e, t in messages) > 1500
+    assert sum(not keeps(BOUNDS[sha], c, e, t) for c, e, t in messages) > 5000
     assert not leaks(messages, BOUNDS[sha])
 
 
@@ -369,8 +375,8 @@ def asided(messages, seed, faces=None, hedges=None, breaks=None, rests=None):
 def test_messages_with_212s_shapes_are_never_kept_where_a_bound_refuses_them(sha):
     messages = list(asided(itertools.chain(generated(6000, 212), condition_lines(6000, 2120),
                                            fuzzed(6000, 21200)), 212))
-    assert sum(personal_note({'category': c, 'evidence': e}, t) is not None for c, e, t in messages) > 1500
-    assert sum(BOUNDS[sha]({'category': c, 'evidence': e}, t) is None for c, e, t in messages) > 5000
+    assert sum(keeps(personal_note, c, e, t) for c, e, t in messages) > 1500
+    assert sum(not keeps(BOUNDS[sha], c, e, t) for c, e, t in messages) > 5000
     assert not leaks(messages, BOUNDS[sha])
 
 
@@ -386,8 +392,8 @@ MODIFIED_HEDGES = ['i probably think', 'i definitely believe', 'i firmly believe
 def test_messages_with_221s_shapes_are_never_kept_where_a_bound_refuses_them(sha):
     messages = list(asided(itertools.chain(generated(6000, 221), condition_lines(6000, 2210), fuzzed(6000, 22100)),
                            221, SPACED_FACES, MODIFIED_HEDGES))
-    assert sum(personal_note({'category': c, 'evidence': e}, t) is not None for c, e, t in messages) > 1500
-    assert sum(BOUNDS[sha]({'category': c, 'evidence': e}, t) is None for c, e, t in messages) > 5000
+    assert sum(keeps(personal_note, c, e, t) for c, e, t in messages) > 1500
+    assert sum(not keeps(BOUNDS[sha], c, e, t) for c, e, t in messages) > 5000
     assert not leaks(messages, BOUNDS[sha])
 
 
@@ -402,8 +408,8 @@ BREAKS = ['\n', '\r\n', ' \n ', '\n\n', chr(0xA0), chr(0x2028), ' ']
 def test_messages_with_226s_shapes_are_never_kept_where_a_bound_refuses_them(sha):
     messages = list(asided(itertools.chain(generated(6000, 226), condition_lines(6000, 2260), fuzzed(6000, 22600)),
                            226, SEPARATED_FACES, MODIFIED_HEDGES, BREAKS))
-    assert sum(personal_note({'category': c, 'evidence': e}, t) is not None for c, e, t in messages) > 1500
-    assert sum(BOUNDS[sha]({'category': c, 'evidence': e}, t) is None for c, e, t in messages) > 5000
+    assert sum(keeps(personal_note, c, e, t) for c, e, t in messages) > 1500
+    assert sum(not keeps(BOUNDS[sha], c, e, t) for c, e, t in messages) > 5000
     assert not leaks(messages, BOUNDS[sha])
 
 
@@ -424,8 +430,8 @@ CHAINED_REPORTS = ['would\nhave\nsaid', 'would\noften\nsay', 'has been\nsaying',
 def test_messages_with_236s_shapes_are_never_kept_where_a_bound_refuses_them(sha):
     messages = list(asided(itertools.chain(generated(6000, 236), condition_lines(6000, 2360), fuzzed(6000, 23600)),
                            236, SEPARATED_FACES, MODIFIED_HEDGES, BREAKS, CHAINED_REPORTS))
-    assert sum(personal_note({'category': c, 'evidence': e}, t) is not None for c, e, t in messages) > 1500
-    assert sum(BOUNDS[sha]({'category': c, 'evidence': e}, t) is None for c, e, t in messages) > 5000
+    assert sum(keeps(personal_note, c, e, t) for c, e, t in messages) > 1500
+    assert sum(not keeps(BOUNDS[sha], c, e, t) for c, e, t in messages) > 5000
     assert not leaks(messages, BOUNDS[sha])
 
 
@@ -433,8 +439,8 @@ def test_messages_with_236s_shapes_are_never_kept_where_a_bound_refuses_them(sha
 def test_messages_with_231s_shapes_are_never_kept_where_a_bound_refuses_them(sha):
     messages = list(asided(itertools.chain(generated(6000, 231), condition_lines(6000, 2310), fuzzed(6000, 23100)),
                            231, SEPARATED_FACES, MODIFIED_HEDGES, BREAKS, BROKEN_REPORTS))
-    assert sum(personal_note({'category': c, 'evidence': e}, t) is not None for c, e, t in messages) > 1500
-    assert sum(BOUNDS[sha]({'category': c, 'evidence': e}, t) is None for c, e, t in messages) > 5000
+    assert sum(keeps(personal_note, c, e, t) for c, e, t in messages) > 1500
+    assert sum(not keeps(BOUNDS[sha], c, e, t) for c, e, t in messages) > 5000
     assert not leaks(messages, BOUNDS[sha])
 
 
@@ -492,8 +498,8 @@ def passive_and_object_reports(count, seed):
 def test_messages_with_239s_and_242s_shapes_are_never_kept_where_a_bound_refuses_them(sha):
     messages = list(asided(passive_and_object_reports(18000, 239), 239, SEPARATED_FACES, MODIFIED_HEDGES, BREAKS,
                            CHAINED_REPORTS))
-    assert sum(personal_note({'category': c, 'evidence': e}, t) is not None for c, e, t in messages) > 1500
-    assert sum(BOUNDS[sha]({'category': c, 'evidence': e}, t) is None for c, e, t in messages) > 5000
+    assert sum(keeps(personal_note, c, e, t) for c, e, t in messages) > 1500
+    assert sum(not keeps(BOUNDS[sha], c, e, t) for c, e, t in messages) > 5000
     assert not leaks(messages, BOUNDS[sha])
 
 
@@ -525,7 +531,7 @@ def perceptions(count, seed):
 @pytest.mark.parametrize('sha', BOUNDS)
 def test_messages_with_254s_objects_are_never_kept_where_a_bound_refuses_them(sha):
     messages = list(asided(perceptions(6000, 254), 254, SEPARATED_FACES, MODIFIED_HEDGES, BREAKS, CHAINED_REPORTS))
-    assert sum(personal_note({'category': c, 'evidence': e}, t) is not None for c, e, t in messages) > 200
+    assert sum(keeps(personal_note, c, e, t) for c, e, t in messages) > 200
     assert not leaks(messages, BOUNDS[sha])
 
 # Sol round 2 of #259 (R2-B1): evidence holding a passive verb or a report heard of its own, with what may follow it in
@@ -554,7 +560,7 @@ def evidence_with_verbs(count, seed):
 def test_evidence_with_a_verb_of_its_own_is_never_kept_where_a_bound_refuses_it(sha):
     messages = list(asided(evidence_with_verbs(4000, 259), 259, SEPARATED_FACES, MODIFIED_HEDGES, BREAKS,
                            CHAINED_REPORTS))
-    assert sum(BOUNDS[sha]({'category': c, 'evidence': e}, t) is None for c, e, t in messages) > 500
+    assert sum(not keeps(BOUNDS[sha], c, e, t) for c, e, t in messages) > 500
     assert not leaks(messages, BOUNDS[sha])
 
 

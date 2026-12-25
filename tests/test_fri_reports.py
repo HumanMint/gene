@@ -1,4 +1,4 @@
-"""Learning receipt persistence, owner-only navigation and actual Discord call signatures."""
+"""Learning receipt persistence and owner-only navigation."""
 
 
 import pytest

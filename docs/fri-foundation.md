@@ -285,9 +285,8 @@ These checks do not prove audible playback or guarantee that every public questi
 has an accessible, current answer.
 
 `tests/test_fri_workspace.py` covers persistence, scope isolation, erase/revision
-fences, fresh owner approvals, stale draft versions, restart and ambiguous sends,
-revoked permissions, lost controller receipts and the bounded tool chain. Existing
-Gene controls and repair tests remain relevant. `python -m fri.fri_eval --suite
-foundation` checks actual model choices using synthetic isolated cases: it cannot
-save conversations or post to Discord. Delivery tests use a fake Discord transport;
-they do not replace a member's real interaction with the new preview.
+fences, fresh owner approvals, stale draft versions, restart and ambiguous sends.
+Fri's repository tests the Discord side. Existing Gene controls and repair tests
+remain relevant. `python -m fri.fri_eval --suite foundation` checks actual model
+choices using synthetic isolated cases: it cannot save conversations or post to
+Discord. None of these replace a member's real interaction with the new preview.

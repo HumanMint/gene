@@ -186,6 +186,19 @@ def test_api_service_and_scope_boundaries(api):
     assert api.post('/social/reminders/prepare', json=body, headers={'Authorization': 'Bearer fri'}).status_code == 200
 
 
+def test_a_plan_is_prepared_and_published_through_the_api_in_a_public_channel_only(api):
+    def post(path, scope, at=0, **body):
+        body['source'] = source(at, interaction=at > 0, public=True).model_dump()
+        return api.post('/social/plans/'+path, json={**scope, 'revision': 0, **body}, headers={'Authorization': 'Bearer fri'})
+    plan = {'title': 'Helldivers', 'local_times': future()+'\n'+future(2), 'timezone': 'UTC',
+            'request_text': 'help us choose times for Helldivers'}
+    assert post('prepare', DM, **plan).status_code == 403
+    item = post('prepare', PUBLIC, **plan).json()['id']
+    assert api.post(f'/social/plans/{item}/bind', json={**PUBLIC, 'message_id': '777'},
+                    headers={'Authorization': 'Bearer fri'}).status_code == 200
+    assert post(item+'/decide', PUBLIC, 1, decision='publish', preview_id='777').json()['state'] == 'open'
+
+
 def test_forget_erases_personal_notes_and_social_rows_without_removing_other_members_work(store):
     social = Social(store)
     store.save_chat('123', 'private:999', '10', 0, 'I like Minecraft', 'noted', 'model', 'high',

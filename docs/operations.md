@@ -304,7 +304,6 @@ The maintenance policy and state live privately under `/srv/gene/maintenance/`:
 - `image-retention-plan.json`, `image-retention-result.json` and `image-retention-status.json`: the
   latest plan, removals and health record. They contain image metadata, never environment
   credentials or conversation data.
-- `image-retention.lock`: held across discovery and cleanup.
 
 The hardened service allows controller-directory access for SQLite's WAL shared-memory and
 locking files, and appends to the action log. Controller queries use `mode=ro` and `query_only`;
@@ -328,7 +327,7 @@ check them: `systemd-analyze verify` and `systemd-analyze calendar '*-*-* 07:10 
 sudo python3 /srv/gene/maintenance/current/gene_image_retention.py
 ```
 
-It takes `maintenance/image-retention.lock` and `batch-release.lock` for its run, writes `image-retention-plan.json` and
+It takes `batch-release.lock` for its run, writes `image-retention-plan.json` and
 `image-retention-status.json`, and appends one action-log line. It reads Docker metadata, the
 controller DB read-only and the staging records; it starts no container and removes nothing.
 Review the plan; only then set `"apply_enabled": true` in the policy, in a window, and log it.

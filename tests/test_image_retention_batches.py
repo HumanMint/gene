@@ -571,7 +571,7 @@ def test_status_records_success_failure_and_skips(batch_host, monkeypatch):
     assert record['last_success'] == first['last_success']
     assert actions(root)[-1]['outcome'].startswith('failed: ValueError: Malformed batch record')
     (stage_of(root, 3) / 'manifest.json').write_text((stage_of(root, 4) / 'manifest.json').read_text())
-    lock = (root / 'maintenance/image-retention.lock').open('a')
+    lock = (root / 'batch-release.lock').open('a')
     retention.fcntl.flock(lock, retention.fcntl.LOCK_EX | retention.fcntl.LOCK_NB)
     try:
         assert retention.execute(root) == (retention.REFUSED, None)
@@ -579,7 +579,8 @@ def test_status_records_success_failure_and_skips(batch_host, monkeypatch):
         lock.close()
     record = retention.read_json(path)
     assert record['last_run']['outcome'] == 'skipped' and record['consecutive_failures'] == 2
-    assert actions(root)[-1]['outcome'] == 'skipped: Another image-retention run holds its lock'
+    assert actions(root)[-1]['outcome'] == ('skipped: A batch-release command or another retention run '
+                                                 'holds batch-release.lock')
     monkeypatch.setattr(retention, 'command', systemctl())  # exit 4 counts as a successful service run
     report = retention.status(root, NOW + 60)
     assert report['status'] == 'failing' and not report['healthy']  # a skip clears no failure

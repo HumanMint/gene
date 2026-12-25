@@ -53,8 +53,8 @@ def code(tag):  # interpreter and environment for an image's Python
     repo, sha = tag.split(':')
     if repo == 'gene-runtime':
         return GENE_PY, ({'PYTHONPATH': OLD_SRC+'/src'} if sha == OLD_G else {})
-    if repo == 'fri-runtime':
-        return FRI_PY, {}
+    if repo == 'fri-runtime':  # MOCK_FRI_NO_POLL: the tag whose outside listener lacks the route Red polls
+        return FRI_PY, {'PYTHONPATH': os.path.dirname(os.path.dirname(__file__))+'/no_poll'} if tag == os.environ.get('MOCK_FRI_NO_POLL') else {}
     refuse('no Python modelled for '+tag)
 
 

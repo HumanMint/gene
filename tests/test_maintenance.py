@@ -1285,6 +1285,16 @@ build_host_venv "docker=$ROOT:3221225472"
     assert 'build_host_venv "${disk[@]}"' in functions('stage')
 
 
+def test_the_rehearsal_makes_every_call_red_makes():
+    root, calls = SCRIPT.parents[2], set()
+    for path in [*root.glob('cogs/**/*.py'), *root.glob('src/gene/runtime*.py')]:
+        text = path.read_text()
+        found = re.findall(r"\.api\('(GET|POST)',\s*'(/[^']*)'(?:\+claim\['id'\]\+'(/[^']*)')?", text)
+        assert len(found) == text.count('.api('), path  # A call written another way would go unseen.
+        calls |= {(method, start+('none'+end if end else '')) for method, start, end in found}
+    assert calls and calls == set(re.findall(r'\("(GET|POST)", "(/[^"]*)"', functions('w5_rehearse')))
+
+
 @pytest.mark.parametrize('free, admitted', [(6, False), (7, True)])
 def test_the_images_and_the_host_venv_share_one_disk_budget(tmp_path, free, admitted):
     code = functions('disk_admission').split("<<'PY'\n")[1].split('\nPY')[0]

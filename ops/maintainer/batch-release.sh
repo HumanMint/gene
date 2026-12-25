@@ -1088,32 +1088,17 @@ PYARCHIVE
   log 'isolated import checks'
   local isolated=(forward_docker run --rm --network none --user 10001:10001 "${SANDBOX[@]}")
   if gene_changes; then
-    "${isolated[@]}" "gene-runtime:$G" python -c 'import gene.api, gene.store, gene.runtime, gene.fri_release, gene.fri_reply_checks, gene.deploy, gene.provenance_downgrade; print("gene imports ok")'
+    "${isolated[@]}" "gene-runtime:$G" python -c 'import gene.runtime, gene.logging, gene.fri_conversation, gene.fri_release, gene.fri_reply_checks, gene.profile_downgrade, gene.fri_member_summary; print("gene imports ok")'
     "${isolated[@]}" "gene-worker:$G" codex --version
   fi
   if fri_changes; then
     "${isolated[@]}" "fri-runtime:$F" python -c 'import fri.fri, fri.fri_eval, fri.fri_request_eval; print("fri imports ok")'
   fi
   open_for 'the controller contract check'
-  log 'controller contract on synthetic state'
-  local contract
-  contract=$("${isolated[@]}" --tmpfs /data:uid=10001,gid=10001 -e GENE_DB=/data/synthetic.sqlite3 \
-    -e GENE_RUNTIME_TOKEN=synthetic-runtime-token-0000000000000000 -e GENE_WORKER_TOKEN=synthetic-worker-token-00000000000000000 \
-    -e GENE_DEPLOY_TOKEN=synthetic-deploy-token-00000000000000000 -e GENE_FRI_TOKEN=synthetic-fri-token-0000000000000000000000 \
-    "$(jget "$MANIFEST" new.runtime.tag)" python -c '
-import json
-from fastapi.testclient import TestClient
-from gene.api import create_app
-client = TestClient(create_app())
-assert client.get("/health").status_code == 200
-response = client.get("/fri/contract", headers={"Authorization": "Bearer synthetic-fri-token-0000000000000000000000"})
-assert response.status_code == 200, response.status_code
-print(json.dumps(response.json()))')
-  echo "$contract"
-  "${isolated[@]}" "$(jget "$MANIFEST" new.fri.tag)" python -c 'import json, sys
-from fri.fri_protocol import compatible
-assert compatible(json.loads(sys.argv[1])), "Fri rejects the candidate controller contract"
-print("fri accepts the contract")' "$contract"
+  log 'controller contract'
+  "${isolated[@]}" "$(jget "$MANIFEST" new.fri.tag)" python -c 'from fri.fri_protocol import compatible, contract
+assert compatible(contract()), "Fri rejects its own controller contract"
+print("fri accepts the contract")'
   if gene_changes; then
     open_for 'the audio player check'
     log 'audio player snapshot works'
@@ -1122,7 +1107,7 @@ print("fri accepts the contract")' "$contract"
   mark staged
 }
 
-w5_rehearse() {  # [steady]: the core opens a copy of the live DB (and its outside listener serves only Red's routes); the old controller reopens it.
+w5_rehearse() {  # [steady]: Fri opens a copy of the live DB and answers every call Red makes; then what a rollback returns to reopens it.
   local test=$STAGE/dbtest owner run open env
   [[ ! -e $test ]] || die 'rehearsal directory already exists'
   trap "rm -rf '$test'" EXIT
@@ -1139,12 +1124,31 @@ from fri.state.api import create_app
 from fri.state.embed import settings_from_env
 from fri.state.serve import Allowlist
 app = create_app(settings_from_env())
-inside, outside = TestClient(app), TestClient(Allowlist(app))
-if inside.get("/health").status_code != 200 or outside.get("/health").status_code != 200 or any(
-        inside.post(path).status_code == 404 or outside.post(path).status_code != 404 for path in ("/worker/claim", "/deploy/claim")):
-    raise SystemExit("embedded rehearsal failed")'
+outside = TestClient(Allowlist(app), headers={"Authorization": "Bearer synthetic-runtime-token-0000000000000000"})
+if outside.get("/health").status_code != 200 or any(outside.post(path).status_code != 404 for path in ("/worker/claim", "/deploy/claim")):
+    raise SystemExit("embedded rehearsal failed")
+member, lease = {"guild_id": "444", "user_id": "0"}, {"lease": "0"*32}
+calls = [  # Every call Red makes, as tests/test_maintenance.py checks. No command has the ID none.
+    ("GET", "/status", None),
+    ("POST", "/runtime/health", {"guild_id": "444", "sha": "0"*40, "started": 0, "guild_connected": True, "controls_running": True}),
+    ("POST", "/runtime/controls/poll", {"actions": ["play"]}),
+    ("POST", "/runtime/controls/none/start", lease),
+    ("POST", "/runtime/controls/none/finish", lease | {"output": "rehearsal"}),
+    ("POST", "/privacy/erase", member)]
+def answered(method, path, body):
+    response = outside.request(method, path, json=body)
+    if response.status_code == 200 or "/none/" not in path:
+        return response.status_code == 200
+    # The app may refuse an unknown command and says why; the listener sends an empty 404, a missing route "Not Found".
+    return response.status_code in (400, 404, 409) and bool(response.content) and response.json().get("detail", "Not Found") != "Not Found"
+failed = [path for method, path, body in calls if not answered(method, path, body)]
+if failed:
+    raise SystemExit("this Fri does not answer calls Red makes: "+", ".join(failed))'
   "${run[@]}" "${env[@]}" "$(jget "$MANIFEST" new.fri.id)" python -c "$open"
-  if [[ ${1:-} == steady ]]; then "${run[@]}" "${env[@]}" "$(jget "$MANIFEST" old.fri.id)" python -c "$open"; return; fi  # the old Fri reopens it
+  if [[ ${1:-} == steady ]]; then  # the old Fri reopens it, unless this release keeps it
+    ! fri_changes || "${run[@]}" "${env[@]}" "$(jget "$MANIFEST" old.fri.id)" python -c "$open"
+    return
+  fi
   "${run[@]}" --env-file "$ROOT/secrets/controller.env" -e GENE_DB=/controller-data/forward.sqlite3 "$(jget "$MANIFEST" old.runtime.id)" python -c '
 from fastapi.testclient import TestClient
 from gene.api import create_app
@@ -1159,7 +1163,7 @@ w5_cutover() { embedded && ! steady; }  # separate -> embedded
 rehearse() {  # Migrate copies of the live DB with G, then start the exact rollback image on them.
   need staged; check_manifest
   has rehearsed && { log 'already rehearsed'; return; }
-  if steady; then mset downgrades ''; { ! fri_changes || (w5_rehearse steady); }; mark rehearsed; return; fi  # Red alone moves with Gene
+  if steady; then mset downgrades ''; (w5_rehearse steady); mark rehearsed; return; fi
   if w5_cutover; then (w5_rehearse); mark rehearsed; return; fi
   if ! gene_changes; then
     log "Gene stays at ${G:0:7}: no database migration to rehearse"

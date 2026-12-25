@@ -35,7 +35,7 @@ settings = settings_from_env()
 create_app(settings)
 with sqlite3.connect(settings.db) as db:
     if db.execute("SELECT value FROM settings WHERE key='active_sha'").fetchone() != ('',):
-        raise SystemExit('this database already names a release')
+        raise SystemExit('this database is not a new one')
     # The first release has none before it, so it is its own previous one.
     db.execute("UPDATE settings SET value=? WHERE key IN ('active_sha','previous_sha')", (gene,))
     db.execute("INSERT INTO settings VALUES ('fri_active_sha', ?)", (fri,))
@@ -45,7 +45,10 @@ with sqlite3.connect(settings.db) as db:
 
 
 def run(*args):
-    return subprocess.run(args, check=True, capture_output=True, text=True).stdout.strip()
+    result = subprocess.run(args, capture_output=True, text=True)
+    if result.returncode:
+        raise SystemExit(f'{args[0]} {args[1]} failed:\n{result.stderr.strip()}')
+    return result.stdout.strip()
 
 
 def write(path, text):
@@ -60,8 +63,16 @@ def configure():
         raise SystemExit('This host is already installed')
     env = dict(line.split('=', 1) for line in upload.read_text().splitlines()
                if line and not line.startswith('#') and '=' in line)
-    if not env.get('GENE_GUILD_ID') or not env.get('DISCORD_TOKEN'):
+    if not all(env.get(key) for key in ('GENE_GUILD_ID', 'DISCORD_TOKEN', 'GENE_BOT_ID')):
         raise SystemExit('Complete scripts/configure.py first')
+    # Checked before anything is written: embedded_input() takes no other values.
+    wrong = [key for key in sorted(FriRelease.KEYS) if not re.fullmatch(r'[A-Za-z0-9_.,:/@+\-]*', env.get(key, ''))]
+    if len(env.get('GENE_RUNTIME_TOKEN', '')) < 32 or env['GENE_RUNTIME_TOKEN'] == env.get('GENE_FRI_TOKEN'):
+        wrong.append('GENE_RUNTIME_TOKEN')
+    if len(env.get('GENE_FRI_TOKEN', '')) < 32:
+        wrong.append('GENE_FRI_TOKEN')
+    if wrong:
+        raise SystemExit('Correct these in upload.env, without spaces or quotes: '+', '.join(wrong)+'. Nothing was written.')
     if any(c in value for value in env.values() for c in ('\r', '\x00')):
         raise ValueError('Environment values must be single lines')
     for relative in ('secrets', 'backups', 'staging'):
@@ -80,15 +91,16 @@ def configure():
     write(ROOT / 'secrets/controller.env', controller)
     write(ROOT / 'secrets/runtime.env', lines(RUNTIME_KEYS))
     write(ROOT / 'secrets/worker.env', 'GENE_WORKER_IMAGE=gene-worker:bootstrap\n')
-    write(ROOT / 'secrets/fri.env', lines(('GENE_FRI_TOKEN', 'GENE_GUILD_ID', 'GENE_OWNER_ID', 'GENE_WORKSHOP_CHANNEL_ID'))
+    write(ROOT / 'secrets/fri.env', lines(('GENE_FRI_TOKEN', 'GENE_GUILD_ID', 'GENE_OWNER_ID', 'GENE_WORKSHOP_CHANNEL_ID',
+                                               'GENE_BOT_ID', 'GENE_PREFIX'))
           + 'FRI_PRESENCE=invisible\nDISCORD_TOKEN=\n')
+    # The old self-maintenance services can't run beside an embedded controller; releases refuse unless both are masked.
+    run('systemctl', 'mask', *UNITS)
     write(FRI_ROOT / 'install.json', json.dumps({
         'env_file': str(ROOT / 'secrets/fri.env'), 'data_dir': str(ROOT / 'data/fri'),
         'auth_dir': str(ROOT / 'secrets/fri-chatgpt'), 'network': 'gene_default',
         'controller_url': FriRelease.NEW_URL, 'legacy_container': ''}))
     FriRelease(FRI_ROOT, ROOT).embedded_input()
-    # The old self-maintenance services can't run beside an embedded controller; releases refuse unless both are masked.
-    run('systemctl', 'mask', *UNITS)
     upload.unlink()
     print("Private files written. Next: Fri's bot token in secrets/fri.env, model access, and the images.")
 
@@ -98,6 +110,8 @@ def record(gene, fri):
         raise SystemExit('Name both releases by their full commit')
     if (FRI_ROOT / 'w5-owner.json').exists():
         raise SystemExit('This host already has a release')
+    if (ROOT / 'data/controller/gene.sqlite3').exists():
+        raise SystemExit('This host already has a controller database')
     release = FriRelease(FRI_ROOT, ROOT)
     images = {}
     for role, tag, sha in (('runtime', 'gene-runtime:'+gene, gene), ('worker', 'gene-worker:'+gene, gene), ('fri', 'fri-runtime:'+fri, fri)):
@@ -118,6 +132,7 @@ def record(gene, fri):
     release.write(release.record, json.dumps({'sha': fri, 'previous': None, 'legacy_sha': None, 'backup': None, 'at': time.time()}).encode())
     # The release script finds out where the controller runs from the last batch, so the installation is recorded as one.
     stage = ROOT / f'staging/batch-{gene}-{fri}'
+    stage.parent.mkdir(exist_ok=True, mode=0o700)
     stage.mkdir(mode=0o700)
     private_json(stage / 'manifest.json', {'gene': gene, 'fri': fri, 'old_gene': gene, 'old_fri': fri, 'source_topology': 'embedded',
                                            'target_topology': 'embedded', 'old': images, 'new': images})

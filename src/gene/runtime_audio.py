@@ -73,7 +73,7 @@ class AudioPreparation:
             if response.json().get('ready') is not True:
                 raise ValueError('Audio preparation was not confirmed')
 
-    def install(self, node_class, player_class=None):
+    def install(self, node_class, player_class):
         original_play, original_send = node_class.no_stop_play, node_class.send
         pending, latest = self.pending, {}  # latest: each player's newest play marker, cleared on stop.
 
@@ -123,8 +123,6 @@ class AudioPreparation:
                     pending.pop(key, None)
 
         node_class.no_stop_play, node_class.send = play, send
-        if player_class is None:
-            return
         original_skip = player_class.skip
 
         async def skip(player):

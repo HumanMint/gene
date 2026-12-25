@@ -28,15 +28,13 @@ def main():
     controller = {key: env.get(key, '') for key in (*connection, 'GENE_RUNTIME_TOKEN', 'GENE_WORKER_TOKEN', 'GENE_DEPLOY_TOKEN', 'GENE_FRI_TOKEN')}
     runtime_keys = (*connection, 'DISCORD_TOKEN', 'GENE_RUNTIME_TOKEN', 'GENE_HIGHLIGHT_CHANNEL_ID',
                     'GENE_MEME_SOURCE_CHANNEL_IDS', 'GENE_HIGHLIGHT_THRESHOLD', 'GENE_PREFIX',
-                    'GENE_AUDIO_HOST', 'GENE_AUDIO_PORT', 'GENE_AUDIO_PASSWORD', 'GENE_LAB_MODE')
+                    'GENE_AUDIO_HOST', 'GENE_AUDIO_PORT', 'GENE_AUDIO_PASSWORD')
     runtime = {key: env.get(key, '') for key in runtime_keys}
     ssh = ('ssh -i /srv/gene/secrets/github_ed25519 -oIdentitiesOnly=yes -oBatchMode=yes '
            '-oStrictHostKeyChecking=yes -oUserKnownHostsFile=/srv/gene/secrets/github_known_hosts')
     worker = {**base, 'GENE_WORKER_TOKEN': env['GENE_WORKER_TOKEN'],
               'GENE_GIT_SSH_COMMAND': ssh, 'GENE_CODEX_HOME': '/srv/gene/codex',
               'GENE_WORKER_IMAGE': 'gene-worker:bootstrap', 'GENE_SANDBOX_UID': '10001'}
-    if env.get('GENE_CODEX_MODEL'):
-        worker['GENE_CODEX_MODEL'] = env['GENE_CODEX_MODEL']
     deployer = {**base, 'GENE_DEPLOY_TOKEN': env['GENE_DEPLOY_TOKEN'], 'GENE_GIT_SSH_COMMAND': ssh}
     for name, values in [('controller', controller), ('runtime', runtime),
                          ('worker', worker), ('deployer', deployer)]:

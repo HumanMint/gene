@@ -1,12 +1,12 @@
 name: checks
-# Private repos get a monthly allowance of Actions minutes: test each change once (a pull request, then its
-# merge to main), skip docs-only changes, and let a newer push to the same pull request cancel the older run.
+# Pull requests and merges to main, except docs-only changes. A newer push cancels a pull request's older run.
 on:
   push:
     branches: [main]
     paths-ignore: ['**.md', 'docs/**']
   pull_request:
     paths-ignore: ['**.md', 'docs/**']
+  workflow_dispatch:
 concurrency:
   group: checks-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
@@ -58,6 +58,13 @@ jobs:
           assert layers[1] != layers[3], 'probe did not rebuild the worker source layer'
           print('Source-only rebuilds share production and worker dependency layers')
           PY
+      - run: docker build -f ops/Dockerfile.audio --target node -t gene-audio:check .
+      - run: >-
+          docker run --rm --network none --read-only --cap-drop ALL
+          --security-opt no-new-privileges:true --memory 256m --cpus 1
+          --tmpfs /tmp:rw,nosuid,nodev,exec,size=64m
+          --entrypoint java gene-audio:check -Xmx64m
+          -cp '/probe/classes:/probe/lib/*' UdpTimingProbe
   tests:
     # Green only when every shard passed.
     needs: test-shard
@@ -74,37 +81,34 @@ jobs:
     env:
       GENE_SHARD: ${{ matrix.shard }}/4
       GENE_JOBS: 4 # One for each of the runner's cores.
+      # Keep uv on the container interpreter that supplies production's SQLite version.
+      UV_PYTHON: /usr/local/bin/python
+      UV_PYTHON_DOWNLOADS: never
     runs-on: ubuntu-latest
+    container:
+      image: python:3.11-bookworm
+      # SQLite-heavy fixtures need file semantics, not slow runner-disk fsyncs.
+      options: --tmpfs /tmp:rw,exec,size=2g,mode=1777
     steps:
+      - name: Assert production SQLite series
+        run: |
+          python -c 'import sqlite3; print(sqlite3.sqlite_version)' | tee /tmp/sqlite-version
+          grep -q '^3\.40\.' /tmp/sqlite-version
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
           fetch-depth: 0 # The rollback tests run historical Gene commits; a shallow clone skips them.
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
       - run: python -m pip install uv==0.11.30
       - uses: actions/cache@v4
         with:
           path: ~/.cache/uv
-          key: uv-${{ runner.os }}-${{ hashFiles('uv.lock') }}
-          restore-keys: uv-${{ runner.os }}-
+          key: sqlite-uv-${{ runner.os }}-${{ hashFiles('uv.lock') }}
+          restore-keys: sqlite-uv-${{ runner.os }}-
       - run: uv sync --frozen --extra red
-      - run: uv run --no-sync pytest -q
+      # Not as root, who can read the unreadable journal that test_maintenance.py checks for.
+      - run: |
+          useradd -m tester
+          chown -R tester .
+          runuser -u tester -- env HOME=/home/tester uv run --no-sync pytest -q
       - if: matrix.shard == 0
         run: uv run --no-sync ruff check .
-      - if: matrix.shard == 0
-        run: uv run --no-sync python scripts/build_audio_plugin.py
-      - if: matrix.shard == 0
-        run: docker build -f ops/Dockerfile.audio --target node -t gene-audio:check .
-      - if: matrix.shard == 0
-        run: >-
-          docker run --rm --network none --read-only --cap-drop ALL
-          --security-opt no-new-privileges:true --memory 256m --cpus 1
-          --tmpfs /tmp:rw,nosuid,nodev,exec,size=64m
-          --entrypoint java gene-audio:check -Xmx64m
-          -cp '/probe/classes:/probe/lib/*' UdpTimingProbe

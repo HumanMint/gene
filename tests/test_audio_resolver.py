@@ -31,7 +31,7 @@ def test_prepare_publishes_a_complete_local_file_and_reuses_it_without_extractio
 
 
 def test_partial_or_oversized_downloads_are_removed_and_can_be_retried(tmp_path):
-    cache = MediaCache(tmp_path, max_bytes=100, track_bytes=20)
+    cache = MediaCache(tmp_path, max_bytes=10000, track_bytes=20)
     def broken(folder, limit):
         (folder / 'audio.webm.part').write_bytes(b'incomplete')
         raise RuntimeError('failed transfer')
@@ -56,7 +56,7 @@ def test_cache_deduplicates_concurrent_downloads_and_protects_recent_tracks(tmp_
     from concurrent.futures import ThreadPoolExecutor
 
     from fastapi import HTTPException
-    cache = MediaCache(tmp_path, max_bytes=30, track_bytes=20)
+    cache = MediaCache(tmp_path, max_bytes=4120, track_bytes=20)
     def complete(folder, limit):
         path = folder / 'audio.webm'
         path.write_bytes(b'x' * 20)
@@ -66,6 +66,7 @@ def test_cache_deduplicates_concurrent_downloads_and_protects_recent_tracks(tmp_
         paths = list(pool.map(lambda _: cache.get('aBcDeFgH123', producer), range(2)))
     assert paths[0] == paths[1]
     producer.assert_called_once()
+    cache.pin('aBcDeFgH123')
     with pytest.raises(HTTPException, match='cache is full'):
         cache.get('bBcDeFgH123', producer)
     assert paths[0].exists()
@@ -74,7 +75,7 @@ def test_cache_deduplicates_concurrent_downloads_and_protects_recent_tracks(tmp_
 def test_cache_expires_old_files_and_rejects_paths_outside_its_directory(tmp_path):
     import os
     import time
-    cache = MediaCache(tmp_path / 'cache', max_bytes=30, track_bytes=20, ttl=60)
+    cache = MediaCache(tmp_path / 'cache', max_bytes=10000, track_bytes=20, ttl=60)
     stale = cache.folder / 'zBcDeFgH123.webm'
     stale.write_bytes(b'x' * 20)
     os.utime(stale, (time.time() - 61, time.time() - 61))

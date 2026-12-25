@@ -441,14 +441,3 @@ def current_music_context(receipts):
                row.get('action') in {'play', 'pause', 'resume', 'skip', 'stop', 'volume', 'queue', 'now_playing'} and
                row.get('state') in {'queued', 'claimed', 'running', 'finished', 'expired'}
                for row in receipts)
-
-
-def music_control_intent(text, action, *, music_context=False):
-    """An ambiguous conversation cue is not an instruction to change shared audio."""
-    if action not in {'pause', 'resume', 'skip', 'stop'} or music_context:
-        return True
-    if not requested(text, action):
-        return False
-    prepared = request_text(text).strip()
-    match = mutation_request(prepared, action)
-    return bool(re.match(r'\s+'+music_object(action)+r'\b', prepared[match.end():]))

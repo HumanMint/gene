@@ -82,7 +82,7 @@ defaults to this project's repository. Never start two runtime processes with th
 
 7. Check container health, Gene's fresh heartbeat and the command catalog, then test
    `/gene menu` with a real member. Music also requires the compatible Lavalink/audio
-   setup below. Keep `GENE_LAB_MODE=true` until deliberate server rollout.
+   setup below.
 
 Leave worker/deployer services stopped for a Gene-only installation. The controller
 still reserves four distinct service credentials; unused credentials do not require

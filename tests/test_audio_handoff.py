@@ -193,12 +193,12 @@ def test_lru_eviction_protects_playback_and_persists_leases_across_restart(tmp_p
         path = folder / 'audio.webm'
         path.write_bytes(b'x' * 20000)
         return path
-    cache = MediaCache(tmp_path, max_bytes=100000, track_bytes=20000, evict=True)
+    cache = MediaCache(tmp_path, max_bytes=100000, track_bytes=20000)
     first = cache.get(ID, large)
     second = cache.get(SECOND, large)
     os.utime(first, (time.time() - 100, time.time() - 100))
     lease = cache.pin(ID)
-    restarted = MediaCache(tmp_path, max_bytes=50000, track_bytes=20000, evict=True)
+    restarted = MediaCache(tmp_path, max_bytes=50000, track_bytes=20000)
     restarted.get('cBcDeFgH123', large)
     assert first.exists() and not second.exists()
     restarted.release(lease)

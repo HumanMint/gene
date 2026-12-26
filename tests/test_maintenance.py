@@ -965,7 +965,7 @@ METADATA_CHANGES = {
 # ...but nothing the editable install installs from, or how.
 INSTALL_CHANGES = {
     'project.dependencies': ('"httpx>=0.28,<1",', '"httpx>=0.28,<1",\n    "anyio>=4,<5",'),
-    'project.optional-dependencies': ('"pillow>=13,<14",', '"pillow>=12,<14",'),
+    'project.optional-dependencies': ('"pip>=25,<27",', '"pip>=24,<27",'),
     'project.requires-python': ('">=3.11,<3.12"', '">=3.11,<3.13"'),
     'project.version': ('version = "0.1.0"', 'version = "0.1.1"'),
     'project.scripts': ('gene-deployer = "gene.deploy:main"', 'gene-deployer = "gene.deploy:run"'),

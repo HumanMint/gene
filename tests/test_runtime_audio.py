@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from urllib.parse import parse_qs, urlparse
@@ -113,7 +114,7 @@ class RedAudio:
                                         get_regional_format=AsyncMock(return_value=None)))
         self.config = SimpleNamespace(status=AsyncMock(return_value=False),
             guild=lambda guild: SimpleNamespace(all=AsyncMock(return_value=settings)))
-        self.local_folder_current_path = None
+        self.local_folder_current_path = Path('localtracks')
         self.api_interface = SimpleNamespace(global_cache_api=SimpleNamespace(report_invalid=AsyncMock()),
                                              persistent_queue_api=SimpleNamespace(drop=AsyncMock()))
         self.playlist_api = None

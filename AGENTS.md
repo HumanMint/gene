@@ -90,8 +90,10 @@ job approvals or expand feature-job paths to the Fri repository.
   through a versioned preview and Apply action. These preferences never change
   permissions, owner identity, worker scope, or coding/release approval rules.
 - Automated feature jobs may change only `cogs/`, `tests/features/`, and
-  `docs/features/`. Control-plane, dependency, and deployment changes require a
-  normal maintainer change. Never weaken this boundary from a feature job.
+  `docs/features/`, and in `src/gene/runtime_controls.py` and `src/gene/runtime_audio.py`
+  only the bodies of existing, unprotected functions (owner, 2026-12-28). Control-plane,
+  dependency, and deployment changes require a normal maintainer change. Never weaken this
+  boundary from a feature job.
 - Never add unrestricted shell execution from Discord. Infrastructure provisioning
   is a future explicit capability with its own review and limits.
 - Use meaningful tests for state, authorization, persistence, and failure recovery.

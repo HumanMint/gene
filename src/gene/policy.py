@@ -9,7 +9,7 @@ from pathlib import Path
 
 # The code the coding worker may change: a name ending in / is a folder, any other one exact file. The owner
 # decides this list. A file outside cogs/ is held to its existing, unprotected functions (repair_policy).
-CODE = ('cogs/',)
+CODE = ('cogs/', 'src/gene/runtime_controls.py', 'src/gene/runtime_audio.py')
 SHA = re.compile(r'^[a-f0-9]{40}$')
 
 

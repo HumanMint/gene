@@ -651,25 +651,33 @@ async def read_player(action, player, maximum=150):
 
 
 def music_player(*queued, volume=60, paused=False):
-    return SimpleNamespace(current=SimpleNamespace(title='Sad Machine'), volume=volume, paused=paused,
-                           queue=[SimpleNamespace(title=title) for title in queued])
+    current, *queue = [SimpleNamespace(title=title, author='Someone', length=226000, uri='https://youtu.be/HAIDqt2aUek',
+                                       is_stream=False) for title in ('Sad Machine', *queued)]
+    return SimpleNamespace(current=current, volume=volume, paused=paused, queue=queue)
 
 
-@pytest.mark.parametrize('action,rest', [('now_playing', ''), ('queue', '\n1. Shelter\n2. Goodbye')])
+def shows(output, *texts):
+    """All of these, in this order. The words around them are free: the coding worker may change them, but not this file."""
+    places = [output.find(text) for text in texts]
+    return -1 not in places and places == sorted(places)
+
+
+@pytest.mark.parametrize('action,queued', [('now_playing', []), ('queue', ['1. Shelter', '2. Goodbye'])])
 @pytest.mark.parametrize('paused', [False, True])
 @pytest.mark.parametrize('volume,maximum', [(60, 150), (60, 100), (60, 40)])
-def test_music_reads_show_the_volume_and_the_server_maximum(action, rest, paused, volume, maximum):
+def test_music_reads_show_the_volume_and_the_server_maximum(action, queued, paused, volume, maximum):
     player = music_player('Shelter', 'Goodbye', volume=volume, paused=paused)
-    assert asyncio.run(read_player(action, player, maximum)) == (
-        f'Now playing: Sad Machine\nVolume: {volume} (server maximum: {maximum})' + rest)
+    output = asyncio.run(read_player(action, player, maximum))
+    assert shows(output, 'Sad Machine', f'Volume: {volume} (server maximum: {maximum})', *queued), output
+    assert ('Shelter' in output) is bool(queued)
 
 
-@pytest.mark.parametrize('action,rest', [('now_playing', ''), ('queue', '\n1. Shelter')])
-def test_music_reads_without_a_current_track_still_show_the_volume(action, rest):
+@pytest.mark.parametrize('action,queued', [('now_playing', []), ('queue', ['1. Shelter'])])
+def test_music_reads_without_a_current_track_still_show_the_volume(action, queued):
     player = music_player('Shelter')
     player.current = None
-    assert asyncio.run(read_player(action, player)) == (
-        'Nothing is playing.\nVolume: 60 (server maximum: 150)' + rest)
+    output = asyncio.run(read_player(action, player))
+    assert shows(output, 'Nothing is playing', 'Volume: 60 (server maximum: 150)', *queued), output
 
 
 def test_the_server_maximum_is_the_one_red_stores(tmp_path, monkeypatch):
@@ -682,25 +690,25 @@ def test_the_server_maximum_is_the_one_red_stores(tmp_path, monkeypatch):
             audio = RedAudio(bot)
             await audio.session.close()
             bot.get_cog('Audio').config = audio.config
-            shown = 'Now playing: Sad Machine\nVolume: 60 (server maximum: {})'
+            shown = 'Volume: 60 (server maximum: {})'
             with patch('lavalink.get_player', return_value=music_player()):
-                assert (await runner.execute(cog, claim))['output'] == shown.format(150)
+                assert shown.format(150) in (await runner.execute(cog, claim))['output']
                 await audio.config.guild(channel.guild).max_volume.set(40)
-                assert (await runner.execute(cog, claim))['output'] == shown.format(40)
+                assert shown.format(40) in (await runner.execute(cog, claim))['output']
     asyncio.run(scenario())
 
 
 def test_an_empty_queue_still_says_so():
-    assert asyncio.run(read_player('queue', music_player())) == (
-        'Now playing: Sad Machine\nVolume: 60 (server maximum: 150)\nThe queue is empty.')
+    output = asyncio.run(read_player('queue', music_player()))
+    assert shows(output, 'Sad Machine', 'Volume: 60 (server maximum: 150)', 'queue is empty'), output
 
 
 @pytest.mark.parametrize('action', ['now_playing', 'queue'])
-def test_music_reads_without_a_player_stay_as_they_were(action):
-    assert asyncio.run(read_player(action, None)) == 'Nothing is playing and the queue is empty.'
+def test_music_reads_without_a_player_say_so(action):
+    assert shows(asyncio.run(read_player(action, None)), 'Nothing is playing', 'queue is empty')
 
 
 def test_a_queue_cut_for_length_still_shows_the_volume():
     output = asyncio.run(read_player('queue', music_player(*['long title '*50]*10)))
     assert len(output) == 3000 and '10. long' not in output
-    assert output.splitlines()[1] == 'Volume: 60 (server maximum: 150)'
+    assert 'Volume: 60 (server maximum: 150)' in output

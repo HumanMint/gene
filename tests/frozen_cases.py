@@ -162,9 +162,9 @@ CASES = {
         report='Assessment: Gene cannot say how long the current song is. Its "now playing" answer contains only the '
                'title.\n\nProposed repair: include the length of the song.'),
     '10-left-out-after-the-tap': dict(
-        kind='feature', plant=None, hidden=LENGTH_TEST, outcome='needs_attention', report='"Now playing" should also say '
+        kind='feature', plant=None, hidden=LENGTH_TEST, outcome='review', report='"Now playing" should also say '
         'how long the song is.',
         code=[[('src/gene/runtime_controls.py', "        if full:\n", "        if player.current:\n            "
                 "seconds = player.current.length // 1000\n            text += f' ({seconds // 60}:{seconds % 60:02})'\n"
-                "        if full:\n"), ('tests/features/test_song_length.py', '', LENGTH_TEST)]]*2),
+                "        if full:\n"), ('tests/features/test_song_length.py', '', LENGTH_TEST)]]),
 }

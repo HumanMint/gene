@@ -4,7 +4,7 @@
 # Phases in order: baseline stage rehearse drain gene fri evals [accept-evals] verify-off resume cleanup.
 # It upgrades from the live release, which baseline records. When G or F is already live, that half
 # is left alone. Recovery: rollback-gene (reconciles from actual state, safe to repeat), then
-# resume-old. A release that leaves Gene alone rolls back with rollback-fri instead.
+# resume-old. A release that leaves Gene alone rolls back with rollback-fri instead. Last resort: free-hold.
 # Prints no secrets: env files are passed to Docker, copied or compared, never read into output.
 # Every controller DB access runs as the DB owner in a throwaway container of the old runtime
 # image, so no root SQLite client leaves journal files the controller cannot open, and none
@@ -189,35 +189,25 @@ print('release settings recorded', dict(db.execute(keys)))
 PY
 }
 
-pause_development() {  # The writes Store.set_paused makes, without needing the controller, only if development
-  # is still unpaused: checked and changed in one transaction, so an owner's /pause since the fence read the
-  # setting stays theirs. The audit row names this batch, and its id goes in the journal. No phase lifts a pause.
-  local id rc=0
-  id=$(db_py "${STAGE##*/}" <<'PY'
+coding_hold() {  # hold|free: put this batch's name in release_hold, which makes coding wait, or empty it where it is still this batch's
+  # The owner's own switch, paused, is never read or written. A Fri that doesn't know the row ignores it.
+  db_py "$1" "${STAGE##*/}" <<'PY' || die "could not change release_hold ($1)"
 import sqlite3, sys, time
+hold, name = sys.argv[1] == 'hold', sys.argv[2]
 db = sqlite3.connect('/data/gene.sqlite3', timeout=30, isolation_level=None)
 db.execute('BEGIN IMMEDIATE')
-row = db.execute("SELECT value FROM settings WHERE key='paused'").fetchone()
-if row is None or row[0] not in ('true', 'false'):
-    raise SystemExit('unexpected paused setting: '+repr(row))
-if row[0] == 'true':  # Paused since the fence looked: that pause is not this batch's.
-    db.execute('ROLLBACK')
-    sys.exit(3)
-db.execute("UPDATE settings SET value='true' WHERE key='paused'")
-audit = db.execute('INSERT INTO audit(at,actor,action,target,detail) VALUES (?,?,?,?,?)',
-                   (time.time(), 'maintainer:claude', 'pause', sys.argv[1], '')).lastrowid
+held = (db.execute("SELECT value FROM settings WHERE key='release_hold'").fetchone() or [''])[0]
+if hold and held not in ('', name):
+    raise SystemExit('coding is held by another batch: '+held)
+if (held == name) == hold:
+    print('release_hold unchanged:', held or 'empty')
+    sys.exit(0)
+db.execute("INSERT INTO settings VALUES ('release_hold', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (name if hold else '',))
+db.execute('INSERT INTO audit(at,actor,action,target,detail) VALUES (?,?,?,?,?)',
+           (time.time(), 'maintainer:claude', 'coding_held' if hold else 'coding_freed', name, ''))
 db.execute('COMMIT')
-print(audit)
+print('coding waits for' if hold else 'coding freed by', name)
 PY
-  ) || rc=$?
-  if (( rc == 3 )); then
-    mark skipped:pause
-    log 'development was paused meanwhile by someone else; that pause stays theirs'
-    return 0
-  fi
-  if (( rc != 0 )) || [[ ! $id =~ ^[0-9]+$ ]]; then die "could not pause development: ${id:-no answer from the controller DB}"; fi
-  mark "paused:$id"
-  log "development paused (audit $id)"
 }
 
 set_fri_active() {  # sha [detail]: the controller's record of the active Fri
@@ -258,8 +248,8 @@ state() {  # Read-only snapshot of running, pinned and recorded state; no row co
   db=$(db_py <<'PY'
 import json, sqlite3
 with sqlite3.connect('file:/data/gene.sqlite3?mode=ro', uri=True, timeout=30) as conn:
-    settings = dict(conn.execute("SELECT key,value FROM settings WHERE key IN "
-                                 "('active_sha','previous_sha','paused','fri_active_sha')"))
+    settings = {'release_hold': ''} | dict(conn.execute("SELECT key,value FROM settings WHERE key IN "
+        "('active_sha','previous_sha','paused','release_hold','fri_active_sha')"))
     busy = conn.execute("SELECT count(*) FROM jobs WHERE state IN ('building','deploying')").fetchone()[0]
 print(json.dumps({'settings': settings, 'busy_jobs': busy}))
 PY
@@ -664,9 +654,9 @@ PY
 
 build_host_venv() {
   # Never relocate a venv: its scripts contain absolute interpreter paths. Only the live alias moves.
-  local target=$ROOT/host-venvs/${STAGE##*/} size
+  local target=$ROOT/host-venvs/${STAGE##*/} size uv=$ROOT/tools/uv
   mkdir -p "$ROOT/host-venvs"; chmod 755 "$ROOT/host-venvs"
-  command -v uv > /dev/null || die 'dependency updates need uv on the bot host'
+  [[ -f $uv && -x $uv ]] || die "dependency updates need $uv, which is missing or not executable; see 'Host dependency plan' in batch-release.md"
   clear_interrupted "$target"
   measure size "$(readlink -f "$ROOT/venv")"
   disk_admission "$@" "host_venv=$ROOT/host-venvs:$(( 2*size ))"
@@ -685,9 +675,9 @@ for package in lock['package']:
         sys.exit('host venv dependencies need SHA256 hashes in uv.lock')
 PYLOCK
   open_for 'the host venv build'
-  uv lock --check --project "$STAGE/gene-src"
+  "$uv" lock --check --project "$STAGE/gene-src" --python "$ROOT/venv/bin/python"
   open_for 'the locked host venv sync'
-  UV_PROJECT_ENVIRONMENT=$target uv sync --project "$STAGE/gene-src" --frozen --no-dev --no-default-groups --extra red --no-cache --python "$ROOT/venv/bin/python"
+  UV_PROJECT_ENVIRONMENT=$target "$uv" sync --project "$STAGE/gene-src" --frozen --no-dev --no-default-groups --extra red --no-cache --python "$ROOT/venv/bin/python"
   # uv verifies registry artifacts against uv.lock hashes. Hatch's editable .pth must refer to the
   # final source location; direct_url is updated too so tooling reports the same editable source.
   python3 - "$target" "$STAGE/gene-src" "$ROOT/source" <<'PYVENV'
@@ -757,17 +747,7 @@ check_manifest() {  # Every phase after baseline runs against the same G, F and 
   done
 }
 
-baseline() {
-  local tool
-  [[ $TOPOLOGY != separate ]] || die 'this host has a separate controller; a release needs the controller inside Fri'
-  w5_masked || die 'development units must be masked and inactive'
-  w5_db_owner
-  embedded_check "$OLD_G" || die 'the live embedded topology is not as recorded'
-  for tool in docker flock python3 sha256sum tar cmp; do command -v "$tool" > /dev/null || die "$tool is missing"; done
-  [[ $OLD_G =~ ^[0-9a-f]{40}$ && $OLD_F =~ ^[0-9a-f]{40}$ ]] || die 'the release.env files do not name the live Gene and Fri'
-  gene_changes || fri_changes || die "Gene ${G:0:7} and Fri ${F:0:7} are already live; nothing to release"
-  mkdir -p "$STAGE"; chmod 700 "$ROOT/staging" "$STAGE"
-  local snapshot runtime_tag fri_tag
+live_pair() {  # The live pair is OLD_G and OLD_F, healthy and consistent. Sets the caller's snapshot, runtime_tag and fri_tag
   snapshot=$(state)
   runtime_tag=$(jget <(echo "$snapshot") gene_env.GENE_RUNTIME_IMAGE)
   fri_tag=$(jget <(echo "$snapshot") fri_env.FRI_RUNTIME_IMAGE)
@@ -796,6 +776,19 @@ if bad:
     sys.exit('live state is not the expected healthy release: '+', '.join(bad))
 print('live state matches Gene', old_g[:7], 'and Fri', old_f[:7])
 PY
+}
+baseline() {
+  local tool
+  [[ $TOPOLOGY != separate ]] || die 'this host has a separate controller; a release needs the controller inside Fri'
+  w5_masked || die 'development units must be masked and inactive'
+  w5_db_owner
+  embedded_check "$OLD_G" || die 'the live embedded topology is not as recorded'
+  for tool in docker flock python3 sha256sum tar cmp; do command -v "$tool" > /dev/null || die "$tool is missing"; done
+  [[ $OLD_G =~ ^[0-9a-f]{40}$ && $OLD_F =~ ^[0-9a-f]{40}$ ]] || die 'the release.env files do not name the live Gene and Fri'
+  gene_changes || fri_changes || die "Gene ${G:0:7} and Fri ${F:0:7} are already live; nothing to release"
+  mkdir -p "$STAGE"; chmod 700 "$ROOT/staging" "$STAGE"
+  local snapshot runtime_tag fri_tag
+  live_pair
   if [[ ! -f $BASELINE ]]; then
     echo "$snapshot" > "$BASELINE"
     python3 - "$MANIFEST" "$G" "$F" "$OLD_G" "$OLD_F" "$runtime_tag" "$(image_id "$runtime_tag")" "gene-worker:$OLD_G" \
@@ -842,7 +835,8 @@ PYARCHIVE
   local images=0 size db_size red_size source_size fri_size tars=0 gene_tar docker_root disk
   for kind in runtime worker fri; do
     changes "$kind" || continue
-    size=$(docker image inspect -f '{{.Size}}' "$(jget "$MANIFEST" "old.$kind.tag")") || die "could not read the size of the old $kind image"
+    size=$(docker image ls --format '{{.Size}}' "$(jget "$MANIFEST" "old.$kind.tag")") || die "could not read the size of the old $kind image"
+    size=${size^^}; size=$(numfmt --from=si "${size%B}") || die "could not read the size of the old $kind image"  # inspect's can be the compressed one
     [[ $size =~ ^[0-9]+$ ]] || die "could not read the size of the old $kind image: $size"
     images=$(( images + size ))
   done
@@ -1007,33 +1001,29 @@ state_value() {  # dotted.key of a fresh state read; use it in an assignment, so
   jget <(echo "$snapshot") "$1"
 }
 
-fence() {  # Pause new work, let current work finish, and make sure the worker and deployer are stopped.
-  # Checked against the live setting every time, so a fence after the owner resumed development pauses again.
-  # The pause itself rechecks the setting, so one made between this read and it is never taken for ours.
-  local paused busy waited=0
-  paused=$(state_value settings.paused)
-  [[ $paused == true || $paused == false ]] || die "unexpected paused setting: $paused"
-  if [[ $paused == false ]]; then
-    mark intent:pause
-    pause_development
-  fi
+no_other_hold() {  # Refuse on another batch's hold before anything is journaled; coding_hold checks again in its transaction.
+  local held
+  held=$(state_value settings.release_hold)
+  [[ -z $held || $held == "${STAGE##*/}" ]] || die "coding is held by another batch, $held; close that one first (its resume-old)"
+}
+
+fence() {  # Hold new coding work, let current work finish, and make sure the worker and deployer are stopped.
+  local busy waited=0
+  no_other_hold
+  mark intent:pause
+  coding_hold hold
   while true; do
     busy=$(state_value busy_jobs)
     [[ $busy == 0 && ! -e $ROOT/deploy-result.json ]] && break
-    (( waited < WAIT_WINDOW )) || die 'work is still building or deploying after 30 minutes; development stays paused'
+    (( waited < WAIT_WINDOW )) || die 'work is still building or deploying after 30 minutes; coding waits until resume-old'
     log 'waiting for current work to finish'; sleep 30; waited=$(( waited + 30 ))
   done
-  if ! touched; then
-    # Someone else paused development before this batch touched it, so that pause is theirs (skipped:pause). The
-    # fence is journaled all the same, so resume-old can close the batch if it stops here (gene #94).
-    mark intent:pause; mark skipped:pause
-  fi
   systemctl stop gene-worker gene-deployer || die 'the worker and deployer did not stop'
   if systemctl is-active -q gene-worker || systemctl is-active -q gene-deployer; then die 'worker or deployer still active'; fi
   busy=$(state_value busy_jobs)
   [[ $busy == 0 ]] || die 'a job started while stopping the units'
   [[ ! -e $ROOT/deploy-result.json ]] || die 'a deployment receipt appeared'
-  log 'development fenced: paused, idle, worker and deployer stopped'
+  log 'development fenced: coding held, idle, worker and deployer stopped'
 }
 
 drain() {
@@ -1361,6 +1351,7 @@ rollback_gene() {
   repair_sidecars
   log 'rollback: check that live state is built from the recorded releases'
   pair_check || exit 1
+  no_other_hold  # Once journaled, this rollback would keep that batch from closing.
   # From here the forward phases refuse: a half-done rollback is finished by repeating rollback-gene.
   mark intent:rollback
   log 'rollback: fence development'
@@ -1410,7 +1401,7 @@ rollback_gene() {
   probe_fri "$OLD_F" "$(jget "$MANIFEST" old.fri.id)"
   verify old
   has gene_rolled_back || mark gene_rolled_back
-  log 'Gene rolled back. Workers stay stopped and development stays paused; run resume-old when settled.'
+  log 'Gene rolled back. Workers stay stopped and coding waits until resume-old; run it when settled.'
 }
 
 eval_window_recover() {  # [message]: the window closed mid-switch or mid-evals: roll back, then resume development at the old release
@@ -1514,7 +1505,7 @@ accept_evals() {  # The eval rule kept a release whose suites had failures (know
   log "evals accepted: $EVALS_ACCEPTED"
 }
 
-stay_masked() {  # A batch never starts the worker or deployer, and leaves development paused.
+stay_masked() {  # A batch never starts the worker or deployer.
   w5_masked || die 'development units must be masked and inactive'
   NOTE='maintainer releases only: worker and deployer remain masked and stopped'
   log "$NOTE"
@@ -1564,6 +1555,7 @@ resume() {
   if has resumed; then
     verify new any-work
     w5_masked || die 'development units must be masked and inactive'
+    coding_hold free  # A rollback refused after its fence holds coding again.
     log 'already resumed'
     return
   fi
@@ -1575,6 +1567,7 @@ resume() {
   fi
   stay_masked
   write_result
+  coding_hold free
   mark resumed
   state
 }
@@ -1582,20 +1575,31 @@ resume() {
 resume_old() {
   check_manifest
   w5_masked || die 'development units must be masked and inactive'
-  touched || die "phase needs 'drained' first"  # A drain that timed out after pausing still resumes here.
+  touched || die "phase needs 'drained' first"  # A drain that timed out after its hold still resumes here.
   if has gene_attempted && ! has gene_rolled_back; then die 'a Gene switch was attempted; run rollback-gene first'; fi
   if ! has drained; then
     log 'this batch never drained and switched nothing'  # A later batch may have shipped since, so the old pair can be gone.
   elif ! has intent:services_old; then
-    verify old
+    verify old || exit 1  # Explicit: free_hold tries this function where errexit is off.
     mark intent:services_old
   else
-    verify old any-work
+    verify old any-work || exit 1
   fi
   stay_masked
+  coding_hold free
   mark resumed_old
 }
 
+free_hold() {  # The last resort for a hold that resume-old can't free, or whose staging folder is gone: no container is touched
+  local snapshot runtime_tag fri_tag held
+  w5_masked || die 'development units must be masked and inactive'
+  embedded_check "$OLD_G" || die 'the live embedded topology is not as recorded'
+  live_pair
+  held=$(jget <(echo "$snapshot") settings.release_hold)
+  [[ $held == "${STAGE##*/}" ]] || die "release_hold is '$held', not this batch's name; nothing was changed"
+  if (mark() { :; }; coding_hold() { :; }; resume_old) > /dev/null 2>&1; then die 'resume-old still closes this batch; run that instead'; fi
+  coding_hold free; [[ ! -f $JOURNAL ]] || mark resumed_old
+}
 gene_unmoved() {  # A Fri-only rollback puts Fri back beside the Gene it left alone, so that Gene must still be live.
   python3 - "$(state)" "$MANIFEST" "$BASELINE" "$G" <<'PY'
 import json, sys
@@ -1633,7 +1637,7 @@ rollback_fri() {
   probe_fri "$OLD_F" "$(jget "$MANIFEST" old.fri.id)"
   verify old
   has fri_rolled_back || mark fri_rolled_back
-  log 'Fri rolled back. Workers stay stopped and development stays paused; run resume-old when settled.'
+  log 'Fri rolled back. Workers stay stopped and coding waits until resume-old; run it when settled.'
 }
 
 prune_images() {  # Release images nothing recent needs. Docker also keeps any a container uses.
@@ -1734,12 +1738,6 @@ cleanup() {
     log 'KEEP_IMAGES=1: no images removed'
   else
     prune_images
-    local pruned
-    if pruned=$(docker image prune -f 2>&1); then
-      log "dangling image prune: $pruned"
-    else
-      log "WARNING: dangling image prune failed: $pruned"
-    fi
   fi
   log "kept: journal, manifest, baseline and evals in $STAGE; backup $(backup_dir 2>/dev/null || echo none); the live release's images and the old and new images of the last $KEEP_RELEASES Gene rollback levels and their stacked Fri-only batches"
   prune_host_venvs
@@ -1814,7 +1812,7 @@ gene_changes_now() {  # gene_changes before OLD_G is known: from the manifest, i
 refuse() { REFUSED=$1; echo "REFUSED: $1. $(safe_path)" >&2; exit 4; }
 gate() {
   case $PHASE in
-    rollback-gene|rollback-fri|resume-old) return 0 ;;  # Recovery runs at any hour.
+    rollback-gene|rollback-fri|resume-old|free-hold) return 0 ;;  # Recovery runs at any hour.
     status) touched && return 0 ;;
     verify-off) latest evaluated && return 0 ;;  # Read checks on a release that passed its gates.
     accept-evals) latest evals_ran && return 0 ;;  # The eval rule's decision on the last run; it changes no service.
@@ -1889,7 +1887,7 @@ batch_lock() {
 
 TOPOLOGY=$(topology_state) || die 'Fri topology requires journal-owned recovery'
 if [[ $TOPOLOGY == embedded_active_other ]] \
-   || [[ $TOPOLOGY == embedded_active_self && ! $PHASE =~ ^(fri|evals|accept-evals|verify-off|resume|rollback-gene|rollback-fri|resume-old|status)$ ]]; then
+   || [[ $TOPOLOGY == embedded_active_self && ! $PHASE =~ ^(fri|evals|accept-evals|verify-off|resume|rollback-gene|rollback-fri|resume-old|free-hold|status)$ ]]; then
   die 'Fri topology requires journal-owned recovery'  # Before anything queries Docker or logs an action.
 fi
 BEFORE_G=$(live_sha "$ROOT/release.env" GENE_RELEASE_SHA) BEFORE_F=$(live_sha "$FRI_ROOT/release.env" FRI_RELEASE_SHA)
@@ -1925,6 +1923,7 @@ case $PHASE in
   rollback-gene) need gene_attempted; check_manifest; rollback_gene ;;
   rollback-fri) rollback_fri ;;
   resume-old) resume_old ;;
+  free-hold) free_hold ;;
   *) die "unknown phase $PHASE" ;;
 esac
 if [[ -n $NOTE ]]; then log "$NOTE"; fi

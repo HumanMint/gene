@@ -6,7 +6,7 @@ H=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$H/../../.." && pwd)
 R=$BATCH_ROOT FR=$BATCH_FRI_ROOT
 rm -rf "$MOCK"; mkdir -p "$MOCK"; chmod 755 "$MOCK"
-mkdir -p "$R"/{secrets,data/controller,data/red,data/fri,source/ops,source/src,releases/"$OLD_G"/cogs,backups,venv/bin} "$FR/backups" "$MOCK/docker"
+mkdir -p "$R"/{secrets,data/controller,data/red,data/fri,source/ops,source/src,tools,releases/"$OLD_G"/cogs,backups,venv/bin} "$FR/backups" "$MOCK/docker"
 # The live release's own code and manifests, so the script's embedded steps run what is installed until gene switches
 # the source, and stage compares the candidate's with what is really there (gene #116).
 git -C "$REPO" archive "$OLD_G" src pyproject.toml uv.lock | tar -x -C "$R/source"
@@ -32,6 +32,7 @@ now=$(date +%s)
 echo "{\"at\": $now, \"guild_connected\": true, \"guild_id\": 444, \"presence\": \"online\", \"sha\": \"$OLD_G\", \"controls_running\": true}" > "$R/data/red/gene-health.json"
 echo "{\"at\": $now, \"sha\": \"$OLD_F\", \"guild_id\": \"444\", \"guild_connected\": true, \"presence\": \"online\", \"agent_heartbeat\": {\"running\": true, \"failed\": false}}" > "$R/data/fri/fri-health.json"
 cp "$H/fri_release_stub.py" "$R/venv/bin/python"; chmod +x "$R/venv/bin/python"
+ln -s "$H/bin/uv" "$R/tools/uv"
 python3 - "$MOCK" "$OLD_G" "$OLD_F" <<'PY'
 import hashlib, json, sys
 M, old_g, old_f = sys.argv[1:4]
@@ -39,7 +40,7 @@ ids = {'gene-runtime:'+old_g: 'sha256:oldruntime', 'gene-worker:'+old_g: 'sha256
        # Older releases' images, which cleanup prunes, and ones it keeps: not a release tag, or still in use.
        'gene-runtime:'+'1'*40: 'sha256:staleruntime', 'gene-worker:'+'1'*40: 'sha256:staleworker',
        'fri-runtime:'+'2'*40: 'sha256:stalefri', 'fri-runtime:'+'3'*40: 'sha256:usedfri', 'gene-runtime:bootstrap': 'sha256:bootstrap'}
-images = {tag: {'id': i, 'label': tag.split(':')[1], 'size': 1000} for tag, i in ids.items()}
+images = {tag: {'id': i, 'label': tag.split(':')[1], 'size': '1kB'} for tag, i in ids.items()}
 # The old controller's stopped container is from the release that moved it into Fri.
 containers = {'gene-controller-1': {'image': 'sha256:cutover', 'running': False, 'health': 'healthy'},
               'gene-red-1': {'image': 'sha256:oldruntime', 'running': True, 'health': 'healthy', 'red_embedded': True},
@@ -98,6 +99,7 @@ import os, sqlite3
 with sqlite3.connect(os.environ["GENE_DB"]) as db:
     db.execute("UPDATE settings SET value=? WHERE key=\"active_sha\"", (os.environ["OLD_G"],))
     db.execute("UPDATE settings SET value=? WHERE key=\"previous_sha\"", ("1520659"+"0"*33,))
-    db.execute("UPDATE settings SET value=\"true\" WHERE key=\"paused\"")  # A release never lifts the pause.
+    db.execute("UPDATE settings SET value=\"true\" WHERE key=\"paused\"")  # The owner has coding off.
+    db.execute("DELETE FROM settings WHERE key=\"release_hold\"")  # The live Fri does not know it, whichever Fri this checkout has.
     db.execute("INSERT INTO settings VALUES (\"fri_active_sha\", ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (os.environ["OLD_F"],))
 '

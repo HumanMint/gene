@@ -13,7 +13,7 @@ import json, sys
 path, docker, g, f, b = sys.argv[1:6]
 d = json.load(open(docker))
 for repo in ('gene-runtime', 'gene-worker'):
-    d['images'][repo+':'+b] = {'id': 'sha256:inflight'+repo, 'label': b, 'size': 1000}
+    d['images'][repo+':'+b] = {'id': 'sha256:inflight'+repo, 'label': b, 'size': '1kB'}
 json.dump(d, open(docker, 'w'))
 ids = {tag: i['id'] for tag, i in d['images'].items()}
 pair = lambda gene, fri: {'runtime': {'tag': 'gene-runtime:'+gene, 'id': ids['gene-runtime:'+gene]},

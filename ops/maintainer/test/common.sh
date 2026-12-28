@@ -28,7 +28,7 @@ run() {  # expected_rc phase [lines of output to show]
   [[ $rc == "$want" ]] || { tail -n 15 "$out"; fail "$phase exited $rc, expected $want"; }
 }
 as_owner() { setpriv --reuid=10001 --regid=10001 --clear-groups "$@"; }
-owner_sets() {  # pause|resume: the owner's /pause, written as Store.set_paused writes it
+owner_sets() {  # pause|resume: the owner turns coding off or on, written as Store.set_paused writes it
   as_owner "$GENE_PY" - "$BATCH_ROOT/data/controller/gene.sqlite3" "$1" <<'PY'
 import sqlite3, sys, time
 with sqlite3.connect(sys.argv[1]) as db:
@@ -36,9 +36,20 @@ with sqlite3.connect(sys.argv[1]) as db:
     db.execute('INSERT INTO audit(at,actor,action,target,detail) VALUES (?,?,?,?,?)', (time.time(), '555', sys.argv[2], '', ''))
 PY
 }
-setting() {  # key: the controller's setting, read as the DB owner
-  as_owner "$GENE_PY" -c 'import sqlite3, sys; print(sqlite3.connect(sys.argv[1]).execute("SELECT value FROM settings WHERE key=?", (sys.argv[2],)).fetchone()[0])' \
+setting() {  # key: the controller's setting, read as the DB owner; nothing when it has none
+  as_owner "$GENE_PY" -c 'import sqlite3, sys; print((sqlite3.connect(sys.argv[1]).execute("SELECT value FROM settings WHERE key=?", (sys.argv[2],)).fetchone() or [""])[0])' \
     "$BATCH_ROOT/data/controller/gene.sqlite3" "$1"
+}
+hold_is() {  # batch name or nothing: whose hold makes coding wait, in the database and in status
+  local shown; shown=$(status_setting release_hold)
+  [[ $(setting release_hold) == "$1" && $shown == "$1" ]] || fail "release_hold is '$(setting release_hold)', shown as '$shown', expected '$1'"
+}
+status_setting() {  # setting: as the status phase prints it
+  bash "$S" status "$G" "$F" 2>/dev/null | head -1 | python3 -c 'import json, sys; print(json.load(sys.stdin)["settings"][sys.argv[1]])' "$1"
+}
+empty_hold_by_hand() {  # what no phase does
+  as_owner "$GENE_PY" -c 'import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db: db.execute("UPDATE settings SET value=\"\" WHERE key=\"release_hold\"")' "$BATCH_ROOT/data/controller/gene.sqlite3"
 }
 units_refused() {  # phase: it refuses while either development unit is enabled or running, and starts, stops or masks neither
   local unit list
@@ -112,7 +123,7 @@ journal_has() { grep -qx -- "$1" "$JOURNAL" || fail "journal lacks $1"; }
 journal_lacks() { ! grep -qx -- "$1" "$JOURNAL" || fail "journal has $1"; }
 output_has() { grep -q -- "$1" "$MOCK/out-$RUNS-"* || fail "last output lacks: $1"; }
 expect() {  # old|new [paused(true|false) units(up|down)]: what is recorded, pinned, running and reported
-  # With the controller in Fri, development stays paused once a batch drained, and its units stay down.
+  # paused is the owner's switch, off on the mock host: no phase changes it. The units stay down.
   local s paused=${2:-true} units=${3:-down}
   s=$(bash "$S" status "$G" "$F" 2>/dev/null | head -1)
   python3 - "$s" "$1" "$paused" "$units" "$G" "$F" "$OLD_G" "$OLD_F" "$(tr '\n' ' ' < "$MOCK/units")" "$MOCK/docker.json" <<'PY' || fail "expected $1 release, paused=$paused, units $units"
@@ -145,6 +156,7 @@ finish() {
   stray=$(find "$BATCH_ROOT/data/controller" ! -user 10001 -print)
   [[ -z $stray ]] || fail "controller data not owned by the DB owner: $stray"
   ! grep -rl 'do-not-print' "$MOCK"/out-* || fail 'a secret reached the output'
+  ! grep -h prune "$MOCK/docker.log" || fail 'a prune ran on a shared Docker'
   if (( FAILED )); then echo 'RESULT: FAIL'; exit 1; fi
   echo 'RESULT: PASS'
 }

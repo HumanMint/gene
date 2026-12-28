@@ -108,6 +108,8 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: |
           mkdir -p mock-logs
+          PATH=/usr/bin:$PATH # The script's python3 is the runner's own, as on the live host, not setup-python's.
+          sudo -E env PATH="$PATH" python3 --version
           # Every fifth test from the shard's index. run.sh runs all of them when it gets no names.
           mapfile -t shard < <(cd ops/maintainer/test && ls t_*.sh | sed 's/\.sh$//' | LC_ALL=C sort | awk "(NR - 1) % 5 == $SHARD")
           (( ${#shard[@]} )) || { echo 'no mocks in this shard' >&2; exit 1; }

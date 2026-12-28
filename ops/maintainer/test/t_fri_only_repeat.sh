@@ -1,6 +1,7 @@
 # shellcheck shell=bash
 # Fri-only releases whose Fri phase stops and is repeated. Stopped after its backup, before its claim: the repeat finishes,
-# but not once another batch has shipped another Fri; then it changes nothing. Stopped after its claim: the repeat finishes.
+# but not once its hold was emptied by hand and another batch has shipped another Fri; then it switches nothing. Stopped
+# after its claim: the repeat finishes.
 export MOCK_OLD_G=G
 . "$(dirname "$0")/common.sh"
 batch() { F=$1 ST=$BATCH_ROOT/staging/batch-$G-$1; JOURNAL=$ST/journal; }
@@ -16,16 +17,18 @@ finishes() { run 0 fri 1; run 0 evals 0; run 0 verify-off 0; run 0 resume 0; hos
 newer=$F older=1111111111111111111111111111111111111111
 
 batch "$older"; prep; run 0 gene 0; stopped_before_claim
+empty_hold_by_hand
 batch "$newer"; prep; run 0 gene 0; stopped_before_claim; finishes
 container=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["containers"]["fri-runtime-1"]["id"])' "$MOCK/docker.json")
 [[ -n $container ]] || fail 'no Fri container'
 pins=$(cat "$BATCH_FRI_ROOT/release.env" "$BATCH_FRI_ROOT/release.json")
 batch "$older"; cp "$JOURNAL" "$MOCK/journal"
 run 1 fri 1; output_has 'old release is not consistent'
-cmp "$JOURNAL" "$MOCK/journal" || fail 'the refused repeat changed its journal'
+[[ $(cat "$JOURNAL") == "$(cat "$MOCK/journal")"$'\nintent:pause' ]] || fail 'the refused repeat journaled more than its hold'
 [[ $(cat "$BATCH_FRI_ROOT/release.env" "$BATCH_FRI_ROOT/release.json") == "$pins" ]] || fail 'the refused repeat changed the pins'
 host_is "$G" "$newer" "$container"
 
+empty_hold_by_hand
 batch 2222222222222222222222222222222222222222; prep; run 0 gene 0
 mkdir -p "$MOCK/killbin"
 cat > "$MOCK/killbin/tar" <<'X'

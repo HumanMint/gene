@@ -96,7 +96,7 @@ name it doesn't know there.
 | Fri's stores | `fri_*_store.py`, `fri_memory*.py`, `fri_context.py`, `fri_conversation.py`, `fri_pending.py`, `fri_research.py` |
 | Gene commands Fri can run | `control_api.py`, `gene_controls.py`, `runtime_controls.py` |
 | Coding worker | `worker.py`, `repair_worker.py`, `repair_policy.py`, `policy.py`, `github_app.py`, `client.py` |
-| Jobs, reviews, releases | `repair_store.py`, `reviews.py`, `fri_release.py`, `maintenance.py` |
+| Jobs, reviews, releases | `repair_api.py`, `repair_store.py`, `reviews.py`, `fri_release.py`, `maintenance.py` |
 | Red integration and audio | `runtime.py`, `runtime_controls.py`, `runtime_audio.py`, `audio_resolver.py`, `audio_relay_server.py` |
 
 `fri_workspace_api.py` and the workspace stores serve the standalone controller only; Fri
@@ -110,8 +110,8 @@ request on this repository. It isn't set up yet; it needs its own user and servi
 bots. An attempt at a fault in an existing feature may start by itself while the owner's coding
 switch is on, two a day at most. A feature starts only after the owner's tap.
 
-- It may change only `cogs/`, `tests/features/` and `docs/features/`; a repair only the bodies of
-  existing, unprotected functions and its one new test.
+- It may change only `cogs/`, `tests/features/` and `docs/features/`; an attempt that started by
+  itself only the bodies of existing, unprotected functions and its one new test.
 - Its agents have no shell and no web access. Tests and lint run in containers without network or
   credentials.
 - It can't merge, release or approve. The owner approves the exact commit, and only a maintainer

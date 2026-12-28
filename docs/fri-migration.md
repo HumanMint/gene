@@ -298,7 +298,7 @@ Provenance also reaches what follow-ups inherit:
   in the creating transaction. Every privacy change (erasure, memory on or off, cleared chats,
   edited notes) withdraws dependent requests the same way erasure withdraws a member's own: unfinished ones are rejected and the stored text is
   replaced. A running build loses its lease, so the worker can't write its summary back; the worker
-  then deletes that job's transcript and checkout.
+  then deletes that job's checkout.
 - **Unattributed history.** A turn counts as attributed only when it was saved with a provenance
   list, even an empty one. Turns saved before this release, and any a legacy companion saves later
   (during rollout or after a Fri-only rollback), may quote other members with no record of whom.
@@ -306,9 +306,8 @@ Provenance also reaches what follow-ups inherit:
   Pending questions saved without provenance carry no `provenance` key. Command receipts say whether
   the companion `grounded` the argument in the member's own words.
 - **Not yet covered:** repair requests Fri files after noticing a Gene error hold Fri's own assessment,
-  not Gene's raw error text; older ones may still quote it, and the worker never gets those.
-  `gene_diagnose` reads both back through `previous_repairs`. Chat replies built from that read keep
-  only a breadcrumb, but the stored repair text isn't attributed or erased yet. It needs a follow-up.
+  not Gene's raw error text. Older ones may still quote it, and the worker gets one only after the
+  owner's tap. The stored text isn't attributed or erased yet. It needs a follow-up.
 
 The legacy companion sends no provenance and is unaffected.
 

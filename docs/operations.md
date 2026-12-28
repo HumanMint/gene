@@ -674,10 +674,11 @@ feature, starts only after the owner's tap. Discord messages and Fri's voice pre
 
 A member's current report or a fresh Gene error may queue an attempt after Fri's diagnosis. The controller
 requires a fresh Discord message and checks member, channel scope and erasure revision; the same event sent
-again returns its existing job. The worker gets Fri's neutral assessment, never the member's message, name or
-IDs. A report nobody took within six hours goes to the owner.
+again returns its existing job. The worker gets Fri's own assessment, not the member's message. Fri is told to
+leave out names and quotes; an assessment with a mention, ID or Discord link goes to the owner, and so does a
+report nobody took within six hours.
 
-For a fault, the worker first:
+For an attempt that started by itself, the worker first:
 
 1. Runs the unchanged feature tests and lint.
 2. Asks an agent for one new regression test and nothing else. The test must fail on the unchanged code.
@@ -687,7 +688,7 @@ For a fault, the worker first:
    globals, signatures, commands, class structure, authorization helpers, new files and other tests are
    protected. These structural checks supplement review; they do not prove arbitrary Python is safe.
 
-Then, for a fault or a feature:
+Then, for every job:
 
 5. The change gets two tries. It must pass the scope check, the feature tests and lint, and a separate fresh
    agent's review of the exact commit. After a second refusal it is thrown away.
@@ -697,13 +698,14 @@ Then, for a fault or a feature:
    normal merge and a maintainer release. After a no it is closed. If the pull request or `main` changed so that
    it no longer fits, the owner hears that instead.
 
-The whole job has 25 minutes. Tests and lint run in containers without network or credentials. The agents have no
-shell, no web access and no GitHub, Discord or controller credentials, and never run the code they write. The
-pull request's text is a fixed template. What an agent wrote about a job goes to the owner and, unless it points
-at a person or a message, to later checks that look for the same fault. It never goes to GitHub.
+Each run of a job has 25 minutes. Tests and lint run in containers without network or credentials. The agents
+have no shell, no web access and no GitHub, Discord or controller credentials, and never run the code they write.
+The pull request's text is a fixed template. What an agent wrote about a job goes to the owner, to the member who
+asked and, unless it points at a person or a message, to later checks that look for the same fault. It never goes
+to GitHub.
 
-A job that ends without a change is told to the owner with its reason: not a bug, already reported, a new
-feature, or work for a maintainer. Faults in protected code and changes to dependencies, infrastructure,
+The owner hears why a job ended without a change, for example not a bug, already reported, a new feature, tests
+that still failed, or work for a maintainer. Faults in protected code and changes to dependencies, infrastructure,
 permissions or deployment always are a maintainer's work.
 
 Nothing releases an approved repair by itself: it goes live only in a maintainer release. Health

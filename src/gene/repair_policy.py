@@ -103,8 +103,6 @@ def validate_repair_commit(root, base, sha, test_path, test_hash):
 
 def validate_repair_checkout(root, base, test_path, test_hash):
     paths = validate_checkout(root)
-    if any(name != test_path for name in git(root, 'ls-files', '--others', '-z').split('\0') if name):
-        raise ValueError('Automatic repairs cannot add source files or hidden test helpers')
     return validate_sources(root, base, paths, lambda name: (root/name).read_bytes(), test_path, test_hash)
 
 

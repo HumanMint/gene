@@ -35,6 +35,7 @@ jobs:
           docker run --rm --network none --read-only --user 0 gene-worker:check python -c "from pathlib import Path; assert not Path('/root/.cache/uv').exists()"
       - name: Run the coding worker against real containers, with a scripted agent
         run: |
+          set -o pipefail
           python3 -m venv /tmp/worker
           /tmp/worker/bin/pip install -q httpx==0.28.1 pytest==9.2.0
           GENE_CONTAINER_IMAGE=gene-worker-dependencies:check PYTHONPATH=src PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 \

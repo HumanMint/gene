@@ -39,7 +39,9 @@ def validate_paths(paths: list[str]):
         raise NoFeatureChanges('No feature changes were produced')
     for path in paths:
         allowed = is_code(path) or path.startswith(('tests/features/', 'docs/features/'))
-        if not allowed or any(p in ('.git', '..') for p in Path(path).parts):
+        # A conftest.py could turn failed tests into passed ones. The characters: names go to GitHub as they are.
+        if not allowed or any(p in ('.git', '..', 'conftest.py') for p in Path(path).parts) or not re.fullmatch(
+                r'[\w./-]+', path, re.ASCII):
             raise ValueError(f'Feature job changed a protected path: {path}')
         if Path(path).suffix not in ('.py', '.json', '.md', '.txt'):
             raise ValueError(f'Unsupported feature file: {path}')
@@ -47,7 +49,7 @@ def validate_paths(paths: list[str]):
 
 def validate_checkout(root: Path):
     tracked = git(root, 'diff', '--name-only', '-z', 'HEAD').split('\0')
-    untracked = git(root, 'ls-files', '--others', '--exclude-standard', '-z').split('\0')
+    untracked = git(root, 'ls-files', '--others', '-z').split('\0')  # Ignored files too: nothing may hide.
     paths = sorted({p for p in tracked + untracked if p})
     validate_paths(paths)
     for name in paths:

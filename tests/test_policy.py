@@ -5,7 +5,8 @@ from gene.policy import validate_checkout, validate_paths
 
 @pytest.mark.parametrize('path', ['src/gene/api.py', 'ops/compose.yml', '.github/workflows/ci.yml',
                                  'pyproject.toml', 'AGENTS.md', 'tests/test_api.py',
-                                 'cogs/../src/gene/api.py', 'cogs/x/.git/config', 'cogs/bin.exe'])
+                                 'cogs/../src/gene/api.py', 'cogs/x/.git/config', 'cogs/bin.exe',
+                                 'tests/features/conftest.py', 'cogs/@everyone.py', 'cogs/a`b.py', 'cogs/a\nb.py'])
 def test_feature_jobs_cannot_change_control_plane(path):
     with pytest.raises(ValueError):
         validate_paths([path])

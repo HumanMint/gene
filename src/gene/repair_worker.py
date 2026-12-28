@@ -78,7 +78,7 @@ class Work:
     def judge(self, sha, prompt):
         """A fresh agent's answer on the exact commit. Anything but a clean yes refuses it."""
         base = self.job['base_sha']
-        diff = git(self.root, 'diff', '--no-ext-diff', '--no-textconv', base, sha, '--', raw=True)
+        diff = git(self.root, 'diff', '--text', '--no-ext-diff', '--no-textconv', base, sha, '--', raw=True)
         if not diff or len(diff) > 64*1024:
             raise ReviewRefused('the change is empty or too large to check.')
         self.worker.progress(self.job, 'Independent review')
@@ -143,11 +143,14 @@ class RepairWork(Work):
             changed = validate_checkout(self.root)
         except ValueError:
             changed = None
-        if changed != [self.test_path] or (
-                [p for p in git(self.root, 'ls-files', '--others', '-z').split('\0') if p] != [self.test_path]):
+        if changed != [self.test_path]:
             raise NeedsAttention('the first check changed more than its new test.')
         self.frozen = (self.root/self.test_path).read_bytes()
-        if environment_reads(self.frozen):
+        try:
+            reads = environment_reads(self.frozen)
+        except SyntaxError:
+            raise NeedsAttention('the first check wrote a test that cannot run.') from None
+        if reads:
             raise NeedsAttention('the new test reads the environment.')
         self.evidence['regression_hash'] = digest(self.frozen)
         result = self.test('reproduced', '--tb=short', '--color=no', self.test_path, allow_failure=True)

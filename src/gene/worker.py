@@ -33,7 +33,8 @@ CLAUDE_SETTINGS = json.dumps({'permissions': {'deny': ['Read(//proc/**)', 'Edit(
 # `result.api_error` values that pass by themselves: the plan's limit is used up, or the service is down.
 # shortcut: names read from the pinned CLI's stream-json, recheck them when the pin moves.
 BUSY = {'rate_limit', 'overloaded', 'server_error', 'connection_failed'}
-CODING_BUDGET, STAGE_BUDGET = 3.0, 1.5  # List-price dollars of plan usage: all coding of one job / one checking stage.
+# List-price dollars of plan usage: a whole job, every return to the queue included; in it, all coding / one check.
+JOB_BUDGET, CODING_BUDGET, STAGE_BUDGET = 7.5, 3.0, 1.5
 TRIES = 2
 ATTEMPT = 25*60  # Hosted checks included. A release waits 30 minutes for a running job.
 
@@ -81,6 +82,7 @@ def agent_command(*, readonly=False, schema: dict | None = None, budget=CODING_B
 
 def run_agent(worker, job, stage, root: Path, prompt, *, readonly=False, schema: dict | None = None, budget):
     """One inference stage on the owner's Claude plan. Returns what it cost at list price and its bounded answer."""
+    budget = min(budget, JOB_BUDGET-job['spent'])
     if budget < 0.01:
         raise NeedsAttention('it reached the spending cap for one job.')
     token, failure = worker.token(), None
@@ -105,6 +107,7 @@ def run_agent(worker, job, stage, root: Path, prompt, *, readonly=False, schema:
         worker.left()
     if result.get('subtype') == 'error_max_budget_usd' or micros is None or micros > budget*1_000_000:
         raise NeedsAttention(f'one stage reached its ${budget:.2f} spending cap, or its cost was not reported.')
+    job['spent'] += micros/1_000_000
     if failure:
         if result.get('api_error') in BUSY or result.get('api_error_status') == 429:
             raise NeedsAttention('claude is busy, or the plan’s limit is used up.', 'waiting')
@@ -207,10 +210,7 @@ class Worker:
     def process(self, job, checkout):
         from .repair_worker import FeatureWork, RepairWork
         work = (RepairWork if job['kind'] == 'repair' else FeatureWork)(self, job, checkout)
-        # A job that went back to the queue brings what it has spent, checks included.
-        feedback, spent = '', (job.get('cost_micros') or 0)/1_000_000
-        if spent >= CODING_BUDGET:
-            raise NeedsAttention('it reached the spending cap for one job.')
+        feedback, spent = '', 0.0
         work.verify()
         prompt = (
             'You maintain the Gene Discord project. Read AGENTS.md. Implement the request '
@@ -232,7 +232,7 @@ class Worker:
             + json.dumps({'request': job['body']}, ensure_ascii=False)+work.instructions())
         for attempt in range(1, TRIES+1):
             self.progress(job, 'Coding' if attempt == 1 else 'Repairing tests')
-            # Each try is a fresh inference turn. The dollar cap is for the whole job.
+            # Each try is a fresh inference turn; both share one cap.
             cost, report = run_agent(self, job, 'code', checkout, prompt+feedback, budget=CODING_BUDGET-spent)
             spent += cost
             try:
@@ -268,7 +268,7 @@ class Worker:
         work.test('test')
         run_sandbox(checkout, f'gene-lint-{job["id"]}', self.image, ['ruff', 'check', '--no-cache', '.'],
                     timeout=min(300, self.left()))
-        git(checkout, 'add', '-A', '--', *paths)
+        git(checkout, 'add', '-A', '-f', '--', *paths)
         git(checkout, '-c', 'user.name=Gene', '-c', 'user.email=gene@users.noreply.github.com',
             'commit', '-q', '-m', f'Implement Gene request {job["id"]}')
         sha = git(checkout, 'rev-parse', 'HEAD')
@@ -278,10 +278,15 @@ class Worker:
     def publish(self, job, checkout, paths, sha, work, report):
         self.progress(job, 'Publishing proposal')
         branch = BRANCH+job['id']
-        git(checkout, 'push', '-q', self.remote, f'{sha}:refs/heads/{branch}', extra=self.github.git_environment())
+        # +: an earlier try at this job may have left its branch behind; nobody else uses the name.
+        git(checkout, 'push', '-q', self.remote, f'+{sha}:refs/heads/{branch}', extra=self.github.git_environment())
         pull = self.github.open(branch, *describe(job, paths, work.test_path))
         while True:
-            passed, now = self.github.checked(sha), self.github.pull(pull['number'])
+            try:
+                passed, now = self.github.checked(sha), self.github.pull(pull['number'])
+            except httpx.HTTPError as error:  # Look again until the time is up.
+                LOG.info('GitHub gave no answer (%s)', type(error).__name__)
+                passed, now = None, pull
             self.left()
             if passed is False:
                 raise NeedsAttention('the full test suite failed on the finished change.')
@@ -314,7 +319,9 @@ class Worker:
         if job['state'] == 'rejected':
             if pull['state'] == 'open':
                 self.github.close(job['pr'])
-            outcome = 'closed'
+            outcome = 'changed' if pull['merged'] else 'closed'  # Merged on an earlier yes: someone has to undo it.
+        elif job['state'] != 'approved':  # Only the owner's yes may lead to `approve` below.
+            LOG.warning('Request %s has an unknown state', job['id'])
         elif not intact(pull, job['sha']):
             outcome = 'changed'
         elif pull['merged']:
@@ -329,8 +336,10 @@ class Worker:
         """One pass: the pull requests already out, then at most one job."""
         state = self.api.post('/worker/open')
         self.follow(state)
-        if (not state['claimable'] or time.monotonic() < self.rest or not self.token() or
-                not (checkout := self.prepare(state['active_sha']))):
+        if not state['claimable'] or time.monotonic() < self.rest or not self.token():
+            return
+        if not (checkout := self.prepare(state['active_sha'])):
+            self.rest = time.monotonic()+600  # Until the next release at the earliest.
             return
         # Fri hands nothing out if another release went live since: its packages may differ from the image's.
         job = self.api.post('/worker/claim', {'active_sha': state['active_sha']})
@@ -338,6 +347,7 @@ class Worker:
             return
         LOG.info('Building request %s', job['id'])
         job['base_sha'], self.deadline = git(checkout, 'rev-parse', 'HEAD'), time.monotonic()+ATTEMPT
+        job['spent'] = job['cost_micros']/1_000_000
         outcome, reason = 'failed', 'the worker stopped on an unexpected error.'
         try:
             self.process(job, checkout)

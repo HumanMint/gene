@@ -97,14 +97,16 @@ def test_a_reached_or_unknown_cost_stops_the_job_without_another_try(tmp_path, m
     assert worker.docker.stages() == ['code'] and len(worker.api.sent('usage')) == 1 and not published(worker)
 
 
-@pytest.mark.parametrize('micros,stages', [(1_200_000, 'code'), (2_999_000, ''), (3_000_000, ''), (9_000_000, '')])
-def test_the_cap_covers_what_the_job_spent_before_it_went_back_to_the_queue(tmp_path, monkeypatch, micros, stages):
-    worker = make_worker(tmp_path, monkeypatch, FEATURE)
-    worker.api.job['cost_micros'] = micros
-    worker.docker.instead['code'] = lambda root, prompt: ([answered(0)], 0)
+@pytest.mark.parametrize('before,caps', [
+    (0, ['1.50', '1.50', '3.00', '1.50']), (5_600_000, ['1.50', '1.50', '1.40', '1.15']), (7_000_000, ['0.50', '0.25']),
+    (7_499_000, []), (9_000_000, [])])
+def test_seven_and_a_half_dollars_cover_every_stage_and_return_to_the_queue(tmp_path, monkeypatch, before, caps):
+    worker = make_worker(tmp_path, monkeypatch, REPAIR)
+    worker.api.job['cost_micros'] = before  # Each scripted stage adds $0.25.
     worker.tick()
-    caps = [call[call.index('--max-budget-usd')+1] for call in worker.docker.calls if '--max-budget-usd' in call]
-    assert caps == (['1.80'] if stages else []) and finish(worker)['outcome'] == 'needs_attention'
+    assert caps == [call[call.index('--max-budget-usd')+1] for call in worker.docker.calls if '--max-budget-usd' in call]
+    assert bool(finish(worker).get('proposal')) is (len(caps) == 4)
+    assert len(caps) == 4 or 'spending cap for one job' in finish(worker)['error']
 
 
 def test_the_cap_covers_both_tries(tmp_path, monkeypatch):
@@ -174,6 +176,42 @@ def test_the_owner_hears_only_after_the_hosted_checks(tmp_path, monkeypatch, che
     assert worker.github.pulls[7]['state'] == state
 
 
+def test_github_errors_while_the_checks_run_cost_nothing(tmp_path, monkeypatch):
+    worker = make_worker(tmp_path, monkeypatch, FEATURE)
+    worker.github.checks = [None, httpx.ConnectTimeout('slow'), httpx.HTTPError('502'), True]
+    worker.tick()
+    assert finish(worker)['proposal'] and worker.clock.now == 60
+
+
+def test_a_file_that_hides_itself_or_the_diff_is_refused(tmp_path, monkeypatch):
+    worker = make_worker(tmp_path, monkeypatch, FEATURE)
+
+    def hide(root, prompt):
+        (root/'cogs/numbers/extra.py').write_text('VALUE = 1\n')
+        (root/'cogs/.gitignore').write_text('.gitignore\n.gitattributes\n')
+        (root/'cogs/.gitattributes').write_text('*.py -diff\n')
+        return [answered()], 0
+    worker.docker.instead['code'] = hide
+    worker.tick()
+    assert 'parts it may not touch' in finish(worker)['error'] and 'review' not in worker.docker.stages()
+
+
+def test_a_file_the_repository_ignores_is_published_with_the_rest(tmp_path, monkeypatch):
+    worker = make_worker(tmp_path, monkeypatch, FEATURE)
+
+    def words(root, prompt):
+        (root/'cogs/numbers/build').mkdir()
+        (root/'cogs/numbers/build/words.txt').write_text('one two\n')
+        return [answered()], 0
+    (tmp_path/'source/.gitignore').write_text('build/\n')
+    git(tmp_path/'source', 'commit', '-qam', 'Ignore build')
+    git(tmp_path/'source', 'push', '-q', worker.remote, 'main')
+    worker.docker.instead['code'] = words
+    worker.tick()
+    assert git(worker.remote, 'show', '--format=', '--name-only', finish(worker)['proposal']['sha']) == (
+        'cogs/numbers/build/words.txt')
+
+
 @pytest.mark.parametrize('change', [{'state': 'closed'}, {'mergeable': False}, {'head': {'sha': 'f'*40}},
                                     {'base': {'ref': 'other'}}, {'mergeable': None}])
 def test_a_pull_request_that_changed_during_the_hosted_checks_is_not_offered(tmp_path, monkeypatch, change):
@@ -213,6 +251,26 @@ def test_a_lost_answer_is_settled_by_what_fri_really_took(tmp_path, monkeypatch,
     assert worker.github.pulls[7]['state'] == ('open' if taken else 'closed')
 
 
+def test_a_job_that_failed_after_its_push_can_be_published_again(tmp_path, monkeypatch):
+    worker = make_worker(tmp_path, monkeypatch, FEATURE)
+    job = dict(worker.api.job)
+    worker.github.checks = [False]
+    worker.tick()
+    source = tmp_path/'source'
+    (source/'docs').mkdir()
+    (source/'docs/other.md').write_text('Main moved on.\n')
+    git(source, 'add', '-A')
+    git(source, 'commit', '-qm', 'Other work')
+    git(source, 'push', '-q', worker.remote, 'main')
+    worker.api.job, worker.github.checks = job, [True]  # The owner allowed it once more.
+    worker.tick()
+    first, second = worker.api.sent('finish')
+    assert first['outcome'] == 'needs_attention' and second['proposal']['pr'] == 8
+    assert second['proposal']['sha'] == git(worker.remote, 'rev-parse', second['proposal']['branch'])
+    assert second['proposal']['base_sha'] == git(source, 'rev-parse', 'HEAD')
+    assert [worker.github.pulls[number]['state'] for number in (7, 8)] == ['closed', 'open']
+
+
 def test_a_pull_request_left_by_a_crash_is_closed_and_nobody_elses_is(tmp_path, monkeypatch):
     worker = make_worker(tmp_path, monkeypatch, FEATURE)
     worker.api.job = None
@@ -246,6 +304,9 @@ def test_it_waits_while_main_has_other_packages_than_the_live_bot(tmp_path, monk
     worker.tick()
     assert worker.api.job is not None and not worker.docker.calls  # Nothing claimed, so nothing is lost.
     worker.api.live = git(source, 'rev-parse', 'HEAD')
+    worker.tick()
+    assert worker.api.job is not None  # It fetches Gene again after ten minutes, not every pass.
+    worker.clock.now = 600
     worker.tick()
     assert finish(worker)['proposal']
 
@@ -290,6 +351,10 @@ def test_nothing_is_fetched_when_no_job_may_start(tmp_path, monkeypatch):
     ('approved', {'body': 'codex_verdict: no-blocking @ '+'e'*40}, False, 'changed', 'open'),
     ('approved', {'body': 'An added note.\n\ncodex_verdict: pending'}, False, None, 'open'),
     ('rejected', {}, False, 'closed', 'closed'),
+    ('rejected', {'merged': True, 'state': 'closed'}, False, 'changed', 'closed'),
+    ('review', {}, False, None, 'open'),
+    ('deploying', {'merged': True, 'state': 'closed'}, True, None, 'closed'),  # A state this worker doesn't know.
+    ('needs_attention', {}, False, None, 'open'),
 ])
 def test_the_owners_answer_reaches_the_pull_request(tmp_path, monkeypatch, job_state, change, live, outcome, state):
     worker = make_worker(tmp_path, monkeypatch, FEATURE)
@@ -325,6 +390,8 @@ def test_the_client_waits_out_a_restart_but_never_repeats_a_claim(monkeypatch):
         asked.append(request.url.path)
         if clock[0] < 60:
             raise httpx.RemoteProtocolError('Fri is restarting')
+        if clock[0] < 90:
+            return httpx.Response(503)
         return httpx.Response(200, json={'ok': True})
     client = module.ControllerClient('worker')
     client.client = httpx.Client(transport=httpx.MockTransport(answer), base_url='http://controller')

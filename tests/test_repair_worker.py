@@ -46,6 +46,7 @@ def play(tmp_path, monkeypatch, stage, act, code=0):
 @pytest.mark.parametrize('text,reason', [
     ('def test_fine():\n    assert True\n', 'no test failed'),
     ('import pytest\n\n\ndef test_skipped():\n    pytest.skip("later")\n', 'no test failed'),
+    ('def test_broken(:\n', 'a test that cannot run'),
     ('import missing_module\n\n\ndef test_import():\n    assert missing_module\n', 'no test failed'),
     ('import os\n\n\ndef test_home():\n    assert os.environ["HOME"] == "nowhere"\n', 'reads the environment'),
 ])

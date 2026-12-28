@@ -56,7 +56,7 @@ def repository(folder, plant=None, extra=None):
 
 class GitHub(GitHubApp):
     """The App helper with GitHub's API played from the bare repository. `checks` is what the hosted checks answer, in
-    order: True, False or None while they run."""
+    order: True, False, None while they run, or an error."""
 
     def __init__(self, bare):
         self.bare, self.pulls, self.checks, self.live, self.repo = bare, {}, [True], False, 'HumanMint/gene'
@@ -78,10 +78,12 @@ class GitHub(GitHubApp):
             return {'status': 'ahead' if self.live else 'diverged'}
         if kind == 'commits':
             passed = self.checks.pop(0) if len(self.checks) > 1 else self.checks[0]
+            if isinstance(passed, Exception):
+                raise passed
             return {'check_runs': [{'name': name, 'status': 'queued' if passed is None else 'completed',
                                     'conclusion': 'success' if passed else 'failure'} for name in REQUIRED]}
         if method == 'POST':
-            return self.add(7, data['head'], git(self.bare, 'rev-parse', data['head']), data['body'], data['title'])
+            return self.add(max([6, *self.pulls])+1, data['head'], git(self.bare, 'rev-parse', data['head']), data['body'], data['title'])
         if not rest:
             assert 'state=open' in query
             return [pull for pull in self.pulls.values() if pull['state'] == 'open']
@@ -171,7 +173,8 @@ def answered(cost=0.25, **fields):
 
 def make_job(name):
     case = CASES[name]
-    job = {'id': 'a1b2c3d4e5f6', 'lease': 'lease', 'kind': case['kind'], 'body': case['report'], 'recent': []}
+    job = {'id': 'a1b2c3d4e5f6', 'lease': 'lease', 'kind': case['kind'], 'body': case['report'], 'recent': [],
+           'cost_micros': 0}
     return {**job, 'repair': {'request_ref': 'c'*64}} if case['kind'] == 'repair' else job
 
 

@@ -44,9 +44,9 @@ Owner policy, 2026-10-27, widened 2026-10-28: production changes start only in [
   Each of these then exits 1.
 - **Unknown clock or zone** counts as closed for forward phases: a clock before 2026-10-27, an unreadable clock, or no zone database. Recovery never reads the clock to decide, and its health probes time out on bash's `SECONDS`, so a failing `date` can't stop a rollback.
 - **Exception:** `MAINTENANCE_EXCEPTION='<who, when, why>'` lets a refused phase run outside the window. Set it only on the owner's explicit words for that change. The log records it.
-- **Action log:** `/srv/gene/production-actions.jsonl` (root, 0600). Each command appends one line, except `status`: local time and zone, `local_date`, actor (`SUDO_USER`), trigger (`BATCH_TRIGGER`, default `maintainer`), action, reason, staging dir, live Gene/Fri SHAs before and after, duration, the `gene`/`fri` restart time, outcome (`ok`, `failed: exit N` or `refused: …`), exception, and a `note` that the worker and deployer stay masked. It holds no secrets or member content. Past 1 MiB it keeps its newest half. The automatic deployer appends to the same file.
+- **Action log:** `/srv/gene/production-actions.jsonl` (root, 0600). Each command appends one line, except `status`: local time and zone, `local_date`, actor (`SUDO_USER`), trigger (`BATCH_TRIGGER`, default `maintainer`), action, reason, staging dir, live Gene/Fri SHAs before and after, duration, the `gene`/`fri` restart time, outcome (`ok`, `failed: exit N` or `refused: …`), exception, and a `note` that the worker and deployer stay masked. It holds no secrets or member content. Past 1 MiB it keeps its newest half.
 
-The controller holds automatic deployments to the same window. `/deploy/claim` hands out approved feature and repair jobs only in [03:30, 07:20): claims stop ten minutes before the close, so a claimed switch can start in time. An unknown clock or zone counts as closed, and a held job stays `approved`, untouched, for a later window. An owner's rollback is claimed at any hour. The deployer checks again before preparing and right before the switch. If preparing ran past the close, it removes the cogs it just installed and fails the job unswitched, and the job needs approving again. `src/gene/maintenance.py` holds the window for both. This script and `scripts/gene_image_retention.py` run without that package, so each keeps its own copy (`WINDOW_OPENS`, `WINDOW_CLOSES`); `tests/test_maintenance.py` keeps every copy, and every window these docs name, equal to it.
+The controller's `/deploy/claim`, which nothing calls since the deployer was removed, still hands out approved feature and repair jobs only in [03:30, 07:20). `src/gene/maintenance.py` holds the window for it. This script and `scripts/gene_image_retention.py` run without that package, so each keeps its own copy (`WINDOW_OPENS`, `WINDOW_CLOSES`); `tests/test_maintenance.py` keeps every copy, and every window these docs name, equal to it.
 
 ## Before running
 Run `baseline` only once the batch before has resumed, or resumed the old release, and its `cleanup` has run. The script refuses a new batch only from the claim of a switch or rollback until that resume, so the rest is up to you:
@@ -107,7 +107,8 @@ Data an older release would keep serving after its own change to what the data d
 ## Maintainer releases only
 
 During the maintenance window, with no coding job or deployment in flight, disable
-both unattended services on the bot host. Masking is persistent across reboots and
+both unattended services on the bot host. The deployer is no longer in this repository,
+but its unit can still be on the host. Masking is persistent across reboots and
 refuses explicit starts too. Release resume preserves both masks and leaves its
 development pause in place. Do not mask just one service.
 
@@ -136,25 +137,22 @@ sudo docker ps --format '{{.Image}} {{.Names}}' | awk '$1 ~ /^gene-worker:/ {pri
 If a job is still running, wait for it to finish before disabling; stopping the
 worker process alone does not prove its child container has stopped.
 
-To re-enable, in the window:
+To re-enable the worker, in the window (the deployer can't be: its command is gone):
 
 ```bash
-sudo systemctl unmask gene-worker.service gene-deployer.service
-for unit in gene-worker.service gene-deployer.service; do
-  path=/etc/systemd/system/$unit
-  if sudo test -f "$path.maintainer-disabled"; then
-    sudo mv --no-clobber "$path.maintainer-disabled" "$path"
-  fi
-done
+sudo systemctl unmask gene-worker.service
+path=/etc/systemd/system/gene-worker.service
+if sudo test -f "$path.maintainer-disabled"; then
+  sudo mv --no-clobber "$path.maintainer-disabled" "$path"
+fi
 sudo systemctl daemon-reload
-sudo systemctl enable --now gene-worker.service gene-deployer.service
-sudo systemctl is-active gene-worker.service gene-deployer.service
+sudo systemctl enable --now gene-worker.service
+sudo systemctl is-active gene-worker.service
 ```
 
-Both must report `active`. If development remains paused, the owner uses the
+It must report `active`. If development remains paused, the owner uses the
 existing Resume control after reviewing queued requests. Masking does not clear
-queued work. No controller feature flag is needed: without these services no
-coding or automatic deployment runs.
+queued work. No controller feature flag is needed: without the worker no coding runs.
 
 ## Host dependency plan
 

@@ -9,7 +9,7 @@ As of `v1.1.0`, Fri's active runtime and its **embedded SQLite controller** live
 the maintainer batch-release and rollback tooling (`ops/`,
 `src/gene/fri_release.py`), and `src/gene/`, which still holds the legacy standalone
 controller, now started only for tests and local development, plus the masked, paused self-maintenance
-worker and deployer (`ops/gene-worker.service`, `ops/gene-deployer.service`). The
+worker (`ops/gene-worker.service`). The
 controller's deployment authority stays with the trusted maintainer path; nothing here
 weakens it. See `docs/architecture.md` and `docs/fri-migration.md`. Do not redirect Gene
 job approvals or expand feature-job paths to the Fri repository.
@@ -20,7 +20,7 @@ job approvals or expand feature-job paths to the Fri repository.
 - Local controller (and optional Red) for development: `scripts/dev.py`,
   documented in `docs/quickstart.md`. `docs/architecture.md` is the overview.
 - `cogs/`: live Red extensions; `src/gene/`: Red integration plus the legacy standalone
-  controller/worker/deployer (for tests and local development; worker and deployer masked).
+  controller and worker (for tests and local development; worker masked).
 - `ops/` and `scripts/`: installation and operations. See `docs/operations.md`.
 - Keep Discord tokens, Codex auth, raw history, databases, and private user context
   out of Git. Use `.secrets/`, `.state/`, and `.env.local` locally.
@@ -67,10 +67,9 @@ job approvals or expand feature-job paths to the Fri repository.
   healthy service are allowed at any hour; any other exception needs the owner's
   explicit words. Log every production action (time and zone, actor, trigger, action,
   reason, before/after SHAs, restart duration, outcome, exception), never secrets or
-  member content. It binds both routes to production:
-  `ops/maintainer/batch-release.sh` (with `gene.fri_release`) and the automatic
-  deployer's `/deploy/claim`, including approved feature and repair jobs. Code enforces the
-  window on both routes (`ops/maintainer/batch-release.md`).
+  member content. Releases go to production only through `ops/maintainer/batch-release.sh`
+  (with `gene.fri_release`), which enforces the window in code
+  (`ops/maintainer/batch-release.md`).
 - The owner grants standing authorization for the controller's `existing-features-v1`
   repair policy. Fresh fault reports may enter isolated verification automatically.
   Before feature code changes, require a baseline test pass, a new regression failing

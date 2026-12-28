@@ -1,9 +1,7 @@
 """Independent runtime contract."""
 
 import json
-from unittest.mock import Mock
 
-from gene.deploy import Deployer
 from gene.fri_protocol import PROTOCOL, contract
 from gene.fri_release import FriRelease
 from tests.test_api import headers
@@ -17,19 +15,6 @@ def test_contract_requires_fri_identity_and_unknown_version_blocks_before_work(c
     assert client.get('/agent/state', headers={**headers('fri'), 'X-Fri-Contract': 'gene-fri/99'}).status_code == 409
     assert client.get('/agent/state', headers={**headers('fri'), 'X-Fri-Contract': PROTOCOL}).status_code == 200
     assert client.get('/agent/state', headers=headers('fri')).status_code == 200  # Existing companion rollback.
-
-
-def test_gene_cog_activation_cannot_change_fri_pin_or_restart_fri(tmp_path):
-    pins = tmp_path/'fri/release.env'
-    pins.parent.mkdir()
-    pins.write_text(before := f"FRI_RELEASE_SHA={'b'*40}\n")
-    deployer=Deployer.__new__(Deployer)
-    deployer.root=tmp_path
-    (deployer.root/'release.env').write_text('GENE_RUNTIME_IMAGE=gene-runtime:old\n')
-    deployer.compose=Mock()
-    deployer.activate('d'*40)
-    deployer.compose.assert_called_once_with('up','-d','--no-deps','--force-recreate','red')
-    assert pins.read_text()==before
 
 
 def test_an_older_release_script_still_finds_every_fri_helper_it_calls(tmp_path):

@@ -884,7 +884,7 @@ PYARCHIVE
     if ! cmp -s "$ROOT/source/uv.lock" "$STAGE/gene-src/uv.lock" || [[ $install_change == 3 ]]; then
       build_host_venv "${disk[@]}"
     fi
-    for file in ops/compose.yml ops/fri-compose.yml ops/gene-worker.service ops/gene-deployer.service \
+    for file in ops/compose.yml ops/fri-compose.yml ops/gene-worker.service \
         ops/fri-embedded.yml ops/red-embedded.yml; do
       if ! cmp -s "$ROOT/source/$file" "$STAGE/gene-src/$file"; then
         diff -u "$ROOT/source/$file" "$STAGE/gene-src/$file" || true

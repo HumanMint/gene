@@ -357,7 +357,7 @@ The optional Claude worker key is configured only when the owner enables the wor
 `GENE_CLAUDE_KEY_FILE` as a path using a systemd drop-in for `gene-worker.service`.
 Keep the rollback-managed `worker.env` byte-for-byte intact. The key file itself is separate
 and readable by the sandbox UID. While the worker remains masked, the release
-does not enable either service.
+does not enable it.
 
 ### Models and subscription usage
 

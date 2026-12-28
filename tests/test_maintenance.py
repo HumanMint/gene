@@ -383,12 +383,16 @@ def approved(store, sha, source):
 
 
 def test_the_log_keeps_its_newest_lines_within_its_bound(tmp_path, monkeypatch):
+    now = maintenance.clock()
+    monkeypatch.setattr(maintenance, 'clock', lambda: now)
     monkeypatch.setattr(maintenance, 'LOG_MAX', 3000)
     path = tmp_path/'production-actions.jsonl'
     for index in range(100):
-        maintenance.record(path, f'action-{index}', actor='test', trigger='test', reason='test', outcome='ok')
+        maintenance.record(path, f'action-{index}', actor='test', trigger='test', reason='test', outcome='ok',
+                           before={'gene': OLD_G})
     rows = [json.loads(line) for line in path.read_text().splitlines()]
     assert path.stat().st_size <= 3000 and rows[-1]['action'] == 'action-99'
+    assert rows[-1]['at'] == maintenance.local().isoformat() and rows[-1]['before'] == {'gene': OLD_G}
     assert rows[-1]['tz'] == 'America/Los_Angeles' and stat.S_IMODE(path.stat().st_mode) == 0o600
     assert [row['action'] for row in rows] == [f'action-{i}' for i in range(100-len(rows), 100)]
 

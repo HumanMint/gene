@@ -9,9 +9,9 @@ COMMANDS = {
     'resume': ('pause', 'Audio', 'Resume playback if it is paused.'),
     'skip': ('skip', 'Audio', 'Skip the current track; normal DJ/vote checks apply.'),
     'stop': ('stop', 'Audio', 'Stop music; normal DJ checks apply.'),
-    'volume': ('volume', 'Audio', 'Set volume to an explicit number from 0 to 100.'),
-    'queue': ('queue', 'Audio', 'Read the current track and first ten queued tracks.'),
-    'now_playing': ('now', 'Audio', 'Read the current track.'),
+    'volume': ('volume', 'Audio', "Set volume to an explicit number from 1 to 100. It can't mute; offer pause instead."),
+    'queue': ('queue', 'Audio', 'Read the current track, volume and first ten queued tracks.'),
+    'now_playing': ('now', 'Audio', 'Read the current track and volume.'),
     'status': ('gene status', 'Gene', 'Read Gene status.'),
     'version': ('gene version', 'Gene', 'Read the active release and worker model.'),
 }
@@ -31,8 +31,8 @@ def arguments(action, value):
         elif re.search(r'^\s*(?:(?:list )?[./~]|sc |(?i:spotify|local|file|folder):)|/\t*[./~]|(?i:search:)', value):
             raise ValueError('Local files and source prefixes cannot be selected through Fri')
     elif action == 'volume':
-        if not re.fullmatch(r'\d{1,3}', value) or not 0 <= int(value) <= 100:
-            raise ValueError('Choose a volume from 0 to 100')
+        if not re.fullmatch(r'\d{1,3}', value) or not 1 <= int(value) <= 100:
+            raise ValueError('Choose a volume from 1 to 100')
     elif value:
         raise ValueError('This Gene action does not accept arguments')
     return value

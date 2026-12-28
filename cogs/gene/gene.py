@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -10,6 +11,8 @@ import aiohttp
 import discord
 import lavalink
 from discord.ext import tasks
+from packaging.version import Version
+from redbot import __version__ as red_version
 from redbot.core import commands
 
 from .audio_diagnostics import log_track_stuck
@@ -35,11 +38,15 @@ class Gene(commands.Cog):
 
     async def cog_load(self):
         lavalink.register_event_listener(self.audio_event)
+        # Runs before this cog's commands are added, so the name is free for Gene's own card.
+        self.red_info = self.bot.remove_command('info')
 
     async def audio_event(self, player, event_type, extra):
         log_track_stuck(player, event_type, extra, guild_id=self.guild_id)
 
     async def cog_unload(self):
+        if self.red_info:  # First, so no later cleanup error can lose Red's command.
+            self.bot.add_command(self.red_info)
         lavalink.unregister_event_listener(self.audio_event)
         self.health.cancel()
         self.panel.stop()
@@ -93,6 +100,34 @@ class Gene(commands.Cog):
     @staticmethod
     async def say(ctx, text):
         await ctx.send(text, allowed_mentions=discord.AllowedMentions.none())
+
+    @staticmethod
+    async def newer_red():
+        """The owner's line about Red's version, or nothing when it is up to date."""
+        from redbot.core.utils._internal_utils import fetch_latest_red_version
+        try:
+            async with asyncio.timeout(5):  # Red's own check sets no limit; the card must not wait on it.
+                latest = (await fetch_latest_red_version()).version
+        except Exception:  # Red's function works on whatever the web answered; the card goes out regardless.
+            return "Couldn't check for a newer Red.\n"
+        return f'Red {latest} is out; this is {red_version}.\n' if latest > Version(red_version) else ''
+
+    @commands.command(name='info')
+    @commands.guild_only()
+    async def info(self, ctx):
+        """What Gene does and how to start."""
+        p = (await self.bot.get_valid_prefixes(ctx.guild))[0]
+        sha = os.getenv('GENE_RELEASE_SHA', '')[:7] or 'development'
+        newer = await self.newer_red() if await self.bot.is_owner(ctx.author) else ''
+        await ctx.send(embed=card('Gene',
+            "Music and server tools. For anything you'd rather ask in words, there's Fri.\n\n"
+            '**Start here**\n'
+            '`/gene menu` opens the buttons\n'
+            f'`{p}play` plays a song name or YouTube link\n'
+            f'`{p}help` lists every command\n\n'
+            f'Version `{sha}`, started <t:{int(self.started)}:R>\n{newer}'
+            'Built on [Red](https://github.com/Cog-Creators/Red-DiscordBot)'), view=self.panel,
+            allowed_mentions=discord.AllowedMentions.none())
 
     @commands.hybrid_group(name='gene', invoke_without_command=True)
     @commands.guild_only()

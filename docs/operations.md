@@ -4,9 +4,10 @@
 > `ops/fri-compose.yml` plus `ops/fri-embedded.yml`; Gene's Red container uses
 > `ops/compose.yml` plus `ops/red-embedded.yml`, with
 > `GENE_CONTROLLER_URL=http://embedded-controller:8787`. `gene-worker.service` and
-> `gene-deployer.service` are masked. Image
-> retention, audio, the download relay, the Red playback adapter, maintainer releases, recovery and
-> privacy below are live; the rest is the historical separate-controller runbook.
+> `gene-deployer.service` are masked.
+> Audio, the download relay, the Red playback adapter, maintainer releases, recovery and
+> privacy below are live. The image retention tool isn't installed on the live host yet; its section
+> describes how it works once it is. The rest is the historical separate-controller runbook.
 
 For a new installation, start with [setup](setup.md). Fri runs from
 [its own repository](https://github.com/HumanMint/fri).
@@ -37,10 +38,11 @@ Compose command prefix on the live host:
 
 ```bash
 sudo docker compose --project-name gene --env-file /srv/gene/release.env \
-  -f /srv/gene/source/ops/compose.yml
+  -f /srv/gene/source/ops/compose.yml -f /srv/gene/source/ops/red-embedded.yml
 ```
 
-Add `ps`, `up -d`, `logs --tail 60 red`, or `stop red` as needed. Logs can contain
+Add `ps`, `up -d red`, `logs --tail 60 red`, or `stop red` as needed. Only `red` is started from it,
+never `controller`: a bare `up -d` would start Gene's retired controller container. Logs can contain
 request details or source-service errors; inspect privately and never paste secrets.
 The controller listens only on host loopback port 8787 and its private Docker network.
 

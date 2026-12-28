@@ -61,10 +61,16 @@ REFUSED = ['/etc/passwd', '  /etc/passwd', '../secret', '..', '~/music/song.mp3'
     ('play', 'music\n!eval dangerous'), ('play', 'https://localhost/song'),
     ('play', 'https://evil.example/x'), ('play', '<@123>'),
     ('volume', '101'), ('volume', '-1'), ('volume', '0;eval'), ('stop', 'extra'),
+    ('volume', '0'), ('volume', '00'), ('volume', '000'),
     *(('play', value) for value in REFUSED)])
 def test_argument_boundary_rejects_admin_local_sources_and_injected_commands(action, value):
     with pytest.raises(ValueError):
         arguments(action, value)
+
+
+@pytest.mark.parametrize('value', ['1', '100'])
+def test_volume_range_keeps_both_ends(value):
+    assert arguments('volume', value) == value
 
 
 def test_service_roles_cannot_cross_bridge_authority(controls_api):

@@ -117,7 +117,10 @@ class ControlRunner:
 
     async def execute(self, cog, claim):
         action, argument = claim['action'], claim['argument']
-        arguments(action, argument)
+        try:
+            arguments(action, argument)
+        except ValueError as exc:  # Refused before Red saw it, so the result is not uncertain.
+            return {'blocked': str(exc)}
         if action not in self.catalog():
             return {'blocked': 'That command is unavailable.'}
         if not has_text(claim.get('request_text'), claim.get('addressed_bot_id', '')):
@@ -207,7 +210,7 @@ class ControlRunner:
                 return {'blocked': 'Gene denied access to that command.'}
             await expected.prepare(ctx)
             try:
-                return {'output': self.queue(cog.guild_id, action == 'queue')}
+                return {'output': await self.queue(cog.guild_id, action == 'queue')}
             finally:
                 if expected._max_concurrency is not None:
                     await expected._max_concurrency.release(ctx)
@@ -229,14 +232,15 @@ class ControlRunner:
         output = clean('\n'.join(ctx.outputs), 3000)
         return {'output': output} if output else {'uncertain': 'Gene returned no confirmation; do not claim the action succeeded.'}
 
-    @staticmethod
-    def queue(guild_id, full):
+    async def queue(self, guild_id, full):
         import lavalink
         try:
             player = lavalink.get_player(guild_id)
         except (lavalink.NodeNotFound, lavalink.PlayerNotFound):
             return 'Nothing is playing and the queue is empty.'
         text = 'Now playing: '+player.current.title if player.current else 'Nothing is playing.'
+        maximum = await self.bot.get_cog('Audio').config.guild_from_id(guild_id).max_volume()
+        text += f'\nVolume: {player.volume} (server maximum: {maximum})'  # Before the list: a long one is cut.
         if full:
             text += '\n'+('\n'.join(f'{i+1}. {t.title}' for i, t in enumerate(list(player.queue)[:10])) or 'The queue is empty.')
         return clean(text, 3000)

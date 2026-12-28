@@ -566,7 +566,7 @@ Fri stops asking for checks.
 
 ## Conversational Gene controls
 
-Fri can use `play`, `pause`, `resume`, `skip`, `stop`, `volume` (0–100), `queue`,
+Fri can use `play`, `pause`, `resume`, `skip`, `stop`, `volume` (1–100), `queue`,
 `now_playing`, `status`, and `version` when Gene reports them available. Ordinary
 existing functions do not need owner development approval. Commands outside this
 audited catalog, including Red administration, configuration, shell, and deployment,

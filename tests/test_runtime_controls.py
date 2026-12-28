@@ -7,10 +7,12 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import discord
+import lavalink
 import pytest
 from discord.ext import commands as discord_commands
 from redbot.cogs.audio.audio_dataclasses import Query
-from redbot.core import commands
+from redbot.cogs.audio.core import Audio as RedAudio
+from redbot.core import commands, data_manager
 from redbot.core.bot import Red
 
 from gene.control_store import Controls
@@ -85,6 +87,10 @@ async def runtime():
 
         @commands.command(name='queue')
         async def queue(self, ctx):
+            raise AssertionError('Interactive reaction menu must not be opened')
+
+        @commands.command(name='now')
+        async def now(self, ctx):
             raise AssertionError('Interactive reaction menu must not be opened')
 
     audio = Audio()
@@ -313,14 +319,36 @@ def test_natural_phrasing_clears_red_without_an_english_gate(action, argument, t
 
 
 @pytest.mark.parametrize('action,argument,text', [('eval', 'x', 'run this'), ('play', '../secret', 'throw this on')])
-def test_argument_allowlist_fences_still_raise(action, argument, text):
+def test_argument_allowlist_fences_still_refuse(action, argument, text):
     async def scenario():
         async with red() as (bot, runner, cog, claim, member, channel, calls, message):
             asks(claim, message, action, argument, text)
-            with pytest.raises(ValueError):
-                await runner.execute(cog, claim)
+            assert list(await runner.execute(cog, claim)) == ['blocked']
             assert not calls
             cog.api.assert_not_awaited()
+    asyncio.run(scenario())
+
+
+def test_volume_zero_finishes_as_refused_and_never_reaches_red():
+    async def scenario():
+        async with red() as (bot, runner, cog, claim, member, channel, calls, message):
+            asks(claim, message, 'volume', '0', 'fri volume 0')
+            bot.wait_until_ready = AsyncMock()
+            bot.is_closed = lambda: False
+            bot.get_cog = lambda _: cog
+            sent = []
+
+            async def api(method, path, body):
+                sent.append((path, body))
+                if path.endswith('/finish'):
+                    bot.is_closed = lambda: True
+                return claim
+            cog.api = api
+            with patch('gene.runtime_controls.asyncio.sleep', new=AsyncMock()):
+                await runner.run()
+            assert [path for path, _ in sent] == ['/runtime/controls/poll', '/runtime/controls/request/finish']
+            assert sent[1][1] == {'lease': 'a'*32, 'blocked': 'Choose a volume from 1 to 100'}
+            assert not calls
     asyncio.run(scenario())
 
 
@@ -607,3 +635,72 @@ def test_runtime_blocks_non_youtube_sources_even_without_the_argument_check():
             assert result == {'blocked': 'Local files and source prefixes cannot be selected through Fri'}, value
             assert not calls
             api.assert_not_awaited()
+
+
+async def read_player(action, player, maximum=150):
+    """One music read through execute(); player None means Lavalink has none for this server."""
+    async with red(voice=False) as (bot, runner, cog, claim, member, channel, calls, message):
+        asks(claim, message, action, '', 'fri what song is this')
+        guild_from_id = Mock(return_value=SimpleNamespace(max_volume=AsyncMock(return_value=maximum)))
+        bot.get_cog('Audio').config = SimpleNamespace(guild_from_id=guild_from_id)
+        found = {'return_value': player} if player else {'side_effect': lavalink.PlayerNotFound}
+        with patch('lavalink.get_player', **found):
+            result = await runner.execute(cog, claim)
+        assert [call.args for call in guild_from_id.call_args_list] == ([(123,)] if player else [])
+        return result['output']
+
+
+def music_player(*queued, volume=60, paused=False):
+    return SimpleNamespace(current=SimpleNamespace(title='Sad Machine'), volume=volume, paused=paused,
+                           queue=[SimpleNamespace(title=title) for title in queued])
+
+
+@pytest.mark.parametrize('action,rest', [('now_playing', ''), ('queue', '\n1. Shelter\n2. Goodbye')])
+@pytest.mark.parametrize('paused', [False, True])
+@pytest.mark.parametrize('volume,maximum', [(60, 150), (60, 100), (60, 40)])
+def test_music_reads_show_the_volume_and_the_server_maximum(action, rest, paused, volume, maximum):
+    player = music_player('Shelter', 'Goodbye', volume=volume, paused=paused)
+    assert asyncio.run(read_player(action, player, maximum)) == (
+        f'Now playing: Sad Machine\nVolume: {volume} (server maximum: {maximum})' + rest)
+
+
+@pytest.mark.parametrize('action,rest', [('now_playing', ''), ('queue', '\n1. Shelter')])
+def test_music_reads_without_a_current_track_still_show_the_volume(action, rest):
+    player = music_player('Shelter')
+    player.current = None
+    assert asyncio.run(read_player(action, player)) == (
+        'Nothing is playing.\nVolume: 60 (server maximum: 150)' + rest)
+
+
+def test_the_server_maximum_is_the_one_red_stores(tmp_path, monkeypatch):
+    monkeypatch.setattr(data_manager, 'basic_config',
+                        {**data_manager.basic_config_default, 'DATA_PATH': str(tmp_path)})
+
+    async def scenario():
+        async with red(voice=False) as (bot, runner, cog, claim, member, channel, calls, message):
+            asks(claim, message, 'now_playing', '', 'fri what song is this')
+            audio = RedAudio(bot)
+            await audio.session.close()
+            bot.get_cog('Audio').config = audio.config
+            shown = 'Now playing: Sad Machine\nVolume: 60 (server maximum: {})'
+            with patch('lavalink.get_player', return_value=music_player()):
+                assert (await runner.execute(cog, claim))['output'] == shown.format(150)
+                await audio.config.guild(channel.guild).max_volume.set(40)
+                assert (await runner.execute(cog, claim))['output'] == shown.format(40)
+    asyncio.run(scenario())
+
+
+def test_an_empty_queue_still_says_so():
+    assert asyncio.run(read_player('queue', music_player())) == (
+        'Now playing: Sad Machine\nVolume: 60 (server maximum: 150)\nThe queue is empty.')
+
+
+@pytest.mark.parametrize('action', ['now_playing', 'queue'])
+def test_music_reads_without_a_player_stay_as_they_were(action):
+    assert asyncio.run(read_player(action, None)) == 'Nothing is playing and the queue is empty.'
+
+
+def test_a_queue_cut_for_length_still_shows_the_volume():
+    output = asyncio.run(read_player('queue', music_player(*['long title '*50]*10)))
+    assert len(output) == 3000 and '10. long' not in output
+    assert output.splitlines()[1] == 'Volume: 60 (server maximum: 150)'

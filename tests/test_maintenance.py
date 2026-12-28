@@ -476,6 +476,8 @@ def test_baseline_outside_the_window_takes_no_lock_and_writes_no_staging(tmp_pat
     ('rollback-gene', ('baseline', 'drained', 'gene_attempted'), False),
     ('rollback-fri', ('baseline', 'drained'), False),
     ('resume-old', ('baseline', 'drained'), False),
+    ('free-hold', ('baseline', 'drained'), False),
+    ('free-hold', (), False),  # its staging folder is gone
 ])
 def test_after_the_close_only_the_restore_path_runs(tmp_path, phase, journal, gated):
     out, _, rows = script(tmp_path, phase, '2026-10-28T07:50:00-07:00', journal)
@@ -503,39 +505,49 @@ def test_an_owner_exception_is_let_through_and_recorded(tmp_path):
     assert rows[-1]['exception'] == 'owner, 2026-10-28: emergency fix'
 
 
-def pausing(tmp_path, owner_first):
-    """batch-release.sh's pause on its own, against a controller DB at tmp_path/data: the audit's pauses and resumes,
-    and the journal after. owner_first: the owner's /pause lands between the fence's read and the batch's pause."""
-    db = sqlite3.connect(controller_db(tmp_path/'data/gene.sqlite3'))
-    if owner_first:
-        db.execute("UPDATE settings SET value='true' WHERE key='paused'")
-        db.execute("INSERT INTO audit(at,actor,action,target,detail) VALUES (1,'555','pause','','')")
+def coding_hold(tmp_path, direction, held, seen='', paused='false'):
+    """batch-release.sh's hold on its own, for batch-x, against a controller DB at tmp_path/data where release_hold is
+    `held` (None: no such row) and the check before saw `seen`: the result, the settings after, and the audit rows it added."""
+    with contextlib.closing(sqlite3.connect(controller_db(tmp_path/'data/gene.sqlite3'))) as db:
+        db.execute("UPDATE settings SET value=? WHERE key='paused'", (paused,))
+        if held is not None:
+            db.execute("INSERT INTO settings VALUES ('release_hold', ?)", (held,))
         db.commit()
-    shell = f'''
+        shell = f'''
 set -Eeuo pipefail
-DATA={tmp_path}/data JOURNAL={tmp_path}/journal STAGE={tmp_path}/staging/batch-x
+DATA={tmp_path}/data STAGE={tmp_path}/staging/batch-x HOLDER={seen} SWITCHING=0
 db_py() {{ local code; code=$(cat); "{sys.executable}" -c "${{code//\\/data\\//$DATA/}}" "$@"; }}
-die() {{ echo "FAIL: $*" >&2; exit 1; }}
-''' + functions('log', 'mark', 'pause_development') + '\npause_development\n'
-    out = subprocess.run(['bash', '-c', shell], capture_output=True, text=True, timeout=60)
+''' + functions('die', 'coding_hold') + f'\ncoding_hold {direction}\n'
+        out = subprocess.run(['bash', '-c', shell], capture_output=True, text=True, timeout=60)
+        settings = dict(db.execute('SELECT key,value FROM settings'))
+        assert (settings.pop('paused'), settings.pop('active_sha')) == (paused, '')
+        return out, settings, db.execute("SELECT actor,action,target,detail FROM audit WHERE actor!='system'").fetchall()
+
+
+@needs_bash4
+@pytest.mark.parametrize('direction, held, seen, after, action', [
+    ('hold', None, '', 'batch-x', 'coding_held'),  # a Fri that doesn't know the setting has no row
+    ('hold', '', '', 'batch-x', 'coding_held'),
+    ('hold', 'batch-x', 'batch-x', 'batch-x', None),
+    ('hold', 'batch-y', 'batch-y', 'batch-x', 'coding_held'),  # a rollback takes over the hold it checked
+    ('free', 'batch-x', '', '', 'coding_freed'),
+    ('free', 'batch-y', '', 'batch-y', None),  # another batch's hold stays
+    ('free', '', '', '', None),
+])
+def test_a_batch_changes_only_its_own_hold_and_records_each_change_once(tmp_path, direction, held, seen, after, action):
+    out, settings, events = coding_hold(tmp_path, direction, held, seen)
     assert out.returncode == 0, out.stderr
-    assert dict(db.execute('SELECT key,value FROM settings')) == {'paused': 'true', 'active_sha': ''}
-    events = db.execute("SELECT id,actor,action,target FROM audit WHERE action IN ('pause','resume')").fetchall()
-    db.close()
-    return events, (tmp_path/'journal').read_text().split()
+    assert settings == {'release_hold': after}
+    detail = 'taken over from batch-y' if after == 'batch-x' and held == 'batch-y' else ''
+    assert events == ([('maintainer:claude', action, 'batch-x', detail)] if action else [])
 
 
 @needs_bash4
-def test_the_batch_records_its_own_pause(tmp_path):
-    events, journal = pausing(tmp_path, owner_first=False)
-    assert events == [(2, 'maintainer:claude', 'pause', 'batch-x')] and journal == ['paused:2']
-
-
-@needs_bash4
-def test_a_pause_the_owner_made_just_before_the_batchs_is_not_the_batchs(tmp_path):
-    # gene #71 review S1: the owner paused after the fence read the setting and before the batch's pause.
-    events, journal = pausing(tmp_path, owner_first=True)
-    assert events == [(2, '555', 'pause', '')] and journal == ['skipped:pause']
+@pytest.mark.parametrize('seen, held', [('', 'batch-y'), ('batch-y', 'batch-z'), ('batch-y', '')])
+def test_a_hold_that_changed_since_the_check_stops_the_batch(tmp_path, seen, held):
+    out, settings, events = coding_hold(tmp_path, 'hold', held, seen, paused='true')
+    assert out.returncode != 0 and 'release_hold changed since it was checked; now '+(held or 'empty') in out.stderr
+    assert settings == {'release_hold': held} and events == []
 
 
 @needs_bash4
@@ -728,13 +740,11 @@ disk_admission() {
 }
 build_host_venv "docker=$ROOT:3221225472"
 '''
-    bindir = tmp_path / 'bin'
-    bindir.mkdir()
-    (bindir / 'uv').touch()
-    (bindir / 'uv').chmod(0o755)
+    (tmp_path / 'tools').mkdir()
+    (tmp_path / 'tools/uv').touch()
+    (tmp_path / 'tools/uv').chmod(0o755)
     out = subprocess.run(['bash', '-c', script], capture_output=True, text=True,
-                         env={**os.environ, 'ROOT': str(tmp_path), 'STAGE': 'batch-test',
-                              'PATH': str(bindir) + ':' + os.environ['PATH']})
+                         env={**os.environ, 'ROOT': str(tmp_path), 'STAGE': 'batch-test'})
     assert out.returncode == 42, out.stdout + out.stderr
     assert 'build_host_venv "${disk[@]}"' in functions('stage')
 

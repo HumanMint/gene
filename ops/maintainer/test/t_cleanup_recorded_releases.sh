@@ -11,7 +11,7 @@ import json, sys
 path, n = sys.argv[1:3]
 d = json.load(open(path))
 for repo in ('gene-runtime', 'gene-worker', 'fri-runtime'):
-    d['images'][repo+':'+n] = {'id': 'sha256:newer'+repo, 'label': n, 'size': 1000}
+    d['images'][repo+':'+n] = {'id': 'sha256:newer'+repo, 'label': n, 'size': '1kB'}
 json.dump(d, open(path, 'w'))
 PY
 sed -i "s|^GENE_RUNTIME_IMAGE=.*|GENE_RUNTIME_IMAGE=gene-runtime:$N|" "$BATCH_ROOT/release.env"

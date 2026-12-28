@@ -157,10 +157,13 @@ def run(rest):
         script = mapped(sys.stdin.read())
     argv = [python] + [mapped(a) for a in command[1:]]
     env = {k: mapped(v) for k, v in env.items()} | code_env
+    # MOCK_KILL_HOLD: the batch shell dies before or after its change of the hold, as in 'before free'
+    change = ''.join(command[2:3]) if script and 'release_hold' in script else ''
+    if change and os.environ.get('MOCK_KILL_HOLD') == 'before '+change:
+        kill_batch_shell()
+        return 137
     result = as_user(user, argv, env, stdin=script.encode() if script is not None else None)
-    if (os.environ.get('MOCK_KILL_AFTER_PAUSE') and script and "SET value='true' WHERE key='paused'" in script
-            and not os.path.exists(M+'/killed-after-pause')):
-        open(M+'/killed-after-pause', 'w').close()
+    if change and os.environ.get('MOCK_KILL_HOLD') == 'after '+change:
         kill_batch_shell()
     return result.returncode
 
@@ -266,17 +269,13 @@ elif args[:3] == ['inspect', '-f', '{{json .}}']:
 elif args[:2] == ['image', 'inspect']:
     img = st['images'].get(args[4]) or st['images'][resolve(args[4])]
     fmt = args[3]
-    print(img['id'] if '.Id' in fmt else img['label'] if 'revision' in fmt else img['size'] if '.Size' in fmt else refuse(fmt))
+    print(img['id'] if '.Id' in fmt else img['label'] if 'revision' in fmt else refuse(fmt))
 elif args[:3] == ['image', 'ls', '--format']:
-    if args[3] != '{{.Repository}}:{{.Tag}}' or len(args) != 5:
+    if args[3] not in ('{{.Repository}}:{{.Tag}}', '{{.Size}}') or len(args) != 5:
         refuse(' '.join(args))
     for tag in st['images']:
-        if tag.split(':')[0] == args[4]:
-            print(tag)
-elif args == ['image', 'prune', '-f']:
-    if os.environ.get('MOCK_IMAGE_PRUNE_FAIL') == '1':
-        refuse('simulated image prune failure')
-    print('Deleted Images:\nsha256:dangling\nTotal reclaimed space: 1000B')
+        if args[4] in (tag, tag.split(':')[0]):
+            print(tag if 'Tag' in args[3] else st['images'][tag]['size'])
 elif args[:2] == ['image', 'rm'] and len(args) == 3:
     tag = resolve(args[2])
     image = st['images'][tag]['id']
@@ -312,7 +311,7 @@ elif args[0] == 'build':
     for i, a in enumerate(args):
         if a in ('--label', '--build-arg'):
             label = args[i+1].split('=', 1)[1]
-    st['images'][tag] = {'id': 'sha256:'+uuid.uuid4().hex, 'label': label, 'size': 1000}
+    st['images'][tag] = {'id': 'sha256:'+uuid.uuid4().hex, 'label': label, 'size': '1kB'}
     save()
     print(st['images'][tag]['id'])
 elif args[0] == 'compose':

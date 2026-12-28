@@ -14,6 +14,7 @@ from cogs.gene.gene import Gene
 def environment():
     # No Gene constructor: no HTTP session, health task, or live services.
     cog = object.__new__(Gene)
+    cog.bot = SimpleNamespace(remove_command=Mock(return_value=None))
     cog.guild_id = 123
     cog.api = AsyncMock()
     cog.health = SimpleNamespace(cancel=Mock())

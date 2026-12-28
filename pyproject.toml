@@ -16,7 +16,7 @@ dependencies = [
 
 [project.optional-dependencies]
 red = [
-    "Red-DiscordBot==3.5.24",
+    "Red-DiscordBot==3.5.26",
     "pillow>=13,<14",
     "pip>=25,<27",
 ]

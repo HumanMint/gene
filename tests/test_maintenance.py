@@ -505,9 +505,9 @@ def test_an_owner_exception_is_let_through_and_recorded(tmp_path):
     assert rows[-1]['exception'] == 'owner, 2026-10-28: emergency fix'
 
 
-def coding_hold(tmp_path, direction, held, paused='false'):
+def coding_hold(tmp_path, direction, held, seen='', paused='false'):
     """batch-release.sh's hold on its own, for batch-x, against a controller DB at tmp_path/data where release_hold is
-    `held` (None: no such row): the result, the settings after, and the audit rows it added."""
+    `held` (None: no such row) and the check before saw `seen`: the result, the settings after, and the audit rows it added."""
     with contextlib.closing(sqlite3.connect(controller_db(tmp_path/'data/gene.sqlite3'))) as db:
         db.execute("UPDATE settings SET value=? WHERE key='paused'", (paused,))
         if held is not None:
@@ -515,7 +515,7 @@ def coding_hold(tmp_path, direction, held, paused='false'):
         db.commit()
         shell = f'''
 set -Eeuo pipefail
-DATA={tmp_path}/data STAGE={tmp_path}/staging/batch-x SWITCHING=0
+DATA={tmp_path}/data STAGE={tmp_path}/staging/batch-x HOLDER={seen} SWITCHING=0
 db_py() {{ local code; code=$(cat); "{sys.executable}" -c "${{code//\\/data\\//$DATA/}}" "$@"; }}
 ''' + functions('die', 'coding_hold') + f'\ncoding_hold {direction}\n'
         out = subprocess.run(['bash', '-c', shell], capture_output=True, text=True, timeout=60)
@@ -525,30 +525,29 @@ db_py() {{ local code; code=$(cat); "{sys.executable}" -c "${{code//\\/data\\//$
 
 
 @needs_bash4
-@pytest.mark.parametrize('direction, held, after, action', [
-    ('hold', None, 'batch-x', 'coding_held'),  # a Fri that doesn't know the setting has no row
-    ('hold', '', 'batch-x', 'coding_held'),
-    ('hold', 'batch-x', 'batch-x', None),
-    ('take', '', 'batch-x', 'coding_held'),
-    ('take', 'batch-y', 'batch-x', 'coding_held'),  # a rollback takes another batch's over
-    ('take', 'batch-x', 'batch-x', None),
-    ('free', 'batch-x', '', 'coding_freed'),
-    ('free', 'batch-y', 'batch-y', None),  # another batch's hold stays
-    ('free', '', '', None),
+@pytest.mark.parametrize('direction, held, seen, after, action', [
+    ('hold', None, '', 'batch-x', 'coding_held'),  # a Fri that doesn't know the setting has no row
+    ('hold', '', '', 'batch-x', 'coding_held'),
+    ('hold', 'batch-x', 'batch-x', 'batch-x', None),
+    ('hold', 'batch-y', 'batch-y', 'batch-x', 'coding_held'),  # a rollback takes over the hold it checked
+    ('free', 'batch-x', '', '', 'coding_freed'),
+    ('free', 'batch-y', '', 'batch-y', None),  # another batch's hold stays
+    ('free', '', '', '', None),
 ])
-def test_a_batch_changes_only_its_own_hold_and_records_each_change_once(tmp_path, direction, held, after, action):
-    out, settings, events = coding_hold(tmp_path, direction, held)
+def test_a_batch_changes_only_its_own_hold_and_records_each_change_once(tmp_path, direction, held, seen, after, action):
+    out, settings, events = coding_hold(tmp_path, direction, held, seen)
     assert out.returncode == 0, out.stderr
     assert settings == {'release_hold': after}
-    detail = 'taken over from batch-y' if direction == 'take' and held == 'batch-y' else ''
+    detail = 'taken over from batch-y' if after == 'batch-x' and held == 'batch-y' else ''
     assert events == ([('maintainer:claude', action, 'batch-x', detail)] if action else [])
 
 
 @needs_bash4
-def test_a_hold_another_batch_took_meanwhile_is_refused_and_named(tmp_path):
-    out, settings, events = coding_hold(tmp_path, 'hold', 'batch-y', paused='true')
-    assert out.returncode != 0 and 'coding is held by another batch: batch-y' in out.stderr
-    assert settings == {'release_hold': 'batch-y'} and events == []
+@pytest.mark.parametrize('seen, held', [('', 'batch-y'), ('batch-y', 'batch-z'), ('batch-y', '')])
+def test_a_hold_that_changed_since_the_check_stops_the_batch(tmp_path, seen, held):
+    out, settings, events = coding_hold(tmp_path, 'hold', held, seen, paused='true')
+    assert out.returncode != 0 and 'release_hold changed since it was checked; now '+(held or 'empty') in out.stderr
+    assert settings == {'release_hold': held} and events == []
 
 
 @needs_bash4

@@ -189,16 +189,16 @@ print('release settings recorded', dict(db.execute(keys)))
 PY
 }
 
-coding_hold() {  # hold|take|free: put this batch's name in release_hold, which makes coding wait (take: over another batch's), or empty its own
+coding_hold() {  # hold|free: put this batch's name in release_hold, which makes coding wait, in place of HOLDER's; or empty its own
   # The owner's own switch, paused, is never read or written. A Fri that doesn't know the row ignores it.
-  db_py "$1" "${STAGE##*/}" <<'PY' || die "could not change release_hold ($1)"
+  db_py "$1" "${STAGE##*/}" "${HOLDER:-}" <<'PY' || die "could not change release_hold ($1)"
 import sqlite3, sys, time
-way, name = sys.argv[1:3]
+way, name, seen = sys.argv[1:4]
 db = sqlite3.connect('/data/gene.sqlite3', timeout=30, isolation_level=None)
 db.execute('BEGIN IMMEDIATE')
 held = (db.execute("SELECT value FROM settings WHERE key='release_hold'").fetchone() or [''])[0]
-if way == 'hold' and held not in ('', name):
-    raise SystemExit('coding is held by another batch: '+held)
+if way == 'hold' and held not in (seen, name):
+    raise SystemExit('release_hold changed since it was checked; now '+(held or 'empty'))
 if (held == name) == (way != 'free'):
     print('release_hold unchanged:', held or 'empty')
     sys.exit(0)
@@ -1002,15 +1002,22 @@ state_value() {  # dotted.key of a fresh state read; use it in an assignment, so
   jget <(echo "$snapshot") "$1"
 }
 
-fence() {  # [take]: hold new coding work, let current work finish, and make sure the worker and deployer are stopped.
-  local held busy waited=0
-  if [[ ${1:-} != take ]]; then  # Forward phases refuse before they journal or hold anything. A rollback takes the hold over.
-    held=$(state_value settings.release_hold)
-    [[ -z $held || $held == "${STAGE##*/}" ]] || die "coding is held by another batch, $held; close that one first (its resume-old)"
-    verify old any-work  # A batch whose old pair is no longer live could never free its hold.
+hold_check() {  # [take]: before anything is journaled, refuse another batch's hold. take: a rollback of what is live may replace it
+  HOLDER=$(state_value settings.release_hold)
+  if [[ -z $HOLDER || $HOLDER == "${STAGE##*/}" ]]; then return 0; fi
+  if [[ ${1:-} == take ]]; then  # A half this batch changed must still be live at its new version.
+    if gene_changes && [[ $(live_sha "$ROOT/release.env" GENE_RELEASE_SHA) == "$G" ]]; then return 0; fi
+    if fri_changes && [[ $(live_sha "$FRI_ROOT/release.env" FRI_RELEASE_SHA) == "$F" ]]; then return 0; fi
   fi
+  die "coding is held by another batch, $HOLDER; close that one first (its resume-old)"
+}
+
+fence() {  # [checked]: hold new coding work, let current work finish, and make sure the worker and deployer are stopped.
+  local busy waited=0
+  # A forward phase whose old pair is no longer live could never free its hold. A rollback has made its own checks.
+  if [[ ${1:-} != checked ]]; then hold_check; verify old any-work; fi
   mark intent:pause
-  coding_hold "${1:-hold}"
+  coding_hold hold
   while true; do
     busy=$(state_value busy_jobs)
     [[ $busy == 0 && ! -e $ROOT/deploy-result.json ]] && break
@@ -1350,10 +1357,11 @@ rollback_gene() {
   repair_sidecars
   log 'rollback: check that live state is built from the recorded releases'
   pair_check || exit 1
+  hold_check take
   # From here the forward phases refuse: a half-done rollback is finished by repeating rollback-gene.
   mark intent:rollback
   log 'rollback: fence development'
-  fence take
+  fence checked
   lock_fri
   # The fence can wait for work that finishes a deployment, so check again with nothing left running.
   log 'rollback: check again with development fenced and Fri releases locked out'
@@ -1572,12 +1580,16 @@ resume() {
 }
 
 resume_old() {
+  local held
   check_manifest
   w5_masked || die 'development units must be masked and inactive'
   touched || die "phase needs 'drained' first"  # A drain that timed out after its hold still resumes here.
   if has gene_attempted && ! has gene_rolled_back; then die 'a Gene switch was attempted; run rollback-gene first'; fi
+  held=$(state_value settings.release_hold) || die 'could not read release_hold'
   if ! has drained; then
     log 'this batch never drained and switched nothing'  # A later batch may have shipped since, so the old pair can be gone.
+  elif [[ $held != "${STAGE##*/}" ]] && ! has gene_attempted && ! has intent:fri && ! has intent:embedded_claim; then
+    log 'this batch switched nothing and a rollback took its hold over'  # Its old pair can be gone too.
   elif ! has intent:services_old; then
     verify old || exit 1  # Explicit: free_hold tries this function where errexit is off.
     mark intent:services_old
@@ -1626,7 +1638,8 @@ rollback_fri() {
   need fri_backup; check_manifest
   fri_pair_check
   gene_unmoved || die 'nothing was changed'
-  fence take
+  hold_check take
+  fence checked
   lock_fri
   fri_pair_check  # Either can be changed by hand while the fence waits.
   gene_unmoved || die 'nothing was changed but the fence'

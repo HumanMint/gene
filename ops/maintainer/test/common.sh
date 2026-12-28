@@ -47,6 +47,17 @@ hold_is() {  # batch name or nothing: whose hold makes coding wait, in the datab
 status_setting() {  # setting: as the status phase prints it
   bash "$S" status "$G" "$F" 2>/dev/null | head -1 | python3 -c 'import json, sys; print(json.load(sys.stdin)["settings"][sys.argv[1]])' "$1"
 }
+refuses() {  # phase text: it refuses, says why and leaves the batch's journal as it was
+  local before; before=$(cat "$JOURNAL")
+  run 1 "$1" 1; output_has "$2"
+  [[ $(cat "$JOURNAL") == "$before" ]] || fail "the refused $1 changed its journal"
+}
+not_closed_beside_another_fri() {  # a batch that did switch: resume-old still needs its old pair, whoever holds coding
+  cp -p "$BATCH_FRI_ROOT/release.env" "$MOCK/fri.env"
+  sed -i "s/^FRI_RELEASE_SHA=.*/FRI_RELEASE_SHA=$(printf 'a%.0s' {1..40})/" "$BATCH_FRI_ROOT/release.env"
+  refuses resume-old 'old release is not consistent: fri_env'
+  cp -p "$MOCK/fri.env" "$BATCH_FRI_ROOT/release.env"
+}
 empty_hold_by_hand() {  # what no phase does
   as_owner "$GENE_PY" -c 'import sqlite3, sys
 with sqlite3.connect(sys.argv[1]) as db: db.execute("UPDATE settings SET value=\"\" WHERE key=\"release_hold\"")' "$BATCH_ROOT/data/controller/gene.sqlite3"

@@ -1,5 +1,7 @@
 import asyncio
 import contextlib
+import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -10,7 +12,13 @@ import httpx
 import lavalink
 import pytest
 from fastapi.testclient import TestClient
-from lavalink.enums import ExceptionSeverity, LavalinkEvents, NodeState
+from lavalink.enums import (
+    ExceptionSeverity,
+    LavalinkEvents,
+    LavalinkIncomingOp,
+    NodeState,
+    TrackEndReason,
+)
 from lavalink.node import Node
 from lavalink.player import Player
 from lavalink.rest_api import Track
@@ -19,14 +27,14 @@ from redbot.cogs.audio.core.utilities.formatting import FormattingUtilities
 from redbot.cogs.audio.core.utilities.miscellaneous import MiscellaneousUtilities
 from redbot.cogs.audio.core.utilities.player import PlayerUtilities
 
-from gene import audio_resolver, runtime_audio
+from gene import audio_cache, audio_resolver, runtime_audio
 from gene.runtime_audio import AudioPreparation
 
 TOKEN, RELAY_TOKEN = 'x' * 40, 'y' * 40
 create_resolver = audio_resolver.create_app
-LONG, SHORT, OTHER = 'aBcDeFgH123', 'bBcDeFgH123', 'cBcDeFgH123'
+LONG, SHORT, OTHER, THIRD = 'aBcDeFgH123', 'bBcDeFgH123', 'cBcDeFgH123', 'dBcDeFgH123'
 # Red's search picked a 90m18s first result in the gene #73 incident.
-DURATIONS = {LONG: 5418, SHORT: 174, OTHER: 200}
+DURATIONS = {LONG: 5418, SHORT: 174, OTHER: 200, THIRD: 210}
 GENERIC = 'The audio download could not be prepared. Try again shortly or choose another track.'
 TOO_LONG = "That track is longer than 30 minutes, so Gene can't play it. Pick a shorter one."
 
@@ -41,7 +49,7 @@ def harness():
         async def no_stop_play(self, guild_id, track, replace=True, start=0, pause=False):
             await self.send({'op': 'play', 'guildId': str(guild_id), 'track': track.uri, 'start': start, 'pause': pause})
     adapter = AudioPreparation('http://gene-audio:2334', 'x'*40, 123)
-    adapter.install(Node, type('Player', (), {'skip': AsyncMock()}))
+    adapter.install(Node, type('Player', (), {'skip': AsyncMock(), 'handle_player_update': AsyncMock()}))
     return adapter, Node(), SimpleNamespace(uri='https://www.youtube.com/watch?v=aBcDeFgH123')
 
 
@@ -127,8 +135,10 @@ def stack(monkeypatch):
     monkeypatch.setattr(Node, 'no_stop_play', Node.no_stop_play)  # Restore after install().
     monkeypatch.setattr(Node, 'send', Node.send)
     monkeypatch.setattr(Player, 'skip', Player.skip)
+    monkeypatch.setattr(Player, 'handle_player_update', Player.handle_player_update)
     monkeypatch.setattr(lavalink.node, '_nodes', [])
     monkeypatch.setattr(lavalink.lavalink, '_event_listeners', [])
+    monkeypatch.setattr(lavalink.lavalink, '_update_listeners', [lavalink.lavalink._handle_update])
 
     @contextlib.asynccontextmanager
     async def build(repeat=False, transport=None):
@@ -330,6 +340,7 @@ def test_production_install_guards_reds_automatic_skip(monkeypatch):
     monkeypatch.setattr(Node, 'no_stop_play', Node.no_stop_play)
     monkeypatch.setattr(Node, 'send', Node.send)
     monkeypatch.setattr(Player, 'skip', Player.skip)
+    monkeypatch.setattr(Player, 'handle_player_update', Player.handle_player_update)
     original = Player.skip
     monkeypatch.setenv('GENE_AUDIO_PREPARE_URL', 'http://gene-audio:2334')
     monkeypatch.setenv('GENE_AUDIO_PREPARE_TOKEN', TOKEN)
@@ -469,3 +480,259 @@ def test_host_relays_a_known_code_with_its_own_text(tmp_path):
     response = client.post('/prepare', headers={'Authorization': 'Bearer ' + TOKEN}, json={'identifier': LONG})
     assert response.status_code == 422 and response.headers['x-gene-refusal'] == 'too_long'
     assert response.json() == {'detail': audio_resolver.REFUSALS['too_long']}
+
+
+async def updates(red, *positions):
+    """Lavalink's position updates for the current song, through red-lavalink's own parsing and dispatch."""
+    for position in positions:
+        others = asyncio.all_tasks()
+        await red.node._handle_op(LavalinkIncomingOp.PLAYER_UPDATE, {
+            'guildId': '123', 'state': {'position': position, 'time': 0, 'connected': True}})
+        for task in asyncio.all_tasks() - others:
+            await task  # Lavalink's dispatch would lose an exception here.
+        for _ in range(5):
+            await asyncio.sleep(0)
+
+
+def asked(red):
+    return [call.args[0] for call in red.adapter.prepare.await_args_list]
+
+
+async def playing(red, *queue):
+    """SHORT plays with the given queue behind it, and nothing has been fetched ahead yet."""
+    red.adapter.prepare = AsyncMock()
+    red.player.add(None, song(SHORT))
+    await red.player.play()
+    for identifier in queue:
+        red.player.add(None, song(identifier))
+    red.adapter.prepare.reset_mock()
+
+
+def held(red):
+    """Every preparation waits until the returned event is set."""
+    release = asyncio.Event()
+    async def prepare(identifier):
+        await release.wait()
+    red.adapter.prepare.side_effect = prepare
+    return release
+
+
+def blocking_resolver(tmp_path, blocked=()):
+    """The real resolver, with a record of its downloads. Those in `blocked` wait for the event."""
+    downloads, started, release = [], threading.Event(), threading.Event()
+    def download(result, folder, maximum):
+        downloads.append(result['id'])
+        if result['id'] in blocked:
+            started.set()
+            assert release.wait(20)
+        return downloader(result, folder, maximum)
+    app = create_resolver(TOKEN, extractor, cache_dir=tmp_path, downloader=download)
+    return httpx.ASGITransport(app=app), downloads, started, release
+
+
+def test_the_next_song_is_ready_before_the_current_one_ends_and_downloads_once(stack, tmp_path):
+    async def scenario():
+        transport, downloads, _, _ = blocking_resolver(tmp_path)
+        async with stack(transport=transport) as red:
+            for identifier in (SHORT, OTHER):
+                red.player.add(None, song(identifier))
+            await red.player.play()
+            assert downloads == [SHORT]
+            await updates(red, 0, 5000, 10000)
+            await settle()
+            assert downloads == [SHORT, OTHER] and list(tmp_path.glob(OTHER + '.webm'))
+            assert plays(red.node) == ['encoded-' + SHORT]  # The current song plays on.
+            await red.player.handle_event(LavalinkEvents.TRACK_END, TrackEndReason.FINISHED)
+            assert plays(red.node) == ['encoded-' + SHORT, 'encoded-' + OTHER]
+            assert downloads == [SHORT, OTHER]
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('command', ['skip', 'stop'])
+def test_a_skip_joins_the_running_fetch_and_a_stop_ends_playback(stack, tmp_path, command):
+    async def scenario():
+        transport, downloads, started, release = blocking_resolver(tmp_path, {OTHER})
+        async with stack(transport=transport) as red:
+            for identifier in (SHORT, OTHER):
+                red.player.add(None, song(identifier))
+            await red.player.play()
+            await updates(red, 5000, 10000)
+            try:
+                assert await asyncio.to_thread(started.wait, 20)
+                work = asyncio.create_task(getattr(red.player, command)())
+                await asyncio.sleep(0.05)
+                assert plays(red.node) == ['encoded-' + SHORT]  # A skip waits for the file, as today.
+            finally:
+                release.set()
+            await work
+            await settle()
+            assert downloads == [SHORT, OTHER] and not red.adapter.pending
+            assert ops(red.node)[1:] == [('play', 'encoded-' + OTHER) if command == 'skip' else ('stop', None)]
+            red.channel.send.assert_not_awaited()
+    asyncio.run(scenario())
+
+
+def test_nothing_is_fetched_ahead_before_the_current_song_has_its_file(stack):
+    """The song's own /resolve waits for the resolver's lock, and Lavalink reports positions before it is through."""
+    async def scenario():
+        async with stack() as red:
+            await playing(red, OTHER)
+            await updates(red, 0, 0, 30000, 30000)  # Also a song that starts at 0:30.
+            assert asked(red) == []
+            await updates(red, 35000)
+            assert asked(red) == [OTHER]
+    asyncio.run(scenario())
+
+
+def test_nothing_is_fetched_ahead_while_somebody_waits_for_a_download(stack):
+    async def scenario():
+        async with stack() as red:
+            await playing(red, OTHER, THIRD)
+            release = held(red)
+            work = asyncio.create_task(red.player.skip())
+            await updates(red, 5000, 10000, 15000)
+            assert asked(red) == [OTHER]  # Only the member's own request.
+            release.set()
+            await work
+            await updates(red, 20000)
+            assert asked(red) == [OTHER, THIRD]
+    asyncio.run(scenario())
+
+
+def test_only_one_song_is_fetched_ahead_at_a_time(stack):
+    async def scenario():
+        async with stack() as red:
+            await playing(red, OTHER, THIRD)
+            release = held(red)
+            await updates(red, 5000, 10000)
+            red.player.queue.reverse()
+            await updates(red, 15000, 20000)
+            assert asked(red) == [OTHER]
+            release.set()
+            await updates(red, 25000, 30000)
+            assert asked(red) == [OTHER, THIRD]
+    asyncio.run(scenario())
+
+
+def test_a_fetch_that_never_ends_is_given_up_and_the_next_song_is_fetched(stack, monkeypatch):
+    limit = asyncio.timeout
+    monkeypatch.setattr(asyncio, 'timeout', lambda seconds: limit(seconds / 1000))
+    async def scenario():
+        async with stack() as red:
+            await playing(red, OTHER, THIRD)
+            held(red)  # Never released.
+            await updates(red, 5000, 10000)
+            await asyncio.wait({red.adapter.ahead}, timeout=5)
+            red.player.queue.pop(0)
+            await updates(red, 15000)
+            assert asked(red) == [OTHER, THIRD]
+            assert not red.events and plays(red.node) == ['encoded-' + SHORT]
+    asyncio.run(scenario())
+
+
+REQUEST = httpx.Request('POST', 'http://gene-audio:2334/prepare')
+
+
+@pytest.mark.parametrize('failure,code', [
+    (None, None), (TimeoutError(), 'TimeoutError'), (runtime_audio.Refused('too_long'), 'too_long'),
+    (httpx.HTTPStatusError('private http://gene-audio:2334', request=REQUEST, response=httpx.Response(502)), '502'),
+    (AttributeError('private upstream text'), 'AttributeError'),
+])
+def test_the_same_next_song_is_tried_once_and_a_failure_is_silent(stack, caplog, failure, code):
+    async def scenario():
+        async with stack() as red:
+            await playing(red, OTHER)
+            red.adapter.prepare.side_effect = failure
+            with caplog.at_level('INFO', 'gene.audio.prepare'):
+                await updates(red, *range(5000, 60000, 5000))
+                await settle()  # Also surfaces an exception nobody retrieved.
+            assert asked(red) == [OTHER]
+            assert len(caplog.records) == (failure is not None) and (code or '') in caplog.text
+            assert 'private' not in caplog.text and 'http' not in caplog.text
+            assert not red.events and ops(red.node) == [('play', 'encoded-' + SHORT)]
+            red.channel.send.assert_not_awaited()
+            red.adapter.prepare.side_effect = None
+            await red.player.skip()  # Its turn: the normal try.
+            assert asked(red) == [OTHER, OTHER] and plays(red.node)[1:] == ['encoded-' + OTHER]
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('change,ahead,turn', [
+    (lambda queue: queue.reverse(), [OTHER, THIRD], THIRD),
+    (lambda queue: queue.pop(0), [OTHER, THIRD], THIRD),
+    (lambda queue: queue.clear(), [OTHER], None),
+])
+def test_a_changed_queue_is_followed(stack, change, ahead, turn):
+    async def scenario():
+        async with stack() as red:
+            await playing(red, OTHER, THIRD)
+            await updates(red, 5000, 10000)
+            change(red.player.queue)
+            await updates(red, 15000, 20000)
+            assert asked(red) == ahead
+            await red.player.skip()
+            assert ops(red.node)[1:] == [('play', 'encoded-' + turn) if turn else ('stop', None)]
+    asyncio.run(scenario())
+
+
+def test_repeat_fetches_the_song_that_comes_round_again(stack):
+    async def scenario():
+        async with stack(repeat=True) as red:
+            await playing(red, OTHER)
+            await updates(red, 5000, 10000)
+            await red.player.skip()
+            await updates(red, 5000, 10000)
+            assert asked(red) == [OTHER, OTHER, SHORT]  # Ahead, at its turn, then the repeated song ahead.
+            await red.player.skip()
+            assert plays(red.node) == ['encoded-' + identifier for identifier in (SHORT, OTHER, SHORT)]
+    asyncio.run(scenario())
+
+
+def test_a_next_song_from_elsewhere_and_other_servers_cause_no_fetch(stack):
+    async def scenario():
+        async with stack() as red:
+            await playing(red, THIRD, OTHER)
+            await updates(red, 5000, 10000)
+            red.player.queue.pop(0)
+            red.player.queue[0].uri = 'https://example.com/song'
+            await updates(red, 15000, 20000)
+            red.player.queue[0].uri = song(OTHER).uri
+            red.adapter.guild_id = 777  # This player's server is no longer the configured one.
+            await updates(red, 25000, 30000)
+            assert asked(red) == [THIRD]
+            await red.player.skip()
+            assert plays(red.node)[1:] == ['encoded-' + OTHER]
+    asyncio.run(scenario())
+
+
+def test_a_full_cache_keeps_the_playing_and_the_awaited_song_and_fails_the_fetch_quietly(stack, tmp_path, monkeypatch):
+    later = [0]
+    monkeypatch.setattr(audio_cache, 'time', SimpleNamespace(time=lambda: time.time() + later[0]))
+    def download(result, folder, maximum):
+        path = folder / 'audio.webm'
+        path.write_bytes(b'x' * 4000)
+        return path
+    app = create_resolver(TOKEN, extractor, cache_dir=tmp_path, downloader=download,
+                          cache_options={'track_bytes': 5000, 'max_bytes': 15000})  # Room for two songs.
+    def cached():
+        return {path.stem for path in tmp_path.glob('*.webm')}
+    async def scenario():
+        transport = httpx.ASGITransport(app=app)
+        async with (stack(transport=transport) as red, httpx.AsyncClient(
+                transport=transport, base_url='http://resolver', headers={'Authorization': 'Bearer ' + TOKEN}) as node):
+            for identifier in (SHORT, OTHER):
+                red.player.add(None, song(identifier))
+            await red.player.play()
+            lease = (await node.post('/resolve', json={'identifier': SHORT})).json()['lease']  # As the audio node does.
+            later[0] += 200  # The playing song's short lease from /prepare is over; its playback lease is not.
+            assert (await node.post('/prepare', json={'identifier': THIRD})).json() == {'ready': True}
+            await updates(red, 5000, 10000)
+            await settle()
+            assert red.adapter.tried == OTHER and cached() == {SHORT, THIRD}
+            assert not red.events and plays(red.node) == ['encoded-' + SHORT]
+            red.channel.send.assert_not_awaited()
+            await node.post('/release', json={'identifier': lease})
+            later[0] += 200
+            await red.player.skip()  # Room again: the normal try plays it.
+            assert OTHER in cached() and plays(red.node)[1:] == ['encoded-' + OTHER]
+    asyncio.run(scenario())

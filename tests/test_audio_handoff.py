@@ -902,7 +902,7 @@ def test_the_whole_answer_has_a_limit_the_lock_is_free_again_and_red_gets_its_fi
         def event_handler(self, op, event, data):
             events.append(data['exception']['message'])
     AudioPreparation('http://gene-audio:2334', TOKEN, 123, transport=Transport(app=app)).install(
-        Node, type('Player', (), {'skip': AsyncMock()}))
+        Node, type('Player', (), {'skip': AsyncMock(), 'handle_player_update': AsyncMock()}))
     try:
         started = time.monotonic()
         asyncio.run(Node().no_stop_play(123, SimpleNamespace(uri=ROW['uri'])))

@@ -222,7 +222,8 @@ def test_in_the_music_files_only_open_function_bodies_may_change(tmp_path, name,
 
 
 @pytest.mark.parametrize('name,open_functions', [
-    (CONTROLS, {'start', 'close', 'queue'}), (AUDIO, {'report_failure', 'install', 'send', 'play', 'skip'})])
+    (CONTROLS, {'start', 'close', 'queue'}),
+    (AUDIO, {'failure_code', 'report_failure', 'fetch_ahead', 'install', 'send', 'play', 'skip', 'update'})])
 def test_the_open_functions_of_the_music_files_are_exactly_these(name, open_functions):
     source, found = (ROOT/name).read_text(), set()
     for number, node in enumerate(ast.walk(ast.parse(source))):

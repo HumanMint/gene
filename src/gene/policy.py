@@ -6,18 +6,20 @@ import os
 import subprocess
 from pathlib import Path
 
-ALLOWED = ('cogs/', 'tests/features/', 'docs/features/')
+# The code the coding worker may change: a name ending in / is a folder, any other one exact file. The owner
+# decides this list. A file outside cogs/ is held to its existing, unprotected functions (repair_policy).
+CODE = ('cogs/',)
 
 
 class NoFeatureChanges(ValueError):
     pass
 
 
-def git(root: Path, *args: str, raw=False):
+def git(root: Path, *args: str, raw=False, extra: dict | None = None):
     # Disable hooks, file protocols and user-supplied Git configuration.
     environment = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
     environment.update({'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': '/dev/null',
-                        'GIT_TERMINAL_PROMPT': '0'})
+                        'GIT_TERMINAL_PROMPT': '0', **(extra or {})})
     result = subprocess.run(['git', '-c', f'safe.directory={root}',
                              '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false',
                              '-c', 'protocol.file.allow=never', '-c', 'core.sshCommand=' +
@@ -26,11 +28,16 @@ def git(root: Path, *args: str, raw=False):
     return result.stdout if raw else result.stdout.strip()
 
 
+def is_code(path: str):
+    return any(path.startswith(name) if name.endswith('/') else path == name for name in CODE)
+
+
 def validate_paths(paths: list[str]):
     if not paths:
         raise NoFeatureChanges('No feature changes were produced')
     for path in paths:
-        if not path.startswith(ALLOWED) or any(p in ('.git', '..') for p in Path(path).parts):
+        allowed = is_code(path) or path.startswith(('tests/features/', 'docs/features/'))
+        if not allowed or any(p in ('.git', '..') for p in Path(path).parts):
             raise ValueError(f'Feature job changed a protected path: {path}')
         if Path(path).suffix not in ('.py', '.json', '.md', '.txt'):
             raise ValueError(f'Unsupported feature file: {path}')

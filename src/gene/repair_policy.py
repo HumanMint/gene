@@ -3,18 +3,21 @@
 import ast
 import hashlib
 import re
+import subprocess
 
-from .policy import git, validate_checkout, validate_commit
+from .policy import git, is_code, validate_checkout, validate_commit
 from .reviews import request_reference
 
 POLICY = 'existing-features-v1'
 ACTOR = 'policy:' + POLICY
-REVIEW_MODEL, REVIEW_EFFORT = 'gpt-6.2-sol', 'xhigh'
-# Evidence from either reviewer counts, so proposals pending under the Codex-only evidence stay valid.
-REVIEWERS = {(REVIEW_MODEL, REVIEW_EFFORT), ('claude-opus-5-5', REVIEW_EFFORT)}
+REVIEW_MODEL, REVIEW_EFFORT = 'claude-opus-5-6', 'high'
+REVIEWERS = {(REVIEW_MODEL, REVIEW_EFFORT)}
 PROTECTED = {'__init__', 'cog_check', 'interaction_check', 'authorized', 'eligible', 'api',
              'actor', 'health', 'before_health', 'red_delete_data_for_user', 'forgetme',
-             'music_command', 'cog_load', 'cog_unload', 'is_private', 'key'}
+             'music_command', 'cog_load', 'cog_unload', 'is_private', 'key',
+             # runtime_controls.py: who may run which command. runtime_audio.py: addresses and the service token.
+             'execute', 'run', 'catalog', 'youtube_id', 'prepare', 'install_audio_preparation'}
+ENVIRONMENT = re.compile(r'\b(?:environb?|getenvb?)\b|/proc/')
 
 
 def regression_path(job_id):
@@ -68,6 +71,29 @@ def surface(source):
     return (ast.dump(tree), imports, definitions, protected), calls
 
 
+def environment_reads(source):
+    """Each statement that reaches for the process environment. A candidate may not add or change one."""
+    found = set()
+
+    def visit(node, statement):
+        if isinstance(node, ast.stmt):
+            statement = node
+        words = [getattr(node, field, None) for field in ('id', 'attr', 'name', 'module', 'value')]
+        if any(isinstance(word, str) and ENVIRONMENT.search(word) for word in words):
+            found.add(ast.dump(statement))
+        for child in ast.iter_child_nodes(node):
+            visit(child, statement)
+    visit(ast.parse(source), None)
+    return found
+
+
+def original(root, base, name):
+    try:
+        return git(root, 'show', f'{base}:{name}')
+    except subprocess.CalledProcessError:
+        return None  # A new file.
+
+
 def validate_repair_commit(root, base, sha, test_path, test_hash):
     paths = validate_commit(root, base, sha)
     return validate_sources(root, base, paths, lambda name: git(root, 'show', f'{sha}:{name}', raw=True),
@@ -81,23 +107,43 @@ def validate_repair_checkout(root, base, test_path, test_hash):
     return validate_sources(root, base, paths, lambda name: (root/name).read_bytes(), test_path, test_hash)
 
 
+def validate_feature_checkout(root, base):
+    """An approved feature is free inside cogs/. In a listed runtime file it may only change existing, unprotected
+    functions, and it reads no new environment value anywhere."""
+    paths = validate_checkout(root)
+    for name in paths:
+        if not name.endswith('.py'):
+            continue
+        before, path = original(root, base, name), root/name
+        after = path.read_text() if path.is_file() else ''
+        if not environment_reads(after) <= environment_reads(before or ''):
+            raise ValueError('The change reads another environment value: '+name)
+        if is_code(name) and not name.startswith('cogs/') and (
+                before is None or surface(before)[0] != surface(after)[0]):
+            raise ValueError('The change goes past the bodies of existing, unprotected functions: '+name)
+    return paths
+
+
 def validate_sources(root, base, paths, read, test_path, test_hash):
     if test_path not in paths or len(paths) > 6:
         raise ValueError('A small repair and its frozen regression test are required')
     changed_code = False
     for name in paths:
-        after_bytes = read(name)
-        after = after_bytes.decode()
         if name == test_path:
-            if digest(after_bytes) != test_hash:
+            if digest(read(name)) != test_hash:
                 raise ValueError('The verified regression test changed')
             continue
-        if not name.startswith('cogs/') or not name.endswith('.py') or name.endswith('/__init__.py'):
-            raise ValueError('Automatic repairs only modify existing cog Python functions and their one new regression test')
-        before = git(root, 'show', f'{base}:{name}')  # New/deleted source files fail closed.
+        before = original(root, base, name)
+        if not is_code(name) or not name.endswith('.py') or name.endswith('/__init__.py') or before is None:
+            raise ValueError('Automatic repairs only modify existing Python functions and their one new regression test')
+        try:
+            after = read(name).decode()
+        except (OSError, subprocess.CalledProcessError):
+            raise ValueError('Automatic repairs cannot delete a file: '+name) from None
         old_surface, old_calls = surface(before)
         new_surface, new_calls = surface(after)
-        if old_surface != new_surface or not new_calls <= old_calls:
+        if (old_surface != new_surface or not new_calls <= old_calls or
+                not environment_reads(after) <= environment_reads(before)):
             raise ValueError('Repair changes protected structure, permissions or capabilities; owner review required')
         if len(before) > 100000 or len(after) > 100000:
             raise ValueError('Repair file is too large for automatic review')

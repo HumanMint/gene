@@ -10,7 +10,7 @@ mkdir -p "$R"/{secrets,data/controller,data/red,data/fri,source/ops,source/src,r
 # The live release's own code and manifests, so the script's embedded steps run what is installed until gene switches
 # the source, and stage compares the candidate's with what is really there (gene #116).
 git -C "$REPO" archive "$OLD_G" src pyproject.toml uv.lock | tar -x -C "$R/source"
-git -C "$REPO" archive "$OLD_G" ops/compose.yml ops/fri-compose.yml ops/gene-worker.service ops/gene-deployer.service | tar -x -C "$R/source"
+git -C "$REPO" archive "$OLD_G" ops/compose.yml ops/fri-compose.yml ops/gene-worker.service | tar -x -C "$R/source"
 echo old > "$R/source/src/marker"
 echo "$OLD_G" > "$R/source/.release-sha"
 printf 'GENE_RELEASE_SHA=%s\nGENE_ROOT=/srv/gene\nGENE_RUNTIME_IMAGE=gene-runtime:%s\n' "$OLD_G" "$OLD_G" > "$R/release.env"

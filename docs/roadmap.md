@@ -8,7 +8,7 @@ coding worker retains its separate Codex subscription login.
 
 ## Next
 
-Re-activate the masked self-maintenance worker and deployer on top of the embedded
+Re-activate the masked self-maintenance worker on top of the embedded
 architecture. The boundaries stay as they are: owner approval of each request and exact
 commit, feature jobs limited to `cogs/`, `tests/features/` and `docs/features/`,
 independent reviews, and rollback protection. Then refine request clarification, proposed

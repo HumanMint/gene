@@ -28,7 +28,6 @@ dev = ["pytest>=9.0.3,<10", "ruff>=0.11,<1"]
 [project.scripts]
 gene-controller = "gene.api:main"
 gene-worker = "gene.worker:main"
-gene-deployer = "gene.deploy:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/gene"]

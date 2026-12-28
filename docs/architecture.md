@@ -57,13 +57,13 @@ Fri never controls Red directly, and Discord messages never grant approval.
 
 Before `v1.1.0`, Gene held all state in a separate controller container (FastAPI +
 SQLite) and Fri called it over HTTP. That code, `src/gene/api.py`, `store.py`,
-`worker.py`, `deploy.py`, `repair_*.py` and the `fri_*.py` modules, stays in this
+`worker.py`, `repair_*.py` and the `fri_*.py` modules, stays in this
 repository for local development ([quickstart](quickstart.md)) and as the base
 for re-activating self-maintenance (see the [roadmap](roadmap.md)). The release script no
 longer releases or rolls back a host in that mode.
 
-`ops/gene-worker.service` and `ops/gene-deployer.service` stay masked and paused in
-`v1.1.0`; the batch script refuses to run unless both are masked and
+The worker's unit, and the one of the removed deployer, stay masked and paused on the
+host; the batch script refuses to run unless both are masked and
 inactive.
 
 In standalone mode, `src/gene/api.py` builds the FastAPI app. Every route except
@@ -74,7 +74,7 @@ In standalone mode, `src/gene/api.py` builds the FastAPI app. Every route except
 | `GENE_FRI_TOKEN` | Fri | the `gene-fri/1` contract: context, memory, privacy, settings, requests, owner reviews, queued Gene commands |
 | `GENE_RUNTIME_TOKEN` | Gene's Red bot | heartbeats, running the commands Fri queued, status, `forgetme` erasure |
 | `GENE_WORKER_TOKEN` | coding worker | claiming approved feature and repair jobs, heartbeats, results, usage |
-| `GENE_DEPLOY_TOKEN` | deployer | claiming approved releases and reporting the result |
+| `GENE_DEPLOY_TOKEN` | nothing any more | the release routes of the removed deployer |
 
 The standalone controller refuses to start unless the four tokens are distinct and at
 least 32 characters. Requests are scoped to the configured server (`GENE_GUILD_ID`) and
@@ -85,7 +85,7 @@ days.
 In **embedded** mode only `GENE_RUNTIME_TOKEN` crosses the boundary: it sits in Fri's
 private `embedded.env` (`/srv/fri/embedded.env` on the host) for the controller's
 Red-only HTTP surface, and in Red's own environment. The worker and deployer tokens are
-unused because those services are masked.
+unused: the worker is masked and the deployer is gone.
 
 | Area | Modules |
 | --- | --- |
@@ -93,7 +93,7 @@ unused because those services are masked.
 | Fri's routes | `fri_agent_api.py`, `fri_workspace_api.py`, `fri_operation_api.py`, `fri_social_api.py`, `fri_mentions.py` |
 | Fri's stores | `fri_*_store.py`, `fri_memory*.py`, `fri_context.py`, `fri_conversation.py`, `fri_pending.py`, `fri_research.py` |
 | Gene commands Fri can run | `control_api.py`, `gene_controls.py`, `runtime_controls.py` |
-| Jobs, reviews, releases | `worker.py`, `deploy.py`, `repair_*.py`, `reviews.py`, `policy.py`, `fri_release.py`, `maintenance.py` |
+| Jobs, reviews, releases | `worker.py`, `repair_*.py`, `reviews.py`, `policy.py`, `fri_release.py`, `maintenance.py` |
 | Red integration and audio | `runtime.py`, `runtime_controls.py`, `runtime_audio.py`, `audio_resolver.py`, `audio_relay_server.py` |
 
 `fri_workspace_api.py` and the workspace stores serve the standalone controller only; Fri
@@ -122,11 +122,11 @@ that exact Gene commit.
   `ops/maintainer/batch-release.sh` ([its guide](../ops/maintainer/batch-release.md)),
   inside the `[03:30, 07:30)` America/Los_Angeles maintenance window. It needs a
   host whose controller runs inside Fri.
-- **Feature requests and automatic repairs** belong to the standalone worker and
-  deployer, masked in `v1.1.0`. When active, a member's request is stored, the owner
+- **Feature requests and automatic repairs** belong to the standalone worker, masked in
+  `v1.1.0`. When active, a member's request is stored, the owner
   approves it, and the worker implements it in an isolated container. Feature jobs may
   change only `cogs/`, `tests/features/` and `docs/features/`. The owner approves the
-  exact commit before the deployer restarts Red. Automatic repairs within existing
+  exact commit; only a maintainer release puts it live. Automatic repairs within existing
   features follow a stricter policy: a proven failing regression test, independent
   reviews and rollback protection.
 

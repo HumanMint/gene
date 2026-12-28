@@ -11,7 +11,7 @@ Gene is the Discord bot and maintainer tooling behind
 - **Maintainer release tooling** (`ops/`, `src/gene/fri_release.py`): the batch release
   and rollback script, the maintenance window and image retention.
 - **The legacy standalone controller** (`src/gene/`, FastAPI + SQLite) and its masked,
-  paused self-maintenance worker and deployer. They stay for offline contract
+  paused self-maintenance worker. They stay for offline contract
   and integration tests, and for re-activating the worker later.
 
 In production, **Fri's embedded SQLite controller** (in the
@@ -101,9 +101,8 @@ model access on the Fri side. Installing on a server is [host installation](docs
   music, join a voice channel before queuing a track.
 - Maintainer batch releases of Gene and Fri together with backups, evals and rollback, inside a
   `[03:30, 07:30)` America/Los_Angeles maintenance window.
-- Owner-reviewed feature requests, isolated development, exact-commit releases and
-  verified automatic repairs stay in the legacy standalone worker and deployer, which are
-  masked and paused in `v1.1.0`.
+- Owner-reviewed feature requests, isolated development and verified automatic repairs stay
+  in the legacy standalone worker, which is masked and paused in `v1.1.0`.
 - Optional audio services and an optional download relay. The relay only downloads and
   transfers files, then deletes its temporary copies; playback and the bounded media
   cache stay on the bot host.
@@ -113,7 +112,7 @@ model access on the Fri side. Installing on a server is [host installation](docs
 | Path | What |
 | --- | --- |
 | `cogs/` | Red extensions: the Gene panel and commands, meme highlights |
-| `src/gene/` | Red integration (`runtime*.py`), release helpers, audio adapters, and the legacy standalone controller, worker and deployer |
+| `src/gene/` | Red integration (`runtime*.py`), release helpers, audio adapters, and the legacy standalone controller and worker |
 | `scripts/` | local development (`dev.py`), configuration, host install, audio and image-retention tools |
 | `ops/` | Dockerfiles, Compose files (including `fri-embedded.yml` and `red-embedded.yml`), systemd units, the maintainer release script |
 | `audio-plugin/` | the Lavalink source plugin and playback probes |

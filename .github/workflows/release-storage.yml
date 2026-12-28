@@ -47,7 +47,7 @@ jobs:
               ]).decode().split('\0')
               workflow = '.github/workflows/release-storage.yml' in paths
               release = workflow or any(
-                  p.startswith('ops/') or p in ('src/gene/deploy.py', 'src/gene/fri_release.py')
+                  p.startswith('ops/') or p == 'src/gene/fri_release.py'
                   for p in paths
               )
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:

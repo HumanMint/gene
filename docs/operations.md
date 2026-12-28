@@ -14,14 +14,14 @@ For a new installation, start with [setup](setup.md). Fri runs from
 ## Hosts and credentials
 
 The trusted checkout and service files live under `/srv/gene` on Hostinger. Docker
-containers run as UID 10001. The small trusted worker/deployer wrappers run as root
-to orchestrate isolated containers, backups, and release mounts. They are part of
+containers run as UID 10001. The small trusted worker wrapper runs as root
+to orchestrate isolated containers. It is part of
 the control plane, never editable by automated feature jobs. Existing Hostinger
 applications and OpenClaw are separate and are not managed by this project.
 
 - `source/`: installed control plane; update deliberately as a maintainer.
 - `secrets/{controller,runtime,fri,worker,deployer}.env`: separate service credentials.
-- `secrets/github_ed25519`: repository-specific deploy key for the trusted wrappers.
+- `secrets/github_ed25519`: repository-specific deploy key for the trusted wrapper.
 - `codex/`: dedicated subscription login owned by `gene-coder`; one worker at a time.
 - `data/controller/`: SQLite requests, approved context, audit, releases, usage.
 - `data/red/`: Red settings, playlists, highlight IDs, runtime heartbeat.
@@ -195,7 +195,7 @@ the same fields, the same byte comparisons, and the same exception that a restor
 own saved bytes. After each check passes, it applies what that rollback restores: the backup's exact
 bytes, the old images, settings and source. A saved Fri record whose `previous` doesn't match, for
 example, refuses the level whose rollback reads it next. An owner's rollback of a cog-only release
-through the deployer is followed the same way (`store.rollback`, `deploy.activate`). A feature deploy
+through the removed deployer is followed the same way (`store.rollback`). A feature deploy
 above a batch therefore refuses: undoing it leaves `previous_sha` at the feature, which `pair_check`
 rejects, and the batch tooling needs that reconciled by hand anyway (`baseline` refuses it too). A
 legacy install's rollback has no script to mirror, so nothing below it is simulated. Bytes are only
@@ -288,7 +288,7 @@ missed windows) or `unknown`, with `healthy`, `reasons` and `last_success_at`. I
 healthy. An enabled timer whose service keeps failing reads as failing, not healthy.
 
 **Production-action log.** Every run, refused, skipped, failed or successful, appends one line to
-`/srv/gene/production-actions.jsonl` beside `batch-release.sh`'s and the deployer's: local time and
+`/srv/gene/production-actions.jsonl` beside `batch-release.sh`'s: local time and
 zone, actor, trigger, `image-retention plan|apply`, reason, live Gene/Fri SHAs (unchanged by this
 tool), duration, outcome, exception, the maintenance release, and the exact planned and removed
 tags and IDs. It holds no secrets or member content. It only appends; the release tools trim it.
@@ -356,8 +356,8 @@ Releases follow [the batch-release guide](../ops/maintainer/batch-release.md).
 The optional Claude worker key is configured only when the owner enables the worker. Supply
 `GENE_CLAUDE_KEY_FILE` as a path using a systemd drop-in for `gene-worker.service`.
 Keep the rollback-managed `worker.env` byte-for-byte intact. The key file itself is separate
-and readable by the sandbox UID. While the worker and deployer remain masked, the release
-does not enable either service.
+and readable by the sandbox UID. While the worker remains masked, the release
+does not enable it.
 
 ### Models and subscription usage
 
@@ -372,7 +372,7 @@ pinned Codex CLI updated deliberately. Fri's models, failover and usage are in
 
 Install Fri from [its own guide](https://github.com/HumanMint/fri/blob/main/docs/operations.md#new-installations).
 
-### Discord requests: approve and deploy
+### Discord requests: approve
 
 Conversational request previews use message text, not embeds or downloadable files.
 Long requests have Back/Next pages; submission is enabled after every page has been
@@ -410,48 +410,22 @@ Inspect the GitHub diff in Fri’s Requests panel, then approve its full 40-char
 An intervening deployment invalidates older proposals. Re-submit/rebuild those requests
 against the new release. Approving another SHA or approving as a member fails.
 
-The coordinator snapshots state, stops Red, mounts the approved code, and requires a
-fresh heartbeat with the expected SHA and a live connection to the configured guild.
-If that fails, it restores the preceding code and checks it again. Code rollback does
-not undo state; ordinary feature changes must remain backward compatible. State restore
-is a deliberate operator action from the stopped Red backup if needed.
-
-After a deployment attempt completes, the coordinator atomically saves its result to
-`/srv/gene/deploy-result.json` (0600) before reporting it. A connection failure or
-coordinator restart retries that receipt before claiming new work. The controller
-accepts an exact duplicate lease/outcome once and never reapplies an older release.
-Changed outcomes or leases are rejected. Retrying a receipt never reruns deployment.
-If the coordinator dies before recording a known result, the existing deployment
-lease remains blocked for operator reconciliation; do not invent or replay its outcome.
-
-Approved feature and repair jobs deploy only in the maintenance window. A held job stays approved for a
-later one. Rollbacks run at any hour.
+Nothing releases an approved commit by itself: it goes live only in a maintainer release.
 
 **Pause development** in Fri’s owner settings stops new work; an already-running job/release is allowed to finish.
-For an emergency, stop `gene-worker` / `gene-deployer` through systemd. The existing bot
-continues running. A deployment interrupted by a host crash remains `deploying`; it is
-not automatically retried. Inspect `release.env`, the heartbeat SHA, and the job record;
-restore a known healthy release or complete the matching deployment result using the
-deployer credentials. Never manually mark an unknown runtime healthy.
-Check for `deploy-result.json` when reconciling a stuck release. A valid pending result
-will normally clear itself after controller connectivity returns. Preserve and inspect
-an invalid or conflicting receipt privately instead of deleting it to unblock claims.
+For an emergency, stop `gene-worker` through systemd. The existing bot
+continues running. The release script waits while a `deploy-result.json` exists; one can only be left
+from the removed deployer. Inspect it privately instead of deleting it. Never manually mark an
+unknown runtime healthy.
 
 A deployment that stopped Red and then failed without any release proving healthy, its
-restore included (or whose restore couldn't start), reports `runtime_unknown` with its
-failure. While that result waits for the controller, `deploy-result.json` keeps the four
-fields every deployer reads and `deploy-runtime.json` beside it names the same job and lease,
-so a deployer downgraded below this change still finishes the receipt (without the runtime
-state) and claims again; the next receipt replaces the leftover file. Treat an invalid
-`deploy-runtime.json` like an invalid receipt. The controller keeps `active_sha` as the
+restore included, was reported with `runtime_unknown`. Only the removed deployer sent that, but the
+controller still keeps what it recorded. It keeps `active_sha` as the
 last release a health check proved and records the runtime as unknown: `/status` shows
 `runtime_unknown` (the job, the release it tried, the one it tried to restore and since
-when). Until it's cleared, approved feature and repair jobs wait unclaimed, and the
-reporter reply for a shipped repair refuses. An owner
-rollback can still go out at any hour: it backs up, proves its release healthy or restores
-the recorded one, as usual. A deployment that proves its release healthy makes the runtime
-known again. Otherwise, once a maintainer has the release `active_sha` names running with a
-fresh healthy heartbeat, they clear it on the host, which writes an audit row:
+when). Until it's cleared, the reporter reply for a shipped repair refuses. Once a maintainer has
+the release `active_sha` names running with a fresh healthy heartbeat, they clear it on the host,
+which writes an audit row:
 
 ```sh
 sudo /srv/gene/venv/bin/python -m gene.runtime_state status /srv/gene/data/controller/gene.sqlite3
@@ -465,12 +439,7 @@ became unknown (or before a newer failure marked it again), or a deployment in f
 reads the heartbeat under the controller's write lock, so no failure lands between. If a
 different release is what's running, record it through a maintainer release first.
 `batch-release.sh` doesn't read or clear the state; after its `resume`, clear it with the
-release it recorded. A deployer from before this change reports no runtime state, as before;
-an older controller ignores the field, and a Gene rollback below it leaves the setting in
-place, unread. Receipts compare on success and detail alone in every version, so a replay
-crosses an upgrade or rollback either way. When an older controller committed a receipt
-whose acknowledgement was lost, the upgraded one records the replay's `runtime_unknown`
-once, unless a later claim, a maintainer clear or a recorded release has come since.
+release it recorded.
 
 The trusted `gene` control cog should remain loadable. If a candidate breaks it, use
 SSH for recovery; Discord commands are not the only recovery path.
@@ -755,12 +724,10 @@ Automatic jobs use policy attribution, never a fabricated owner click. Owner DMs
 verification, progress and outcome without requiring an approval click on eligible repairs.
 The same stored notices and workshop panel provide delivery recovery.
 
-The deployer rechecks the restricted commit and frozen test hash, backs up state, switches
-only the cog release, and requires a fresh guild connection and functioning control loop.
-An unhealthy release restores the previous code. Health alone does not prove audible music
-or every Discord UI path; the failing-then-passing functional regression provides the
-feature evidence. Problems that need live credentials, external-service changes or cannot
-be reproduced safely are deliberately escalated rather than guessed at.
+Nothing releases an approved repair by itself: it goes live only in a maintainer release. Health
+alone does not prove audible music or every Discord UI path; the failing-then-passing functional
+regression provides the feature evidence. Problems that need live credentials, external-service
+changes or cannot be reproduced safely are deliberately escalated rather than guessed at.
 
 ### Telling the reporter
 

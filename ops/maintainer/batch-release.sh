@@ -884,7 +884,7 @@ PYARCHIVE
     if ! cmp -s "$ROOT/source/uv.lock" "$STAGE/gene-src/uv.lock" || [[ $install_change == 3 ]]; then
       build_host_venv "${disk[@]}"
     fi
-    for file in ops/compose.yml ops/fri-compose.yml ops/gene-worker.service ops/gene-deployer.service \
+    for file in ops/compose.yml ops/fri-compose.yml ops/gene-worker.service \
         ops/fri-embedded.yml ops/red-embedded.yml; do
       if ! cmp -s "$ROOT/source/$file" "$STAGE/gene-src/$file"; then
         diff -u "$ROOT/source/$file" "$STAGE/gene-src/$file" || true
@@ -1754,7 +1754,7 @@ cleanup() {
 # only in WINDOW, following daylight saving. A wait that crosses the close takes the batch's safe
 # path instead of switching. Recovery runs at any hour, and an unknown clock or zone counts as
 # closed. MAINTENANCE_EXCEPTION carries the owner's explicit exception, and the log records it.
-# src/gene/maintenance.py holds the same window for the deployer; tests/test_maintenance.py keeps
+# src/gene/maintenance.py holds the same window for the controller; tests/test_maintenance.py keeps
 # WINDOW_OPENS and WINDOW_CLOSES equal to its OPENS and CLOSES.
 WINDOW_OPENS=03:30
 WINDOW_CLOSES=07:30

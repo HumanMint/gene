@@ -14,9 +14,7 @@ from unittest.mock import Mock
 import pytest
 
 from gene import maintenance
-from gene.deploy import Deployer
 from gene.gene_controls import COMMANDS
-from gene.store import Store
 from tests.controller import proposed
 
 SCRIPT = Path(__file__).parents[1] / 'ops/maintainer/batch-release.sh'
@@ -384,74 +382,18 @@ def approved(store, sha, source):
     return job
 
 
-def deployer(tmp_path):
-    Store(tmp_path/'data/controller/gene.sqlite3').bootstrap(OLD_G)
-    (tmp_path/'data/red').mkdir(parents=True)
-    (tmp_path/'release.env').write_text(f'GENE_RELEASE_SHA={OLD_G}\nGENE_RUNTIME_IMAGE=gene-runtime:x\n')
-    result = Deployer.__new__(Deployer)
-    result.root, result.restart_s = tmp_path, None
-    result.prepare, result.compose, result.healthy = Mock(), Mock(), Mock(return_value=True)
-    result.activate = Mock(side_effect=lambda sha: (tmp_path/'release.env').write_text(
-        f'GENE_RELEASE_SHA={sha}\nGENE_RUNTIME_IMAGE=gene-runtime:x\n'))
-    return result
-
-
-def test_the_deployer_never_starts_a_feature_switch_outside_the_window(tmp_path, monkeypatch):
-    clock(monkeypatch, '2026-10-28T07:30:00-07:00')
-    worker = deployer(tmp_path)
-    job = {'id': 'job', 'kind': 'feature', 'proposal': {'sha': G, 'base_sha': OLD_G}}
-    with pytest.raises(RuntimeError, match='Outside the maintenance window'):
-        worker.process(job)
-    worker.prepare.assert_not_called()
-    worker.compose.assert_not_called()
-    worker.process(job | {'kind': 'rollback'})  # restoring service runs at any hour
-    worker.compose.assert_called_once_with('stop', 'red')
-
-
-@pytest.mark.parametrize('when,switches', [
-    ('2026-10-28T03:29:59-07:00', False),
-    ('2026-10-28T03:30:00-07:00', True),
-    ('2026-10-28T07:29:59-07:00', True),  # a job claimed before 07:20 still switches until the close
-    ('2026-10-28T07:30:00-07:00', False),
-])
-def test_a_claimed_feature_switches_only_inside_the_window(tmp_path, monkeypatch, when, switches):
-    clock(monkeypatch, when)
-    worker = deployer(tmp_path)
-    job = {'id': 'job', 'kind': 'feature', 'proposal': {'sha': G, 'base_sha': OLD_G}}
-    if switches:
-        worker.process(job)
-        worker.compose.assert_any_call('stop', 'red')
-    else:
-        with pytest.raises(RuntimeError, match='Outside the maintenance window'):
-            worker.process(job)
-        worker.compose.assert_not_called()
-
-
-def test_each_deployment_leaves_a_bounded_record_without_member_content(tmp_path, monkeypatch):
-    now = maintenance.clock()  # Stopped, so a midnight during the test can't move the record's day (gene #88).
-    monkeypatch.setattr(maintenance, 'clock', lambda: now)
-    worker = deployer(tmp_path)
-    job = {'id': 'a1b2c3d4e5f6', 'kind': 'feature', 'lease': 'f'*32, 'body': 'a member said something private',
-           'proposal': {'sha': G, 'base_sha': OLD_G}}
-    worker.api = Mock(post=Mock(side_effect=lambda path, data=None: job if path == '/deploy/claim' else {'ok': True}))
-    assert worker.tick()
-    row = json.loads((tmp_path/'production-actions.jsonl').read_text().splitlines()[-1])
-    assert row['action'] == 'deploy feature job a1b2c3d4e5f6' and row['outcome'] == 'ok'
-    assert row['before'] == {'gene': OLD_G} and row['after'] == {'gene': G}
-    assert row['tz'] == 'America/Los_Angeles' and row['at'] == maintenance.local().isoformat()  # The window's clock.
-    assert maintenance.is_open()
-    assert row['restart_s'] is not None and row['actor'] == 'gene-deployer' and row['exception'] is None
-    assert 'private' not in (tmp_path/'production-actions.jsonl').read_text()
-    assert stat.S_IMODE((tmp_path/'production-actions.jsonl').stat().st_mode) == 0o600
-
-
 def test_the_log_keeps_its_newest_lines_within_its_bound(tmp_path, monkeypatch):
+    now = maintenance.clock()
+    monkeypatch.setattr(maintenance, 'clock', lambda: now)
     monkeypatch.setattr(maintenance, 'LOG_MAX', 3000)
     path = tmp_path/'production-actions.jsonl'
     for index in range(100):
-        maintenance.record(path, f'action-{index}', actor='test', trigger='test', reason='test', outcome='ok')
+        maintenance.record(path, f'action-{index}', actor='test', trigger='test', reason='test', outcome='ok',
+                           before={'gene': OLD_G})
     rows = [json.loads(line) for line in path.read_text().splitlines()]
     assert path.stat().st_size <= 3000 and rows[-1]['action'] == 'action-99'
+    assert rows[-1]['at'] == maintenance.local().isoformat() and rows[-1]['before'] == {'gene': OLD_G}
+    assert rows[-1]['tz'] == 'America/Los_Angeles' and stat.S_IMODE(path.stat().st_mode) == 0o600
     assert [row['action'] for row in rows] == [f'action-{i}' for i in range(100-len(rows), 100)]
 
 
@@ -644,17 +586,6 @@ def test_the_eval_rules_decision_is_recorded_with_its_reason(tmp_path):
     assert (root/f'staging/batch-{G}-{F}/journal').read_text().splitlines()[-1] == 'evaluated'
 
 
-def test_the_deployer_takes_back_a_feature_whose_preparation_ran_past_the_close(tmp_path, monkeypatch):
-    times = iter([at('2026-10-28T07:19:00-07:00'), at('2026-10-28T07:30:30-07:00')])
-    monkeypatch.setattr(maintenance, 'clock', lambda: next(times))
-    worker = deployer(tmp_path)
-    worker.prepare = Mock(side_effect=lambda job: (tmp_path/'releases'/G/'cogs').mkdir(parents=True))
-    with pytest.raises(RuntimeError, match='closed before the switch; nothing was changed'):
-        worker.process({'id': 'job', 'kind': 'feature', 'proposal': {'sha': G, 'base_sha': OLD_G}})
-    worker.compose.assert_not_called()
-    assert not (tmp_path/'releases'/G).exists()
-
-
 PYPROJECT = (Path(__file__).parents[1]/'pyproject.toml').read_text()
 # gene #116: changes to the live pyproject.toml, as (old, new) or text to append. Metadata may differ...
 METADATA_CHANGES = {
@@ -671,7 +602,7 @@ INSTALL_CHANGES = {
     'project.optional-dependencies': ('"pillow>=13,<14",', '"pillow>=12,<14",'),
     'project.requires-python': ('">=3.11,<3.12"', '">=3.11,<3.13"'),
     'project.version': ('version = "0.1.0"', 'version = "0.1.1"'),
-    'project.scripts': ('gene-deployer = "gene.deploy:main"', 'gene-deployer = "gene.deploy:run"'),
+    'project.scripts': ('gene-worker = "gene.worker:main"', 'gene-worker = "gene.worker:run"'),
     'build-system.requires': ('hatchling==1.27.0', 'hatchling==1.26.3'),
     'dependency-groups.dev': ('"pytest>=9.0.3,<10"', '"pytest>=9.0.3,<11"'),
     'tool.hatch': ('packages = ["src/gene"]', 'packages = ["src/gene", "src/other"]'),

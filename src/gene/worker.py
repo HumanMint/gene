@@ -264,6 +264,9 @@ class Worker:
         for path in paths:
             if (checkout/path).is_file() and self.token().encode() in (checkout/path).read_bytes():
                 raise NeedsAttention('the change contained the agent’s own sign-in, so it was thrown away.')
+        if all(path.startswith('docs/') or path.endswith('.md') for path in paths):
+            raise NeedsAttention('it only changed documentation. the full test suite never runs for that, so a '
+                                 'maintainer has to add it.')
         self.progress(job, 'Testing')
         work.test('test')
         run_sandbox(checkout, f'gene-lint-{job["id"]}', self.image, ['ruff', 'check', '--no-cache', '.'],
@@ -278,9 +281,18 @@ class Worker:
     def publish(self, job, checkout, paths, sha, work, report):
         self.progress(job, 'Publishing proposal')
         branch = BRANCH+job['id']
-        # +: an earlier try at this job may have left its branch behind; nobody else uses the name.
-        git(checkout, 'push', '-q', self.remote, f'+{sha}:refs/heads/{branch}', extra=self.github.git_environment())
-        pull = self.github.open(branch, *describe(job, paths, work.test_path))
+        for wait in (20, 60, 0):  # One fault at GitHub must not cost a finished change.
+            try:
+                # +: an earlier try at this job may have left its branch behind; nobody else uses the name.
+                git(checkout, 'push', '-q', self.remote, f'+{sha}:refs/heads/{branch}', extra=self.github.git_environment())
+                pull = next((pull for pull in self.github.ours() if pull['head']['ref'] == branch), None) or (
+                    self.github.open(branch, *describe(job, paths, work.test_path)))
+                break
+            except (httpx.HTTPError, subprocess.CalledProcessError) as error:
+                if not wait:
+                    raise
+                LOG.info('GitHub gave no answer (%s)', type(error).__name__)
+                time.sleep(wait)
         while True:
             try:
                 passed, now = self.github.checked(sha), self.github.pull(pull['number'])
@@ -346,10 +358,10 @@ class Worker:
         if not job:
             return
         LOG.info('Building request %s', job['id'])
-        job['base_sha'], self.deadline = git(checkout, 'rev-parse', 'HEAD'), time.monotonic()+ATTEMPT
-        job['spent'] = job['cost_micros']/1_000_000
         outcome, reason = 'failed', 'the worker stopped on an unexpected error.'
         try:
+            job['base_sha'], self.deadline = git(checkout, 'rev-parse', 'HEAD'), time.monotonic()+ATTEMPT
+            job['spent'] = job['cost_micros']/1_000_000
             self.process(job, checkout)
             return
         except NeedsAttention as exc:

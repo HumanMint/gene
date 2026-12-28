@@ -30,6 +30,11 @@ def git(root: Path, *args: str, raw=False, extra: dict | None = None):
     return result.stdout if raw else result.stdout.strip()
 
 
+def listed(root: Path, *args: str):
+    """The names a `-z` listing holds, exactly as they are."""
+    return [name for name in os.fsdecode(git(root, *args, raw=True)).split('\0') if name]
+
+
 def is_code(path: str):
     return any(path.startswith(name) if name.endswith('/') else path == name for name in CODE)
 
@@ -48,9 +53,8 @@ def validate_paths(paths: list[str]):
 
 
 def validate_checkout(root: Path):
-    tracked = git(root, 'diff', '--name-only', '-z', 'HEAD').split('\0')
-    untracked = git(root, 'ls-files', '--others', '-z').split('\0')  # Ignored files too: nothing may hide.
-    paths = sorted({p for p in tracked + untracked if p})
+    paths = sorted({*listed(root, 'diff', '--name-only', '-z', 'HEAD'),
+                    *listed(root, 'ls-files', '--others', '-z')})  # Ignored files too: nothing may hide.
     validate_paths(paths)
     for name in paths:
         path = root / name
@@ -75,7 +79,7 @@ def validate_commit(root: Path, base: str, sha: str):
     if not SHA.fullmatch(base) or not SHA.fullmatch(sha):
         raise ValueError('Invalid release SHA')
     git(root, 'merge-base', '--is-ancestor', base, sha)
-    names = [p for p in git(root, 'diff', '--name-only', '-z', base, sha).split('\0') if p]
+    names = listed(root, 'diff', '--name-only', '-z', base, sha)
     validate_paths(names)
     # Git mode 120000 is a symlink, 160000 a submodule. Only ordinary files ship.
     for record in git(root, 'ls-tree', '-r', sha).splitlines():

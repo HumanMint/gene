@@ -183,6 +183,46 @@ def test_github_errors_while_the_checks_run_cost_nothing(tmp_path, monkeypatch):
     assert finish(worker)['proposal'] and worker.clock.now == 60
 
 
+@pytest.mark.parametrize('fault,left', [('sign-in', 1), ('refused', 2), ('answer lost', 1), ('refused', 3)])
+def test_github_faults_while_publishing_cost_no_finished_change_and_open_no_second_one(tmp_path, monkeypatch, fault, left):
+    worker = make_worker(tmp_path, monkeypatch, FEATURE)
+    faults, call = [httpx.HTTPError('502')]*left, worker.github.call
+
+    def flaky(method, path, data=None):
+        if method == 'POST' and faults:
+            if fault == 'answer lost':
+                call(method, path, data)
+            raise faults.pop()
+        return call(method, path, data)
+
+    def sign_in():
+        if fault == 'sign-in' and faults:
+            raise faults.pop()
+        return {}
+    worker.github.call, worker.github.git_environment = flaky, sign_in
+    worker.tick()
+    assert bool(finish(worker).get('proposal')) is (left < 3) and list(worker.github.pulls) == ([7] if left < 3 else [])
+
+
+def test_a_job_with_an_odd_field_is_answered_at_once(tmp_path, monkeypatch):
+    worker = make_worker(tmp_path, monkeypatch, FEATURE)
+    worker.api.job['cost_micros'] = None
+    worker.tick()
+    assert finish(worker)['outcome'] == 'failed' and not worker.docker.calls
+
+
+def test_a_change_the_hosted_checks_never_run_for_goes_to_a_maintainer(tmp_path, monkeypatch):
+    worker = make_worker(tmp_path, monkeypatch, FEATURE)
+
+    def words(root, prompt):
+        (root/'docs/features').mkdir(parents=True)
+        (root/'docs/features/numbers.md').write_text('# Numbers\n')
+        return [answered()], 0
+    worker.docker.instead['code'] = words
+    worker.tick()
+    assert 'only changed documentation' in finish(worker)['error'] and worker.docker.stages() == ['code']
+
+
 def test_a_file_that_hides_itself_or_the_diff_is_refused(tmp_path, monkeypatch):
     worker = make_worker(tmp_path, monkeypatch, FEATURE)
 

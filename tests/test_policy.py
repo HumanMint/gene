@@ -1,6 +1,6 @@
 import pytest
 
-from gene.policy import validate_checkout, validate_paths
+from gene.policy import git, validate_checkout, validate_paths
 
 
 @pytest.mark.parametrize('path', ['src/gene/api.py', 'ops/compose.yml', '.github/workflows/ci.yml',
@@ -10,6 +10,18 @@ from gene.policy import validate_checkout, validate_paths
 def test_feature_jobs_cannot_change_control_plane(path):
     with pytest.raises(ValueError):
         validate_paths([path])
+
+
+def test_a_name_with_a_leading_space_is_not_read_as_another_files(tmp_path):
+    for name in ('cogs/b.py', ' cogs/b.py'):
+        (tmp_path/name).parent.mkdir()
+        (tmp_path/name).write_text('VALUE = 1\n')
+    git(tmp_path, 'init', '-q')
+    git(tmp_path, 'add', 'cogs/b.py')
+    git(tmp_path, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'One')
+    (tmp_path/'cogs/b.py').write_text('VALUE = 2\n')
+    with pytest.raises(ValueError, match='protected path:  cogs/b.py'):
+        validate_checkout(tmp_path)
 
 
 def test_feature_code_and_feature_tests_are_allowed():
@@ -25,7 +37,7 @@ def test_environment_secret_references_are_not_hardcoded_credentials(tmp_path, m
     path = tmp_path / 'cogs' / 'feature.py'
     path.parent.mkdir()
     path.write_text(source)
-    monkeypatch.setattr('gene.policy.git', lambda *args: 'cogs/feature.py')
+    monkeypatch.setattr('gene.policy.git', lambda *args, **options: b'cogs/feature.py\0')
     assert validate_checkout(tmp_path) == ['cogs/feature.py']
 
 
@@ -40,6 +52,6 @@ def test_hardcoded_credentials_still_block_feature_publication(tmp_path, monkeyp
     path = tmp_path / 'cogs' / 'feature.py'
     path.parent.mkdir()
     path.write_text(source)
-    monkeypatch.setattr('gene.policy.git', lambda *args: 'cogs/feature.py')
+    monkeypatch.setattr('gene.policy.git', lambda *args, **options: b'cogs/feature.py\0')
     with pytest.raises(ValueError, match='Potential credentials'):
         validate_checkout(tmp_path)

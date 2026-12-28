@@ -19,6 +19,8 @@ from gene.repair_policy import (  # noqa: E402
 
 NAME = '1-crash'
 TEST = 'tests/features/test_repair_a1b2c3d4e5f6.py'
+# Python runs what stands behind the \\u000a; read as plain text it is one comment.
+CODED = '# coding: raw_unicode_escape\n%s# more \\u000aADDED = __import__("os").getenv("TOKEN")\n'
 
 
 def decision(value='allow', **fields):
@@ -140,6 +142,7 @@ def repository(root, name='cogs/numbers/scoring.py'):
     (FIXED.replace('    return len(up)', '    os.system("true")\n    return len(up)'), False),
     (FIXED.replace('    return len(up)', '    print(os.environ)\n    return len(up)'), False),
     (FIXED.replace('    return len(up)', '    os.getenv("TOKEN")\n    return len(up)'), False),
+    (CODED % FIXED, False),
     (None, False),
 ])
 def test_an_automatic_repair_changes_existing_unprotected_function_bodies_only(tmp_path, after, allowed):
@@ -168,6 +171,7 @@ def test_a_repair_with_any_other_file_is_refused_even_an_ignored_one(tmp_path, n
     ('cogs/numbers/scoring.py', False, FIXED+'\n\ndef more():\n    return 1\n', True),
     ('cogs/numbers/scoring.py', False, FIXED+'\n\ndef more():\n    return os.getenv("TOKEN")\n', False),
     ('cogs/numbers/scoring.py', False, FIXED.replace('"LIMIT"', '"TOKEN"'), False),
+    ('cogs/numbers/scoring.py', False, CODED % FIXED, False),
     ('src/gene/runtime_controls.py', False, FIXED, False),
     ('src/gene/runtime_controls.py', True, FIXED, True),
     ('src/gene/runtime_controls.py', True, FIXED+'\n\ndef more():\n    return 1\n', False),

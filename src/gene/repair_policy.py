@@ -89,8 +89,9 @@ def environment_reads(source):
 
 
 def original(root, base, name):
+    """Bytes, like the candidate: Python follows a file's own coding line, and text would hide what that makes of it."""
     try:
-        return git(root, 'show', f'{base}:{name}')
+        return git(root, 'show', f'{base}:{name}', raw=True)
     except subprocess.CalledProcessError:
         return None  # A new file.
 
@@ -114,8 +115,8 @@ def validate_feature_checkout(root, base):
         if not name.endswith('.py'):
             continue
         before, path = original(root, base, name), root/name
-        after = path.read_text() if path.is_file() else ''
-        if not environment_reads(after) <= environment_reads(before or ''):
+        after = path.read_bytes() if path.is_file() else b''
+        if not environment_reads(after) <= environment_reads(before or b''):
             raise ValueError('The change reads another environment value: '+name)
         if is_code(name) and not name.startswith('cogs/') and (
                 before is None or surface(before)[0] != surface(after)[0]):
@@ -136,7 +137,7 @@ def validate_sources(root, base, paths, read, test_path, test_hash):
         if not is_code(name) or not name.endswith('.py') or name.endswith('/__init__.py') or before is None:
             raise ValueError('Automatic repairs only modify existing Python functions and their one new regression test')
         try:
-            after = read(name).decode()
+            after = read(name)
         except (OSError, subprocess.CalledProcessError):
             raise ValueError('Automatic repairs cannot delete a file: '+name) from None
         old_surface, old_calls = surface(before)

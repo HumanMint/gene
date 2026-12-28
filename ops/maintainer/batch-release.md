@@ -49,7 +49,10 @@ Owner policy, 2026-10-27, widened 2026-10-28: production changes start only in [
 The controller holds automatic deployments to the same window. `/deploy/claim` hands out approved feature and repair jobs only in [03:30, 07:20): claims stop ten minutes before the close, so a claimed switch can start in time. An unknown clock or zone counts as closed, and a held job stays `approved`, untouched, for a later window. An owner's rollback is claimed at any hour. The deployer checks again before preparing and right before the switch. If preparing ran past the close, it removes the cogs it just installed and fails the job unswitched, and the job needs approving again. `src/gene/maintenance.py` holds the window for both. This script and `scripts/gene_image_retention.py` run without that package, so each keeps its own copy (`WINDOW_OPENS`, `WINDOW_CLOSES`); `tests/test_maintenance.py` keeps every copy, and every window these docs name, equal to it.
 
 ## Before running
-If the batch before drained but never switched, run `resume-old` on it first. The script doesn't refuse a new batch here, and once another batch has shipped, the old one can't be closed any more and its images stay.
+Run `baseline` only once the batch before has resumed, or resumed the old release, and its `cleanup` has run. The script refuses a new batch only from the claim of a switch or rollback until that resume, so the rest is up to you:
+- **The batch before drained but hasn't switched:** run `resume-old` on it first. Once another batch has shipped, it usually can't be closed any more, and image retention then waits for it and removes nothing. If its `fri` stopped after the backup, repeating that `fri` would even replace the newer Fri.
+- **A batch prepared before another one shipped:** don't drain it. Start again with a new batch.
+- **`cleanup` comes before the next `stage`,** since it removes a host environment that a later batch has staged but not switched to.
 
 1. Fetch both repos. Confirm G and F are the reviewed mains, and that CI is green on both.
 2. Read F's `docs/integration-pair.json` and get `verified_controller_commit`. It must be an ancestor of G.

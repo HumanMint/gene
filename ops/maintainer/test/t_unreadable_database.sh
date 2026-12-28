@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # baseline can't read the controller's database: it's missing, not a database, or without its tables. It has the lock by
-# then, and stops. It leaves the lock free, nothing paused or changed, and at most an empty staging dir, which holds up
-# neither the same batch nor another one, nor cleanup.
+# then, and stops. It leaves the lock free, the host unchanged and at most an empty staging dir, which holds up neither the
+# same batch nor another one, nor cleanup.
 . "$(dirname "$0")/common.sh"
 DATA=$BATCH_ROOT/data/controller
 snapshot() {  # all but the caches and the two heartbeats, which go on
@@ -15,7 +15,6 @@ unreadable() {  # name: baseline stops on the database as it is now
   ! grep -Eq '^(stop|start|compose) ' "$MOCK/docker.log" 2>/dev/null || fail "$1: baseline touched a container"
   [[ ! -e $ST || -z $(ls -A "$ST") ]] || fail "$1: baseline left something in staging"
 }
-paused=$(setting paused)
 as_owner "$GENE_PY" -c 'import sqlite3, sys; sqlite3.connect(sys.argv[1]).execute("PRAGMA wal_checkpoint(TRUNCATE)")' "$DATA/gene.sqlite3"
 mkdir "$MOCK/kept"; mv "$DATA"/gene.sqlite3* "$MOCK/kept/"
 first=$ST
@@ -29,7 +28,6 @@ for attempt in '' 2; do  # the batch itself, then another one
   rm "$DATA"/gene.sqlite3*
 done
 cp -p "$MOCK"/kept/gene.sqlite3* "$DATA/"
-[[ $(setting paused) == "$paused" ]] || fail 'the pause setting changed'
 export BATCH_ATTEMPT=''; ST=$first
 release; expect new
 run 0 cleanup 0

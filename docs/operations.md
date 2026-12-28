@@ -424,12 +424,8 @@ Changed outcomes or leases are rejected. Retrying a receipt never reruns deploym
 If the coordinator dies before recording a known result, the existing deployment
 lease remains blocked for operator reconciliation; do not invent or replay its outcome.
 
-Approved feature and repair jobs deploy only in the maintenance window, and only while the day's one
-production batch is unused: an automatic deployment counts once claimed, whatever its outcome, and a
-maintainer batch once it drains. A held job stays approved for a later day. A fix for a crash, data
-loss, a privacy leak or a broken rollback can skip the cap, never the window: on the owner's explicit
-words, mark it with `python -m gene.maintenance critical <job id> --reason '<P0 reason>'` on the host
-(`critical-list` shows the marks). Rollbacks run at any hour and never count.
+Approved feature and repair jobs deploy only in the maintenance window. A held job stays approved for a
+later one. Rollbacks run at any hour.
 
 **Pause development** in Fri’s owner settings stops new work; an already-running job/release is allowed to finish.
 For an emergency, stop `gene-worker` / `gene-deployer` through systemd. The existing bot

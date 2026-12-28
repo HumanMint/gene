@@ -72,18 +72,19 @@ def surface(source):
 
 
 def environment_reads(source):
-    """Each statement that reaches for the process environment. A candidate may not add or change one."""
+    """Each lookup in the process environment, as written. A candidate may not add or change one."""
     found = set()
 
-    def visit(node, statement):
-        if isinstance(node, ast.stmt):
-            statement = node
+    def visit(node, lookup):  # lookup: the whole call or index this name starts, such as os.getenv('A', 'b').
         words = [getattr(node, field, None) for field in ('id', 'attr', 'name', 'module', 'value')]
         if any(isinstance(word, str) and ENVIRONMENT.search(word) for word in words):
-            found.add(ast.dump(statement))
+            found.add(ast.dump(lookup))
         for child in ast.iter_child_nodes(node):
-            visit(child, statement)
-    visit(ast.parse(source), None)
+            starts = (isinstance(node, (ast.Attribute, ast.Subscript)) and child is node.value or
+                      isinstance(node, ast.Call) and child is node.func)
+            visit(child, lookup if starts else child)
+    tree = ast.parse(source)
+    visit(tree, tree)
     return found
 
 

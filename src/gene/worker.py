@@ -20,7 +20,7 @@ from pathlib import Path
 import httpx
 
 from .client import PATIENCE, ControllerClient
-from .github_app import GitHubApp, describe
+from .github_app import BRANCH, GitHubApp, describe
 from .policy import CODE, NoFeatureChanges, git
 from .privacy import clean
 from .repair_policy import REVIEW_EFFORT, REVIEW_MODEL
@@ -52,6 +52,15 @@ class NeedsAttention(RuntimeError):
     def __init__(self, reason, outcome='needs_attention'):
         super().__init__(reason)
         self.outcome = outcome
+
+
+class Lost(RuntimeError):
+    """Fri gave no real answer, so what it took last is unknown. Nothing is taken back on a guess; `follow` compares."""
+
+
+def intact(pull, sha):
+    """Whether a pull request still offers exactly this commit to main."""
+    return pull['head']['sha'] == sha and pull['base']['ref'] == 'main'
 
 
 def agent_summary(result):
@@ -94,14 +103,13 @@ def run_agent(worker, job, stage, root: Path, prompt, *, readonly=False, schema:
         raise NeedsAttention('the agent’s output contained its own sign-in, so everything was thrown away.')
     if failure:
         worker.left()
-        if result.get('api_error') in BUSY or result.get('api_error_status') == 429:
-            raise NeedsAttention('claude is busy, or the plan’s limit is used up.', 'waiting')
-        if result.get('api_error') == 'authentication_failed':
-            raise NeedsAttention('the worker’s claude sign-in no longer works.')
     if result.get('subtype') == 'error_max_budget_usd' or micros is None or micros > budget*1_000_000:
         raise NeedsAttention(f'one stage reached its ${budget:.2f} spending cap, or its cost was not reported.')
     if failure:
-        raise NeedsAttention('the agent stopped before it was done.')
+        if result.get('api_error') in BUSY or result.get('api_error_status') == 429:
+            raise NeedsAttention('claude is busy, or the plan’s limit is used up.', 'waiting')
+        raise NeedsAttention('the worker’s claude sign-in no longer works.' if
+                             result.get('api_error') == 'authentication_failed' else 'the agent stopped before it was done.')
     return micros/1_000_000, agent_summary(result)
 
 
@@ -154,7 +162,7 @@ class Worker:
         self.token_file = Path(os.environ['GENE_CLAUDE_TOKEN_FILE'])
         self.github = GitHubApp('HumanMint/gene', os.environ['GENE_GITHUB_APP_ID'],
                                 os.environ['GENE_GITHUB_INSTALLATION_ID'], Path(os.environ['GENE_GITHUB_KEY_FILE']))
-        self.image, self.deadline = '', 0.0
+        self.image, self.deadline, self.rest = '', 0.0, 0.0
 
     def token(self):
         token = self.token_file.read_text().strip()
@@ -163,7 +171,12 @@ class Worker:
         return token
 
     def post(self, job, route, data):
-        return self.api.post(f'/worker/{job["id"]}/{route}', {'lease': job['lease'], **data}, patience=PATIENCE)
+        try:
+            return self.api.post(f'/worker/{job["id"]}/{route}', {'lease': job['lease'], **data}, patience=PATIENCE)
+        except httpx.HTTPError as error:
+            if isinstance(error, httpx.HTTPStatusError) and error.response.status_code < 500:
+                raise
+            raise Lost from None
 
     def progress(self, job, text=''):
         self.post(job, 'heartbeat', {'progress': text})
@@ -194,6 +207,10 @@ class Worker:
     def process(self, job, checkout):
         from .repair_worker import FeatureWork, RepairWork
         work = (RepairWork if job['kind'] == 'repair' else FeatureWork)(self, job, checkout)
+        # A job that went back to the queue brings what it has spent, checks included.
+        feedback, spent = '', (job.get('cost_micros') or 0)/1_000_000
+        if spent >= CODING_BUDGET:
+            raise NeedsAttention('it reached the spending cap for one job.')
         work.verify()
         prompt = (
             'You maintain the Gene Discord project. Read AGENTS.md. Implement the request '
@@ -213,7 +230,6 @@ class Worker:
             'or network access and returns failure diagnostics for revision. Do not create a virtual '
             'environment or install dependencies.\n\n'
             + json.dumps({'request': job['body']}, ensure_ascii=False)+work.instructions())
-        feedback, spent = '', 0.0
         for attempt in range(1, TRIES+1):
             self.progress(job, 'Coding' if attempt == 1 else 'Repairing tests')
             # Each try is a fresh inference turn. The dollar cap is for the whole job.
@@ -261,30 +277,36 @@ class Worker:
 
     def publish(self, job, checkout, paths, sha, work, report):
         self.progress(job, 'Publishing proposal')
-        branch = 'codex/request-'+job['id']
+        branch = BRANCH+job['id']
         git(checkout, 'push', '-q', self.remote, f'{sha}:refs/heads/{branch}', extra=self.github.git_environment())
         pull = self.github.open(branch, *describe(job, paths, work.test_path))
-        try:
-            while (passed := self.github.checked(sha)) is None:
-                self.left()
-                self.progress(job)
-                time.sleep(20)
-            if not passed:
+        while True:
+            passed, now = self.github.checked(sha), self.github.pull(pull['number'])
+            self.left()
+            if passed is False:
                 raise NeedsAttention('the full test suite failed on the finished change.')
-            self.post(job, 'finish', {'proposal': {
-                'sha': sha, 'base_sha': job['base_sha'], 'branch': branch, 'pr': pull['number'],
-                'url': pull['html_url'], 'tests_passed': True,
-                'summary': report or 'Changed '+', '.join(paths)+'.', **work.proof()}})
-        except Exception:  # Also when the job was withdrawn meanwhile: nobody will ever be asked about it.
-            self.github.close(pull['number'])
-            raise
+            if now['state'] != 'open' or now['mergeable'] is False or not intact(now, sha):
+                raise NeedsAttention('someone changed its pull request, or gene itself changed underneath it.')
+            if passed and now['mergeable']:
+                break
+            self.progress(job)
+            time.sleep(20)
+        self.post(job, 'finish', {'proposal': {
+            'sha': sha, 'base_sha': job['base_sha'], 'branch': branch, 'pr': pull['number'], 'url': pull['html_url'],
+            'tests_passed': True, 'summary': report or 'Changed '+', '.join(paths)+'.', **work.proof()}})
 
     def follow(self, state):
-        """Carry the owner's answers to GitHub, and tell the controller when an approved change is live."""
+        """Close every pull request of ours that Fri knows no open question about, whether a job failed, was withdrawn
+        or was cut off anywhere. Carry the owner's answers to the others, and tell Fri when an approved one is live."""
+        known = {job['pr'] for job in state['jobs']}
+        for pull in self.github.ours():
+            if pull['number'] not in known:
+                self.github.close(pull['number'])
         for job in state['jobs']:
             try:
-                self.settle(job, state['active_sha'])
-            except httpx.HTTPError as exc:  # One lost pull request must not hold up the rest.
+                if job['state'] != 'review':
+                    self.settle(job, state['active_sha'])
+            except Exception as exc:  # One odd pull request must not hold up the rest.
                 LOG.warning('Request %s not followed (%s)', job['id'], type(exc).__name__)
 
     def settle(self, job, live):
@@ -293,33 +315,39 @@ class Worker:
             if pull['state'] == 'open':
                 self.github.close(job['pr'])
             outcome = 'closed'
-        elif pull.get('merged'):
+        elif not intact(pull, job['sha']):
+            outcome = 'changed'
+        elif pull['merged']:
             if self.github.contains(live, pull['merge_commit_sha']):
                 outcome = 'live'
-        elif pull['state'] != 'open' or pull['mergeable'] is False or pull['head']['sha'] != job['sha']:
+        elif pull['state'] != 'open' or pull['mergeable'] is False or not self.github.approve(pull, job['sha']):
             outcome = 'changed'
-        else:
-            self.github.approve(pull, job['sha'])
         if outcome:
             self.api.post(f'/worker/{job["id"]}/settle', {'sha': job['sha'], 'outcome': outcome})
 
     def tick(self):
-        """One pass. True when the plan is used up, so the next one can wait longer."""
+        """One pass: the pull requests already out, then at most one job."""
         state = self.api.post('/worker/open')
         self.follow(state)
-        if not state['claimable'] or not self.token() or not (checkout := self.prepare(state['active_sha'])):
-            return False
-        job = self.api.post('/worker/claim')
+        if (not state['claimable'] or time.monotonic() < self.rest or not self.token() or
+                not (checkout := self.prepare(state['active_sha']))):
+            return
+        # Fri hands nothing out if another release went live since: its packages may differ from the image's.
+        job = self.api.post('/worker/claim', {'active_sha': state['active_sha']})
         if not job:
-            return False
+            return
         LOG.info('Building request %s', job['id'])
         job['base_sha'], self.deadline = git(checkout, 'rev-parse', 'HEAD'), time.monotonic()+ATTEMPT
         outcome, reason = 'failed', 'the worker stopped on an unexpected error.'
         try:
             self.process(job, checkout)
-            return False
+            return
         except NeedsAttention as exc:
             outcome, reason = exc.outcome, str(exc)
+            if outcome == 'waiting':  # The plan is used up: the job is back in the queue, so give it time.
+                self.rest = time.monotonic()+1800
+        except Lost:
+            raise
         except Exception as exc:
             # Only its type: a message can carry a request's text or a command line.
             LOG.error('Request %s failed (%s)', job['id'], type(exc).__name__)
@@ -330,7 +358,6 @@ class Worker:
         except httpx.HTTPStatusError as status:
             if status.response.status_code != 409:  # 409: withdrawn while building, e.g. after an erasure.
                 raise
-        return outcome == 'waiting'
 
 
 def main():
@@ -340,11 +367,9 @@ def main():
     with (worker.root / 'worker.lock').open('w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         while True:
-            pause = 15
             try:
-                if worker.tick():
-                    pause = 1800
+                worker.tick()
+                time.sleep(30)
             except Exception as exc:
                 LOG.error('Worker waiting after %s', type(exc).__name__)
-                pause = 300
-            time.sleep(pause)
+                time.sleep(300)

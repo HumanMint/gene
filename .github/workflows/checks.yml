@@ -19,6 +19,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0 # The worker's container test starts from an older Gene.
       - name: Build the shared dependencies and both production targets
         run: |
           chmod -R go-rwx src cogs tests

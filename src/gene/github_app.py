@@ -1,7 +1,7 @@
 """The coding worker's GitHub App. It pushes a branch and opens a pull request; a rule on main keeps it from merging.
 
-The repository is public, so what goes there is a fixed template: the kind of job, file names, the test's name and
-check results. Never the request, the assessment or anything an agent wrote."""
+The repository is public, so what goes there is a fixed template: the kind of job, its own random id, file names, the
+test's name and check results. Never the request, the assessment, a Discord id or anything an agent wrote."""
 
 import base64
 import json
@@ -10,6 +10,7 @@ import time
 
 import httpx
 
+BRANCH = 'codex/request-'  # Then the job's id. Only this worker's App uses it.
 REQUIRED = {'images', 'tests'}  # The hosted checks that must have passed, by name.
 PENDING = 'codex_verdict: pending'
 
@@ -71,6 +72,11 @@ class GitHubApp:
     def open(self, branch, title, body):
         return self.call('POST', 'pulls', {'title': title, 'body': body, 'head': branch, 'base': 'main'})
 
+    def ours(self):
+        """The worker's open pull requests, whatever it remembers of them."""
+        return [pull for pull in self.call('GET', 'pulls?state=open&per_page=100')
+                if pull['head']['ref'].startswith(BRANCH) and pull['user']['type'] == 'Bot']
+
     def pull(self, number):
         return self.call('GET', f'pulls/{int(number)}')
 
@@ -78,10 +84,13 @@ class GitHubApp:
         self.call('PATCH', f'pulls/{int(number)}', {'state': 'closed'})
 
     def approve(self, pull, sha):
-        """Name the approved commit in the block the merge sweep reads."""
-        body = pull['body'].replace(PENDING, 'codex_verdict: no-blocking @ '+sha)
-        if body != pull['body']:
-            self.call('PATCH', f'pulls/{pull["number"]}', {'body': body})
+        """Name the approved commit in the block the merge sweep reads. False when someone changed that block."""
+        body, verdict = pull['body'] or '', 'codex_verdict: no-blocking @ '+sha
+        if body.count('codex_verdict:') != 1 or not (PENDING in body or verdict in body):
+            return False
+        if PENDING in body:
+            self.call('PATCH', f'pulls/{pull["number"]}', {'body': body.replace(PENDING, verdict)})
+        return True
 
     def checked(self, sha):
         """True once the hosted checks passed, False when one failed, None while they run or haven't started."""

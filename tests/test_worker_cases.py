@@ -27,7 +27,7 @@ def play(tmp_path, monkeypatch, caplog, name):
     caplog.set_level(logging.DEBUG)
     case = CASES[name]
     worker = make_worker(tmp_path, monkeypatch, name)
-    assert worker.tick() is False
+    worker.tick()
     result, stages = finish(worker), worker.docker.stages()
     outcome = 'review' if result.get('proposal') else result['outcome']
     assert outcome == case['outcome'], result

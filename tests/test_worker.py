@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from worker_harness import TOKEN, answered, git, make_worker  # noqa: E402
 
 from gene.usage import parse_usage  # noqa: E402
+from gene.worker import Lost  # noqa: E402
 
 FEATURE, REPAIR = '7-feature', '1-crash'
 
@@ -85,13 +86,25 @@ def test_a_sign_in_in_the_output_or_the_change_throws_everything_away(tmp_path, 
     assert not published(worker) and worker.docker.stages() == ['code']
 
 
-@pytest.mark.parametrize('event', [answered(3.01), answered(None), answered(2.0, subtype='error_max_budget_usd', is_error=True)])
+@pytest.mark.parametrize('event', [
+    answered(3.01), answered(None), answered(2.0, subtype='error_max_budget_usd', is_error=True),
+    answered(None, subtype='error_during_execution', is_error=True, api_error='rate_limit')])
 def test_a_reached_or_unknown_cost_stops_the_job_without_another_try(tmp_path, monkeypatch, event):
     worker = make_worker(tmp_path, monkeypatch, FEATURE)
     worker.docker.instead['code'] = lambda root, prompt: ([event], 1 if event['is_error'] else 0)
     worker.tick()
     assert finish(worker)['outcome'] == 'needs_attention' and 'spending cap' in finish(worker)['error']
     assert worker.docker.stages() == ['code'] and len(worker.api.sent('usage')) == 1 and not published(worker)
+
+
+@pytest.mark.parametrize('micros,stages', [(1_200_000, 'code'), (2_999_000, ''), (3_000_000, ''), (9_000_000, '')])
+def test_the_cap_covers_what_the_job_spent_before_it_went_back_to_the_queue(tmp_path, monkeypatch, micros, stages):
+    worker = make_worker(tmp_path, monkeypatch, FEATURE)
+    worker.api.job['cost_micros'] = micros
+    worker.docker.instead['code'] = lambda root, prompt: ([answered(0)], 0)
+    worker.tick()
+    caps = [call[call.index('--max-budget-usd')+1] for call in worker.docker.calls if '--max-budget-usd' in call]
+    assert caps == (['1.80'] if stages else []) and finish(worker)['outcome'] == 'needs_attention'
 
 
 def test_the_cap_covers_both_tries(tmp_path, monkeypatch):
@@ -113,8 +126,21 @@ def test_a_used_up_plan_puts_the_job_back_and_other_failures_reach_the_owner(tmp
     worker = make_worker(tmp_path, monkeypatch, FEATURE)
     event = answered(0, is_error=True, subtype='error_during_execution', **({'api_error': error} if error else {}))
     worker.docker.instead['code'] = lambda root, prompt: ([event], 1)
-    assert worker.tick() is (outcome == 'waiting')
+    worker.tick()
     assert finish(worker)['outcome'] == outcome and worker.docker.stages() == ['code']
+    assert worker.rest == (1800 if outcome == 'waiting' else 0)
+
+
+def test_with_the_plan_used_up_it_rests_half_an_hour_but_keeps_following_pull_requests(tmp_path, monkeypatch):
+    worker = make_worker(tmp_path, monkeypatch, FEATURE)
+    worker.rest = 1800
+    pull = worker.github.add(7, 'codex/request-job', 'b'*40)
+    worker.api.jobs = [{'id': 'job', 'state': 'rejected', 'sha': 'b'*40, 'pr': 7}]
+    worker.tick()
+    assert pull['state'] == 'closed' and not worker.api.sent('claim')
+    worker.clock.now = 1800
+    worker.tick()
+    assert worker.api.sent('claim') and finish(worker)['proposal']
 
 
 def test_an_agent_that_changes_nothing_explains_itself_to_the_owner(tmp_path, monkeypatch):
@@ -129,7 +155,13 @@ def test_after_25_minutes_the_job_stops_even_while_hosted_checks_run(tmp_path, m
     worker.github.checks = [None]
     worker.tick()
     assert 1500 <= worker.clock.now <= 1520 and '25 minutes' in finish(worker)['error']
-    assert worker.github.pulls[7]['state'] == 'closed'
+
+
+def test_checks_that_pass_after_25_minutes_are_too_late(tmp_path, monkeypatch):
+    worker = make_worker(tmp_path, monkeypatch, FEATURE)
+    worker.github.checks = [None]*75+[True]  # One look every 20 seconds.
+    worker.tick()
+    assert '25 minutes' in finish(worker)['error']
 
 
 @pytest.mark.parametrize('checks,state', [([None, None, True], 'open'), ([None, False], 'closed')])
@@ -137,23 +169,72 @@ def test_the_owner_hears_only_after_the_hosted_checks(tmp_path, monkeypatch, che
     worker = make_worker(tmp_path, monkeypatch, FEATURE)
     worker.github.checks = checks
     worker.tick()
-    assert worker.github.pulls[7]['state'] == state and bool(finish(worker).get('proposal')) is (state == 'open')
+    assert bool(finish(worker).get('proposal')) is (state == 'open')
+    worker.tick()
+    assert worker.github.pulls[7]['state'] == state
+
+
+@pytest.mark.parametrize('change', [{'state': 'closed'}, {'mergeable': False}, {'head': {'sha': 'f'*40}},
+                                    {'base': {'ref': 'other'}}, {'mergeable': None}])
+def test_a_pull_request_that_changed_during_the_hosted_checks_is_not_offered(tmp_path, monkeypatch, change):
+    worker = make_worker(tmp_path, monkeypatch, FEATURE)
+    add = worker.github.add
+    worker.github.add = lambda *arguments, **changes: add(*arguments, **changes, **change)
+    worker.tick()
+    result = finish(worker)
+    assert result['outcome'] == 'needs_attention'
+    assert ('25 minutes' if change == {'mergeable': None} else 'changed') in result['error']
 
 
 @pytest.mark.parametrize('route', ['heartbeat', 'finish'])
-def test_a_job_withdrawn_while_building_leaves_no_checkout(tmp_path, monkeypatch, route):
+def test_a_job_withdrawn_while_building_leaves_no_checkout_and_no_open_pull_request(tmp_path, monkeypatch, route):
+    worker = make_worker(tmp_path, monkeypatch, FEATURE)
+    worker.api.lose('finish', taken=False, answer=409)
+    if route == 'heartbeat':
+        worker.api.lose('heartbeat', taken=False, answer=409)
+    worker.tick()
+    assert not (worker.root/'checkout').exists()
+    worker.tick()
+    assert [pull['state'] for pull in worker.github.pulls.values()] == (['closed'] if route == 'finish' else [])
+
+
+@pytest.mark.parametrize('answer', [None, 502])
+@pytest.mark.parametrize('taken', [True, False])
+def test_a_lost_answer_is_settled_by_what_fri_really_took(tmp_path, monkeypatch, taken, answer):
     worker = make_worker(tmp_path, monkeypatch, FEATURE)
     post = worker.api.post
+    worker.api.lose('finish', taken=taken, answer=answer)
+    with pytest.raises(Lost):
+        worker.tick()
+    assert [set(data) for data in worker.api.sent('finish')] == [{'lease', 'proposal'}]*taken  # And never "it failed".
+    assert worker.github.pulls[7]['state'] == 'open' and not (worker.root/'checkout').exists()
+    worker.api.post = post
+    worker.tick()
+    assert worker.github.pulls[7]['state'] == ('open' if taken else 'closed')
 
-    def withdrawn(path, data=None, patience=0):
-        if path.endswith('/finish') or (route == 'heartbeat' and path.endswith('/heartbeat')):
-            request = httpx.Request('POST', 'http://controller'+path)
-            raise httpx.HTTPStatusError('gone', request=request, response=httpx.Response(409, request=request))
-        return post(path, data, patience)
-    worker.api.post = withdrawn
-    assert worker.tick() is False
-    assert not (worker.root/'checkout').exists()
-    assert [pull['state'] for pull in worker.github.pulls.values()] == (['closed'] if route == 'finish' else [])
+
+def test_a_pull_request_left_by_a_crash_is_closed_and_nobody_elses_is(tmp_path, monkeypatch):
+    worker = make_worker(tmp_path, monkeypatch, FEATURE)
+    worker.api.job = None
+    pulls = [worker.github.add(3, 'codex/request-lost', 'a'*40), worker.github.add(4, 'codex/request-asked', 'b'*40),
+             worker.github.add(5, 'claude/other', 'c'*40),
+             worker.github.add(6, 'codex/request-person', 'd'*40, user={'type': 'User'})]
+    worker.api.jobs = [{'id': 'asked', 'state': 'review', 'sha': 'b'*40, 'pr': 4}]
+    worker.tick()
+    assert [pull['state'] for pull in pulls] == ['closed', 'open', 'open', 'open']
+    assert pulls[1]['body'] == 'codex_verdict: pending' and not worker.api.sent('settle')  # The owner hasn't answered.
+
+
+def test_no_job_is_taken_when_another_release_went_live_meanwhile(tmp_path, monkeypatch):
+    worker = make_worker(tmp_path, monkeypatch, FEATURE)
+    prepare = worker.prepare
+
+    def slow(live):
+        worker.api.live = 'e'*40
+        return prepare(live)
+    worker.prepare = slow
+    worker.tick()
+    assert worker.api.job is not None and not worker.docker.calls and not worker.api.sent('finish')
 
 
 def test_it_waits_while_main_has_other_packages_than_the_live_bot(tmp_path, monkeypatch):
@@ -162,7 +243,7 @@ def test_it_waits_while_main_has_other_packages_than_the_live_bot(tmp_path, monk
     (source/'uv.lock').write_text('other packages\n')
     git(source, 'commit', '-qam', 'Update packages')
     git(source, 'push', '-q', worker.remote, 'main')
-    assert worker.tick() is False
+    worker.tick()
     assert worker.api.job is not None and not worker.docker.calls  # Nothing claimed, so nothing is lost.
     worker.api.live = git(source, 'rev-parse', 'HEAD')
     worker.tick()
@@ -191,7 +272,8 @@ def test_nothing_is_fetched_when_no_job_may_start(tmp_path, monkeypatch):
     worker = make_worker(tmp_path, monkeypatch, FEATURE)
     worker.api.job = None
     monkeypatch.setattr(worker, 'prepare', lambda live: pytest.fail('It fetched Gene'))
-    assert worker.tick() is False and [path for path, _ in worker.api.posts] == ['/worker/open']
+    worker.tick()
+    assert [path for path, _ in worker.api.posts] == ['/worker/open']
 
 
 @pytest.mark.parametrize('job_state,change,live,outcome,state', [
@@ -202,14 +284,19 @@ def test_nothing_is_fetched_when_no_job_may_start(tmp_path, monkeypatch):
     ('approved', {'mergeable': None}, False, None, 'open'),
     ('approved', {'state': 'closed'}, False, 'changed', 'closed'),
     ('approved', {'head': {'sha': 'f'*40}}, False, 'changed', 'open'),
+    ('approved', {'head': {'sha': 'f'*40}, 'merged': True, 'state': 'closed'}, True, 'changed', 'closed'),
+    ('approved', {'base': {'ref': 'other'}, 'merged': True, 'state': 'closed'}, True, 'changed', 'closed'),
+    ('approved', {'body': None}, False, 'changed', 'open'),
+    ('approved', {'body': 'codex_verdict: no-blocking @ '+'e'*40}, False, 'changed', 'open'),
+    ('approved', {'body': 'An added note.\n\ncodex_verdict: pending'}, False, None, 'open'),
     ('rejected', {}, False, 'closed', 'closed'),
 ])
 def test_the_owners_answer_reaches_the_pull_request(tmp_path, monkeypatch, job_state, change, live, outcome, state):
     worker = make_worker(tmp_path, monkeypatch, FEATURE)
     worker.api.job, worker.github.live = None, live
-    pull = {'number': 7, 'body': 'codex_verdict: pending', 'state': 'open', 'merged': False, 'mergeable': True,
-            'merge_commit_sha': 'c'*40, 'head': {'sha': 'b'*40}, **change}
-    worker.github.pulls = {7: pull}
+    pull = worker.github.add(7, 'codex/request-job', 'b'*40)
+    pull.update(change)
+    pull['head'].setdefault('ref', 'codex/request-job')
     worker.api.jobs = [{'id': 'lost', 'state': 'approved', 'sha': 'b'*40, 'pr': 6},
                        {'id': 'job', 'state': job_state, 'sha': 'b'*40, 'pr': 7}]
     found = worker.github.pull
@@ -224,7 +311,7 @@ def test_the_owners_answer_reaches_the_pull_request(tmp_path, monkeypatch, job_s
     assert settled == ([('/worker/job/settle', {'sha': 'b'*40, 'outcome': outcome})] if outcome else [])
     assert pull['state'] == state
     marked = job_state == 'approved' and not outcome and not pull['merged']
-    assert ('no-blocking @ '+'b'*40 in pull['body']) is marked
+    assert ('no-blocking @ '+'b'*40 in (pull['body'] or '')) is marked
 
 
 def test_the_client_waits_out_a_restart_but_never_repeats_a_claim(monkeypatch):

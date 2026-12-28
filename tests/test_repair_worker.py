@@ -189,3 +189,15 @@ def test_words_about_the_environment_are_not_reads_of_it():
     assert not environment_reads('def f():\n    """Runs in any environment."""\n    return "environment"\n')
     for source in ('from os import environ\n', 'x = getattr(os, "getenv")("A")\n', 'open("/proc/self/environ")\n'):
         assert environment_reads(source), json.dumps(source)
+
+
+@pytest.mark.parametrize('after,same', [
+    ("if os.getenv('SHOW', 'false') != 'true' and ready():\n    show()\n", True),
+    ("if os.getenv('SHOW', 'true') != 'true':\n    show()\n", False),
+    ("if os.getenv('TOKEN', 'false') != 'true':\n    show()\n", False),
+    ("if os.getenv('SHOW', 'false') != 'true':\n    show(os.environ['SHOW'])\n", False),
+    ("read = os.getenv\nif os.getenv('SHOW', 'false') != 'true':\n    show(read('TOKEN'))\n", False),
+])
+def test_code_around_an_environment_value_may_change_but_not_the_lookup(after, same):
+    before = "if os.getenv('SHOW', 'false') != 'true':\n    show()\n"
+    assert (environment_reads(after) <= environment_reads(before)) is same

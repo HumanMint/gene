@@ -26,7 +26,7 @@ def git(root: Path, *args: str, raw=False, extra: dict | None = None):
                              '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false',
                              '-c', 'protocol.file.allow=never', '-c', 'core.sshCommand=' +
                              os.getenv('GENE_GIT_SSH_COMMAND', 'ssh -oBatchMode=yes'),
-                             *args], cwd=root, env=environment, capture_output=True, text=not raw, check=True)
+                             *args], cwd=root, env=environment, capture_output=True, text=not raw, check=True, timeout=600)
     return result.stdout if raw else result.stdout.strip()
 
 

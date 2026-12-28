@@ -1,19 +1,26 @@
 """Runs the real coding worker on a throwaway copy of Gene: a local bare repository, a stand-in for GitHub's API and
 one for Fri's controller. The agent is scripted, the tests and lint are real."""
 
+import io
 import json
 import os
-import shutil
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
+import pytest
 from frozen_cases import CASES
+
+from gene.github_app import REQUIRED, GitHubApp
 
 ROOT = Path(__file__).resolve().parent.parent
 AGENT = ROOT/'tests/scripted_agent.py'
 TOKEN = 'plan-sign-in-for-tests-only'
+# The cases plant their faults in this Gene, so a later change to the real one never breaks them.
+BASE = '726e1cc4b9036c86f73279c6525966d1c5911e09'
 run = subprocess.run
 
 
@@ -23,17 +30,17 @@ def git(root, *arguments):
 
 
 def repository(folder, plant=None, extra=None):
-    """A bare copy of this checkout's Gene, with one planted fault."""
+    """A bare repository with Gene as of BASE, and one planted fault."""
     source = folder/'source'
-    for part in ('cogs', 'src', 'tests/features'):
-        shutil.copytree(ROOT/part, source/part, ignore=shutil.ignore_patterns('__pycache__'))
-    for name in ('pyproject.toml', 'uv.lock', 'tests/__init__.py', 'tests/conftest.py', 'tests/controller.py'):
-        shutil.copy(ROOT/name, source/name)
-    (source/'ops').mkdir()
-    (source/'ops/Dockerfile').write_text('FROM scratch\n')
-    (source/'AGENTS.md').write_text('# Rules\n')
-    (source/'.gitignore').write_text('__pycache__/\n')
-    for name, text in (extra or {}).items():
+    source.mkdir()
+    archive = run(['git', 'archive', BASE, 'cogs', 'src', 'tests/features', 'tests/__init__.py', 'tests/conftest.py',
+                   'tests/controller.py', 'pyproject.toml', 'uv.lock', '.gitignore'], cwd=ROOT, capture_output=True)
+    if archive.returncode and not os.environ.get('CI'):  # The hosted checks fetch it, so there it must run.
+        pytest.skip(f'{BASE} is not in this checkout')
+    with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
+        tar.extractall(source, filter='data')
+    for name, text in {'ops/Dockerfile': 'FROM scratch\n', 'AGENTS.md': '# Rules\n', **(extra or {})}.items():
+        (source/name).parent.mkdir(exist_ok=True)
         (source/name).write_text(text)
     git(source, 'init', '-q')
     if plant:
@@ -47,36 +54,39 @@ def repository(folder, plant=None, extra=None):
     return folder/'gene.git', git(source, 'rev-parse', 'HEAD')
 
 
-class GitHub:
-    """What the App helper does, on the bare repository. `checks` is what the hosted checks answer, in order."""
+class GitHub(GitHubApp):
+    """The App helper with GitHub's API played from the bare repository. `checks` is what the hosted checks answer, in
+    order: True, False or None while they run."""
 
     def __init__(self, bare):
-        self.bare, self.pulls, self.checks, self.live = bare, {}, [True], False
+        self.bare, self.pulls, self.checks, self.live, self.repo = bare, {}, [True], False, 'HumanMint/gene'
 
     def git_environment(self):
         return {}
 
-    def open(self, branch, title, body):
-        self.pulls[7] = {'number': 7, 'title': title, 'body': body, 'state': 'open', 'merged': False, 'mergeable': True,
-                         'merge_commit_sha': 'c'*40, 'head': {'ref': branch, 'sha': git(self.bare, 'rev-parse', branch)},
-                         'html_url': 'https://github.com/HumanMint/gene/pull/7'}
-        return self.pulls[7]
-
-    def pull(self, number):
+    def add(self, number, branch, sha, body='codex_verdict: pending', title='', **changes):
+        self.pulls[number] = {
+            'number': number, 'title': title, 'body': body, 'state': 'open', 'merged': False, 'mergeable': True,
+            'merge_commit_sha': 'c'*40, 'head': {'ref': branch, 'sha': sha}, 'base': {'ref': 'main'},
+            'user': {'type': 'Bot'}, 'html_url': f'https://github.com/HumanMint/gene/pull/{number}', **changes}
         return self.pulls[number]
 
-    def close(self, number):
-        self.pulls[number]['state'] = 'closed'
-
-    def approve(self, pull, sha):
-        from gene.github_app import PENDING
-        pull['body'] = pull['body'].replace(PENDING, 'codex_verdict: no-blocking @ '+sha)
-
-    def checked(self, sha):
-        return self.checks.pop(0) if len(self.checks) > 1 else self.checks[0]
-
-    def contains(self, live, merged):
-        return self.live
+    def call(self, method, path, data=None):
+        path, _, query = path.partition('?')
+        kind, _, rest = path.partition('/')
+        if kind == 'compare':
+            return {'status': 'ahead' if self.live else 'diverged'}
+        if kind == 'commits':
+            passed = self.checks.pop(0) if len(self.checks) > 1 else self.checks[0]
+            return {'check_runs': [{'name': name, 'status': 'queued' if passed is None else 'completed',
+                                    'conclusion': 'success' if passed else 'failure'} for name in REQUIRED]}
+        if method == 'POST':
+            return self.add(7, data['head'], git(self.bare, 'rev-parse', data['head']), data['body'], data['title'])
+        if not rest:
+            assert 'state=open' in query
+            return [pull for pull in self.pulls.values() if pull['state'] == 'open']
+        self.pulls[int(rest)].update(data or {})
+        return self.pulls[int(rest)]
 
 
 class Controller:
@@ -90,9 +100,28 @@ class Controller:
         if path == '/worker/open':
             return {'active_sha': self.live, 'claimable': self.job is not None, 'jobs': self.jobs}
         if path == '/worker/claim':
+            if data != {'active_sha': self.live}:
+                return None
             job, self.job = self.job, None
             return job
+        if path.endswith('/finish') and (proposal := (data or {}).get('proposal')):
+            self.jobs.append({'id': 'a1b2c3d4e5f6', 'state': 'review', 'sha': proposal['sha'], 'pr': proposal['pr']})
         return {'ok': True}
+
+    def lose(self, route, *, taken=True, answer=None):
+        """From here on one route fails: no answer at all, or that HTTP status. `taken`: Fri acted on it anyway."""
+        post = self.post
+
+        def failing(path, data=None, patience=0):
+            if not path.endswith('/'+route):
+                return post(path, data, patience)
+            if taken:
+                post(path, data, patience)
+            request = httpx.Request('POST', 'http://controller'+path)
+            if answer is None:
+                raise httpx.ReadTimeout('no answer', request=request)
+            raise httpx.HTTPStatusError('refused', request=request, response=httpx.Response(answer, request=request))
+        self.post = failing
 
     def sent(self, route):
         return [data for path, data in self.posts if path.endswith('/'+route)]
@@ -169,7 +198,7 @@ def make_worker(folder, monkeypatch, name, *, docker=None, extra=None):
     worker.token_file = folder/'token'
     worker.token_file.write_text(TOKEN+'\n')
     worker.api, worker.github = Controller(live, make_job(name)), GitHub(bare)
-    worker.docker, worker.clock = docker, clock
+    worker.docker, worker.clock, worker.rest = docker, clock, 0.0
     return worker
 
 

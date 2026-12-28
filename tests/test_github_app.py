@@ -82,12 +82,23 @@ def test_the_hosted_checks_pass_only_when_both_required_ones_did(key, runs, pass
 def test_an_approval_names_the_exact_commit_once(key):
     github, asked = app(key, lambda request: {})
     pull = {'number': 7, 'body': describe({'id': 'job'}, ['cogs/a.py'])[1]}
-    github.approve(pull, SHA)
+    assert github.approve(pull, SHA)
     [change] = [request for request in asked if request.method == 'PATCH']
     body = json.loads(change.content)['body']
     assert 'codex_verdict: no-blocking @ '+SHA in body and PENDING not in body
-    github.approve({'number': 7, 'body': body}, SHA)
+    assert github.approve({'number': 7, 'body': body}, SHA)
+    for changed in (None, '', 'no block', PENDING+'\n'+PENDING, 'codex_verdict: no-blocking @ '+'b'*40):
+        assert not github.approve({'number': 7, 'body': changed}, SHA)
     assert len([request for request in asked if request.method == 'PATCH']) == 1
+
+
+def test_only_open_pull_requests_of_the_worker_count_as_ours(key):
+    def pull(number, branch, author='Bot'):
+        return {'number': number, 'head': {'ref': branch}, 'user': {'type': author}}
+    github, asked = app(key, lambda request: [pull(1, 'codex/request-a'), pull(2, 'claude/request-a'),
+                                              pull(3, 'codex/request-b', 'User')])
+    assert [found['number'] for found in github.ours()] == [1]
+    assert asked[-1].url.params['state'] == 'open' and asked[-1].url.params['per_page'] == '100'
 
 
 @pytest.mark.parametrize('status,live', [('ahead', True), ('identical', True), ('behind', False), ('diverged', False)])

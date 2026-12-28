@@ -110,8 +110,9 @@ request on this repository. It isn't set up yet; it needs its own user and servi
 bots. An attempt at a fault in an existing feature may start by itself while the owner's coding
 switch is on, two a day at most. A feature starts only after the owner's tap.
 
-- It may change only `cogs/`, `tests/features/` and `docs/features/`; an attempt that started by
-  itself only the bodies of existing, unprotected functions and its one new test.
+- It may change only `cogs/`, `tests/features/` and `docs/features/`, and the bodies of existing,
+  unprotected functions in `src/gene/runtime_controls.py` and `src/gene/runtime_audio.py`; an attempt
+  that started by itself only such bodies, there or in `cogs/`, and its one new test.
 - Its agents have no shell and no web access. Tests and lint run in containers without network or
   credentials.
 - It can't merge, release or approve. The owner approves the exact commit, and only a maintainer

@@ -392,8 +392,9 @@ buttons fail closed. Existing queued requests without intake approval are held d
 migration. Intake approval never authorizes a live release.
 
 Fri sends the configured owner a DM with an untrusted-text preview and the full request
-as a text attachment. Once a tested proposal is ready, it edits that same DM with the
-code link and complete SHA for release approval. Notifications use persisted message IDs,
+as a text attachment. Once a tested proposal is ready, a new DM with the code link and
+complete SHA for release approval replaces that one; so does every outcome, while progress
+edits the last DM. Notifications use persisted message IDs,
 short delivery leases, and ten-minute retries when DMs are unavailable. The configured workshop's
 **Requests** panel remains a fallback. Delivery never grants approval. Only owner clicks
 on Fri-authored review components can approve work from DMs. Verified members can have
@@ -684,7 +685,8 @@ For an attempt that started by itself, the worker first:
 2. Asks an agent for one new regression test and nothing else. The test must fail on the unchanged code.
 3. Has a separate fresh agent with a read-only checkout confirm, from the source, that an existing feature is
    really broken.
-4. Freezes the test. The coding agent may then change only the bodies of existing functions in `cogs/`. Imports,
+4. Freezes the test. The coding agent may then change only the bodies of existing functions in `cogs/`,
+   `src/gene/runtime_controls.py` and `src/gene/runtime_audio.py`. Imports,
    globals, signatures, commands, class structure, authorization helpers, new files and other tests are
    protected. These structural checks supplement review; they do not prove arbitrary Python is safe.
 

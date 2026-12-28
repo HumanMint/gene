@@ -84,11 +84,16 @@ and `FRI_SHA` are the full reviewed commits, `SERVER` the host's address.
    cp -r /srv/gene/source/cogs /srv/gene/releases/$GENE_SHA/cogs
    ```
 
-5. Create the host's Python environment, which the release tools use. Keep uv installed for later releases.
+5. Copy uv 0.11.30, the version the hosted checks use, to `/srv/gene/tools/uv`, owned by root and writable by nobody
+   else, folder included. Later releases run it from there; the release script never downloads it. Then create the
+   host's Python environment, which the release tools use.
 
    ```sh
+   install -d -o root -g root -m 0755 /srv/gene/tools
+   install -o root -g root -m 0755 "$(command -v uv)" /srv/gene/tools/uv
+   /srv/gene/tools/uv --version  # must be 0.11.30
    cd /srv/gene/source
-   UV_PROJECT_ENVIRONMENT=/srv/gene/venv uv sync --frozen --no-dev --no-default-groups --extra red
+   UV_PROJECT_ENVIRONMENT=/srv/gene/venv /srv/gene/tools/uv sync --frozen --no-dev --no-default-groups --extra red
    ```
 
 6. Create the controller's database, with Fri's code, and record both as the live release. The

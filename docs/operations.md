@@ -13,11 +13,11 @@ For a new installation, start with [setup](setup.md). Fri runs from
 
 ## Hosts and credentials
 
-The trusted checkout and service files live under `/srv/gene` on Hostinger. Docker
+The trusted checkout and service files live under `/srv/gene` on the live host. Docker
 containers run as UID 10001. The small trusted worker wrapper runs as root
 to orchestrate isolated containers. It is part of
-the control plane, never editable by automated feature jobs. Existing Hostinger
-applications and OpenClaw are separate and are not managed by this project.
+the control plane, never editable by automated feature jobs. Other applications
+on the live host are separate and aren't managed by this project.
 
 - `source/`: installed control plane; update deliberately as a maintainer.
 - `secrets/{controller,runtime,fri,worker,deployer}.env`: separate service credentials.
@@ -33,7 +33,7 @@ Use the GitHub CLI for repository management. `gh auth status` verifies its OAut
 connection; `ssh -T git@github.com` verifies Git transport independently. Credentials
 are never included in repository files, tool output, or Discord messages.
 
-Compose command prefix on Hostinger:
+Compose command prefix on the live host:
 
 ```bash
 sudo docker compose --project-name gene --env-file /srv/gene/release.env \
@@ -44,27 +44,27 @@ Add `ps`, `up -d`, `logs --tail 60 red`, or `stop red` as needed. Logs can conta
 request details or source-service errors; inspect privately and never paste secrets.
 The controller listens only on host loopback port 8787 and its private Docker network.
 
-## Audio on Hostinger; downloads through the Mac
+## Audio on the live host; downloads through the Mac
 
-Hostinger runs the pinned Red-compatible Lavalink `3.7.13+red.5` and the separate Gene
+The live host runs the pinned Red-compatible Lavalink `3.7.13+red.5` and the separate Gene
 source plugin. Red remains an upstream package; its commands, player, queue, and
 metadata cache are unchanged. Red's `audioset cache` manages metadata, not downloaded
 music files ([upstream documentation](https://docs.discord.red/en/stable/cog_guides/audio.html#owner-only-audioset-commands)).
 The downloaded-file cache below therefore belongs to the external audio service.
 
-YouTube asks the Hostinger address to sign in or prove it isn't a bot, so downloads go through
+YouTube can ask a server's address to sign in or prove it isn't a bot, so downloads go through
 the home connection instead, without personal cookies.
 
 The private path is:
 
-1. Red on Hostinger asks its private Lavalink node to play a YouTube ID.
-2. Hostinger checks `/srv/gene/data/audio/media` for a complete cached file.
+1. Red on the live host asks its private Lavalink node to play a YouTube ID.
+2. The live host checks `/srv/gene/data/audio/media` for a complete cached file.
 3. On a miss, the Mac downloads audio without transcoding, encoding, or voice playback.
-4. The Mac transfers the complete file over Tailscale. Hostinger verifies the byte count
+4. The Mac transfers the complete file over Tailscale. The live host verifies the byte count
    and SHA-256, then atomically publishes the file. Partial or mismatched transfers cannot play.
 5. The Mac deletes its temporary transfer directory after a completed or interrupted send.
    Failed downloads are also removed; process-crash debris is removed when the relay restarts.
-6. Lavalink on Hostinger reads the local cached file and sends Discord voice packets.
+6. Lavalink on the live host reads the local cached file and sends Discord voice packets.
 
 Only the download relay remains on the Mac. It runs at background priority and is idle
 between requests. Its server waits for socket events instead of running Uvicorn's normal
@@ -76,14 +76,14 @@ connection. Existing Cobalt agents, ports, and cookies remain independent.
 
 ### Cache policy
 
-The persistent Hostinger cache survives audio and bot releases. A play refreshes the
+The live host's persistent cache survives audio and bot releases. A play refreshes the
 track's seven-day lifetime. Hourly cleanup and request-time cleanup remove expired idle
 tracks. At capacity, the least recently played unleased tracks are evicted first. Playback
 leases persist across resolver restarts and are released by the source plugin; orphaned
 leases expire after two hours. No unrelated files or Red metadata are managed here.
 
 `GENE_AUDIO_CACHE_BYTES` is set at installation to 10% of then-free space on the cache
-filesystem (approximately 6.5 GiB on the current VPS), not a preallocated reservation.
+filesystem, not a preallocated reservation.
 `GENE_AUDIO_RESERVE_BYTES=2147483648` preserves at least 2 GiB of free space. Admissions
 include incomplete downloads and metadata; low space fails closed rather than filling
 the disk. Per-track limits remain 64 MiB and 30 minutes. Downloads are serialized and
@@ -118,7 +118,7 @@ uv run --no-sync python scripts/install_download_relay.py --stage .audio/relay-s
 ```
 
 The ignored `.env.local` supplies `GENE_RELAY_TOKEN`, `GENE_RELAY_BIND` (Mac Tailscale IP),
-`GENE_RELAY_PEER` (VPS Tailscale IP), and optional `GENE_RELAY_PORT` (2335 by default).
+`GENE_RELAY_PEER` (the live host's Tailscale IP), and optional `GENE_RELAY_PORT` (2335 by default).
 Install a clean committed release with `--release-sha <full-sha>`. Its immutable source
 and environment live in `.audio/relay-releases/<sha>`, served by
 `local.dan.gene.download-relay`. The relay binds only the configured Tailscale address,
@@ -210,7 +210,7 @@ is missing; levels beyond them are not consulted.
 A malformed, unreadable or symlinked record, an unrecognized `staging/batch-*` directory, a missing
 or retagged image, an incomplete backup, disagreeing pointers or pins, a live release whose batch
 rolled back or never recorded its switch, and ambiguous history all refuse (exit 1). A batch in
-flight (drained or paused without resuming, or mid-rollback), a running batch command, a Gene build
+flight (drained or holding coding without resuming, or mid-rollback), a running batch command, a Gene build
 or deployment, a Docker build, a pending deployment receipt or another retention run skip the run
 instead (exit 4): nothing changes and the next window tries again.
 
@@ -606,7 +606,7 @@ and the offered command catalog.
 Gene's trusted runtime adapter prepares only the selected YouTube file before sending
 Lavalink's play operation. This avoids its ten-second stuck detector expiring during a
 cold download. The Mac remains the temporary download relay; decoding, cached files
-and voice transmission remain on Hostinger. `/prepare` uses the existing authenticated
+and voice transmission remain on the live host. `/prepare` uses the existing authenticated
 resolver, a 100-second client bound and a three-minute cache handoff pin. Stop, skip,
 disconnect, pause and seek still apply while preparation is pending. A failed preparation
 uses Red's existing track-error handling; it never sends a play operation. The adapter
@@ -617,7 +617,7 @@ Lavalink's installed package files remain unchanged.
 
 A resolver refusal names its reason only as a fixed code in the `X-Gene-Refusal` header:
 `too_long` (over 30 minutes), `too_large` (over 64 MiB) or `unsupported` (live or not an
-ordinary public stream). Hostinger's resolver forwards only a known code from the Mac relay,
+ordinary public stream). The live host's resolver forwards only a known code from the Mac relay,
 never the relay's text, and the runtime maps it to a fixed member line. Any other failure
 shows the generic line. The three parts deploy separately: a feature release updates only
 the runtime, so the specific reason needs the resolver image (`GENE_AUDIO_RESOLVER_SHA`) and

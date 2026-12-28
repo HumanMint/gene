@@ -1428,18 +1428,22 @@ fri() {
     has fri_switched || mark fri_switched
     return
   fi
-  if ! gene_changes && ! has fri_backup; then
-    # The pins and record rollback-fri restores. Taken once, before the first attempt: a retry after a
-    # crash must not record its partial state as the old release.
+  if ! gene_changes && [[ $TOPOLOGY != embedded_active_self ]]; then
+    # Until its own claim this batch has switched nothing, so the live release must still be its old one, on a repeat too:
+    # another batch can have shipped since it stopped.
     fence
     verify old
-    local B
-    B=$ROOT/backups/maintainer-fri-$F-$(date +%s)
-    mkdir -m 700 "$B"
-    cp -p "$FRI_ROOT/release.env" "$B/fri-release.env"
-    cp -p "$FRI_ROOT/release.json" "$B/fri-release.json"
-    mset backup "$B"
-    mark fri_backup
+    if ! has fri_backup; then
+      # The pins and record rollback-fri restores. Taken once, before the first attempt: a retry after a
+      # crash must not record its partial state as the old release.
+      local B
+      B=$ROOT/backups/maintainer-fri-$F-$(date +%s)
+      mkdir -m 700 "$B"
+      cp -p "$FRI_ROOT/release.env" "$B/fri-release.env"
+      cp -p "$FRI_ROOT/release.json" "$B/fri-release.json"
+      mset backup "$B"
+      mark fri_backup
+    fi
   fi
   if closed_during 'the Fri preparation'; then fri_window_recover; fi
   local switching

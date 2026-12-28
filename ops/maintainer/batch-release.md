@@ -50,7 +50,7 @@ The controller holds automatic deployments to the same window. `/deploy/claim` h
 
 ## Before running
 Run `baseline` only once the batch before has resumed, or resumed the old release, and its `cleanup` has run. The script refuses a new batch only from the claim of a switch or rollback until that resume, so the rest is up to you:
-- **The batch before drained but hasn't switched:** run `resume-old` on it first. Once another batch has shipped, it usually can't be closed any more, and image retention then waits for it and removes nothing. If its `fri` stopped after the backup, repeating that `fri` would even replace the newer Fri.
+- **The batch before drained but hasn't switched:** run `resume-old` on it first. Once another batch has shipped, it usually can't be closed any more, and image retention then waits for it and removes nothing.
 - **A batch prepared before another one shipped:** don't drain it. Start again with a new batch.
 - **`cleanup` comes before the next `stage`,** since it removes a host environment that a later batch has staged but not switched to.
 

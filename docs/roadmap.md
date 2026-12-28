@@ -4,14 +4,14 @@ Gene is the serious, structured functional bot. Fri is the separate playful, lig
 sarcastic chat companion. As of `v1.1.0` Fri's runtime also holds the state: its embedded
 SQLite controller serves conversations, memory and privacy settings, and Gene's Red bot
 talks to it over `gene-fri/1`. Fri's model access lives on the Fri side; the isolated
-coding worker retains its separate Codex subscription login.
+coding worker has its own Claude plan sign-in.
 
 ## Next
 
-Re-activate the masked self-maintenance worker on top of the embedded
-architecture. The boundaries stay as they are: owner approval of each request and exact
-commit, feature jobs limited to `cogs/`, `tests/features/` and `docs/features/`,
-independent reviews, and rollback protection. Then refine request clarification, proposed
+Set up the coding worker. Its boundaries: only an attempt at a fault in an existing feature
+starts by itself, two a day at most; the owner's tap before any feature and their yes to each
+exact commit; changes limited to `cogs/`, `tests/features/` and `docs/features/`; and
+independent reviews. Then refine request clarification, proposed
 memories, issue grouping and regression reports. Keep shared context explicit and
 inspectable. Chat can prepare a request but cannot run commands or grant its own
 authority.

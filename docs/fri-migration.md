@@ -305,10 +305,10 @@ Provenance also reaches what follow-ups inherit:
   `chat_context` marks them `attributed: false`, and capable companions withhold their replies.
   Pending questions saved without provenance carry no `provenance` key. Command receipts say whether
   the companion `grounded` the argument in the member's own words.
-- **Not yet covered:** repair requests Fri files after noticing a Gene error quote Gene's raw error
-  text, which can include a member's command. `gene_diagnose` reads them back through
-  `previous_repairs`. Chat replies built from that read keep only a breadcrumb, but the stored
-  repair text isn't attributed or erased yet. It needs a follow-up.
+- **Not yet covered:** repair requests Fri files after noticing a Gene error hold Fri's own assessment,
+  not Gene's raw error text; older ones may still quote it, and the worker never gets those.
+  `gene_diagnose` reads both back through `previous_repairs`. Chat replies built from that read keep
+  only a breadcrumb, but the stored repair text isn't attributed or erased yet. It needs a follow-up.
 
 The legacy companion sends no provenance and is unaffected.
 

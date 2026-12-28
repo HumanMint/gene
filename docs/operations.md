@@ -15,19 +15,16 @@ For a new installation, start with [setup](setup.md). Fri runs from
 ## Hosts and credentials
 
 The trusted checkout and service files live under `/srv/gene` on the live host. Docker
-containers run as UID 10001. The small trusted worker wrapper runs as root
-to orchestrate isolated containers. It is part of
-the control plane, never editable by automated feature jobs. Other applications
+containers run as UID 10001. The coding worker isn't set up; it needs its own user and service,
+without root. It is part of
+the control plane, never editable by its own jobs. Other applications
 on the live host are separate and aren't managed by this project.
 
 - `source/`: installed control plane; update deliberately as a maintainer.
 - `secrets/{controller,runtime,fri,worker,deployer}.env`: separate service credentials.
-- `secrets/github_ed25519`: repository-specific deploy key for the trusted wrapper.
-- `codex/`: dedicated subscription login owned by `gene-coder`; one worker at a time.
 - `data/controller/`: SQLite requests, approved context, audit, releases, usage.
 - `data/red/`: Red settings, playlists, highlight IDs, runtime heartbeat.
 - `releases/<full-sha>/cogs/`: immutable feature releases.
-- `work/`: private coding worktrees; successful raw event streams are deleted.
 - `backups/<job-id>/`: controller snapshot and stopped Red state before a release.
 
 Use the GitHub CLI for repository management. `gh auth status` verifies its OAuth
@@ -346,7 +343,7 @@ it is not approval for a broader prune. Check `--status` alongside bot health af
 **Build storage.** The runtime Dockerfiles install frozen third-party dependencies before copying
 source, so source-only releases reuse those layers. Build-time uv downloads use a temporary cache
 instead of retaining a second copy in each image. Gene's runtime and worker targets and Fri's
-runtime keep their existing names and UID 10001. CI checks the installed runtime and offline worker
+runtime keep their existing names and UID 10001. CI checks the installed runtime and worker image
 and compares actual image layers after a source-only rebuild. A dependency or base-image change
 can still add a large layer set: check filesystem headroom before staging, then check retention
 health after cleanup. These cache changes do not authorize deletion of existing unclassified images.
@@ -355,19 +352,19 @@ health after cleanup. These cache changes do not authorize deletion of existing 
 
 Releases follow [the batch-release guide](../ops/maintainer/batch-release.md).
 
-The optional Claude worker key is configured only when the owner enables the worker. Supply
-`GENE_CLAUDE_KEY_FILE` as a path using a systemd drop-in for `gene-worker.service`.
-Keep the rollback-managed `worker.env` byte-for-byte intact. The key file itself is separate
-and readable by the sandbox UID. While the worker remains masked, the release
-does not enable it.
+### The coding worker
 
-### Models and subscription usage
+The worker isn't set up yet. It needs its own user and service and three sign-ins of its own: a Claude
+plan token, a GitHub App for this repository, and a key for Fri's controller. It always uses Claude
+Opus 5.6 at high effort; the coding model saved in Fri's settings has no effect on it. There is no API key
+route and no other provider: when the plan's limit is used up, the job goes back to the queue. Without a
+worker nothing is coded, and Fri says so.
 
-A fresh install defaults new coding jobs to `gpt-6.2-sol`, high effort; an existing install keeps
-its saved selection until the owner picks another **Coding model** in `/fri`. Its list refreshes from
-Codex app-server `model/list` between jobs, even while paused, without an inference turn. Each job
-keeps the model and effort it started with, and an unavailable selection fails visibly. Keep the
-pinned Codex CLI updated deliberately. Fri's models, failover and usage are in
+`ops/gene-worker.service` belongs to the earlier worker and stays masked. Don't start it: the current program
+stops at once without its settings. Keep the rollback-managed `worker.env` byte-for-byte intact; the
+release script still reads its image pin.
+
+Fri's models, failover and usage are in
 [Fri's operations guide](https://github.com/HumanMint/fri/blob/main/docs/operations.md).
 
 ### Connect Fri
@@ -389,7 +386,7 @@ it does not create a feature job or alter authority. A changed settings version
 invalidates an older preview. Settings text is paged and readable without JSON.
 
 New Discord requests enter `awaiting_owner`. They cannot reach the coding worker until
-the owner reviews the complete stored request and selects **Allow coding**. The controller
+the owner reviews the complete stored request and taps **Build it**. The controller
 binds that decision to a hash of the request and its source; changed requests and stale
 buttons fail closed. Existing queued requests without intake approval are held during
 migration. Intake approval never authorizes a live release.
@@ -403,22 +400,15 @@ on Fri-authored review components can approve work from DMs. Verified members ca
 bounded support conversations there, but other users' clicks, forged references, and stale
 approvals remain rejected.
 
-An allowed request produces a `codex/request-<id>` branch. The wrapper checks changed paths,
-rejects symlinks and likely secrets, and runs tests/lint without credentials or network.
-Failed tests or lint are returned to the selected model for up to two repairs in the same worktree.
-Every attempt records its usage. Scope or credential violations stop the job immediately;
-three unsuccessful coding attempts leave a failed request and never publish a branch.
-Inspect the GitHub diff in Fri’s Requests panel, then approve its full 40-character SHA.
-An intervening deployment invalidates older proposals. Re-submit/rebuild those requests
-against the new release. Approving another SHA or approving as a member fails.
+Without a coding worker, a maintainer builds an allowed request. With one, it becomes a pull request, as
+[below](#fixes-and-features-by-the-coding-worker). Fri then asks about that pull request's full
+40-character SHA; approving another SHA, or approving as a member, fails.
 
 Nothing releases an approved commit by itself: it goes live only in a maintainer release.
 
-**Pause development** in Fri’s owner settings stops new work; an already-running job/release is allowed to finish.
-For an emergency, stop `gene-worker` through systemd. The existing bot
-continues running. The release script waits while a `deploy-result.json` exists; one can only be left
-from the removed deployer. Inspect it privately instead of deleting it. Never manually mark an
-unknown runtime healthy.
+**Turn coding off** in Fri’s owner settings stops new work; a running job is allowed to finish. The release
+script waits while a `deploy-result.json` exists; one can only be left from the removed deployer. Inspect it
+privately instead of deleting it. Never manually mark an unknown runtime healthy.
 
 A deployment that stopped Red and then failed without any release proving healthy, its
 restore included, was reported with `runtime_unknown`. Only the removed deployer sent that, but the
@@ -471,8 +461,6 @@ Keep at most 7 days of backups and failed-job diagnostics once the lab has stabi
 
 - [Red audio](https://docs.discord.red/en/stable/cog_guides/audio.html)
 - [Red-compatible Lavalink](https://github.com/Cog-Creators/Lavalink-Jars/releases/tag/3.7.13%2Bred.5)
-- [Codex trusted private automation](https://learn.chatgpt.com/docs/auth/ci-cd-auth)
-- [Codex noninteractive output and usage](https://learn.chatgpt.com/docs/non-interactive-mode)
 
 ## Fri attention and gradual learning
 
@@ -656,12 +644,12 @@ ends an interrupted command wait as uncertain without replaying it or changing a
 previously confirmed receipt.
 
 For a current failure report, Fri can choose `gene_diagnose`. Luna triages the report
-and the member's readable receipts, then Sol at xhigh diagnoses when warranted.
+and the member's readable receipts, then Sol at high diagnoses when warranted.
 Unconfirmed commands also take this path. It has no shell, logs, restart or deployment
 access and must not invent an outage cause. A proposed repair survives the action
 response as a real **Review request** preview when automatic verification is unavailable.
-With the standing repair policy enabled, the harness can submit the checked report to
-`/repairs`; an accepted receipt means verification was queued, not that a defect was
+While a coding worker is set up and the coding switch is on, the harness can submit Fri's own neutral
+assessment to `/repairs`; an accepted receipt means an attempt was queued, not that a defect was
 confirmed or fixed. Current same-member, same-conversation repair receipts are available
 on follow-up diagnoses. Failed acknowledgements remain uncertain and never claim success.
 
@@ -676,55 +664,47 @@ reports are displayed correctly without rewriting their approved request hash.
 Recent Gene command receipts are retained for at most 24 hours and scoped to the
 same member and conversation, with current channel access rechecked. They distinguish
 an earlier enqueue from a later denied attempt; they never prove audible playback.
-Erasure removes these receipts. A proposal based on an older release gets an
-informational notice with its saved diff, without an active approval button.
+Erasure removes these receipts.
 
-## Verified automatic repairs
+## Fixes and features by the coding worker
 
-The owner has authorized `existing-features-v1` for repairs of existing Gene extension
-behavior. This is a controller setting (`settings.repair_policy`), disabled by default
-for new installations and enabled only by a maintainer. Discord messages and Fri voice
-preferences cannot change it. Owner **Pause development** stops new claims and releases.
-New features and changes to Fri's controller, dependencies, infrastructure, permissions
-or deployment remain on the normal owner-approved path.
+Once a worker is set up, an attempt at a fault in an existing feature (`existing-features-v1`) may start by
+itself while the coding switch is on, two a day at most. Everything else, and a "fault" that turns out to be a new
+feature, starts only after the owner's tap. Discord messages and Fri's voice preferences can't change either.
 
-A current member report or a fresh error from Gene may queue a verification job. Luna
-only triages; Sol/xhigh diagnoses. The authenticated harness checks the live source,
-member/channel scope and erasure revision. The controller requires a fresh source and
-binds the request hash to the current release and policy. Retrying the same Discord
-event returns its existing job; distinct reports remain separate. At most three
-automatic verification jobs may start in a rolling day;
-excess reports retain the normal review path. Old requests are never retroactively approved.
+A member's current report or a fresh Gene error may queue an attempt after Fri's diagnosis. The controller
+requires a fresh Discord message and checks member, channel scope and erasure revision; the same event sent
+again returns its existing job. The worker gets Fri's neutral assessment, never the member's message, name or
+IDs. A report nobody took within six hours goes to the owner.
 
-The trusted worker then:
+For a fault, the worker first:
 
-1. Runs the unchanged base suite without credentials or network.
-2. Asks Sol/xhigh to create only one isolated regression test for an existing cog fault.
-   Feature source remains unchanged. The test must actually fail on that base.
-3. Runs a separate fresh Sol/xhigh verifier with a read-only checkout. It must confirm
-   the existing contract and reachable defect from source, not just the request's claim.
-4. Freezes the regression file hash. The usual coding worker can repair only existing
-   cog function bodies. Imports, globals, signatures, commands, class structure,
-   authorization helpers, new files and unrelated tests are protected. These structural
-   checks supplement review; they do not prove arbitrary Python is safe.
-5. Requires the frozen test, full suite and lint to pass in credential-free, networkless
-   containers, then obtains a separate fresh Sol/xhigh review of the exact candidate SHA.
-6. Sends the complete evidence to the controller. Only the controller can authorize that
-   exact SHA under the standing policy. Revoked policy, an edited/erased request, a changed
-   live base or evidence older than six hours routes the work back to owner review.
+1. Runs the unchanged feature tests and lint.
+2. Asks an agent for one new regression test and nothing else. The test must fail on the unchanged code.
+3. Has a separate fresh agent with a read-only checkout confirm, from the source, that an existing feature is
+   really broken.
+4. Freezes the test. The coding agent may then change only the bodies of existing functions in `cogs/`. Imports,
+   globals, signatures, commands, class structure, authorization helpers, new files and other tests are
+   protected. These structural checks supplement review; they do not prove arbitrary Python is safe.
 
-Review model invocations use the existing subscription and record usage for every attempt.
-They receive no GitHub, Discord, controller or deployment credentials. They do not execute
-candidate code; tests run separately. The wrapper publishes a reviewable branch; repair
-branches are not automatically merged into main. See the [official OpenAI repair-loop
-example](https://developers.openai.com/cookbook/examples/codex/build_iterative_repair_loops_with_codex)
-for the structured independent-review pattern; the release authority here is local code.
+Then, for a fault or a feature:
 
-Unreproduced faults and protected changes stop for owner intake review. A tested candidate
-that fails independent review remains a proposal requiring explicit owner SHA approval.
-Automatic jobs use policy attribution, never a fabricated owner click. Owner DMs show
-verification, progress and outcome without requiring an approval click on eligible repairs.
-The same stored notices and workshop panel provide delivery recovery.
+5. The change gets two tries. It must pass the scope check, the feature tests and lint, and a separate fresh
+   agent's review of the exact commit. After a second refusal it is thrown away.
+6. The worker opens a pull request from `codex/request-<id>` and waits for the hosted checks, which run the full
+   suite. If they fail, the pull request is closed.
+7. Fri asks the owner about the exact commit. After a yes the pull request names that commit as approved, for the
+   normal merge and a maintainer release. After a no it is closed. If the pull request or `main` changed so that
+   it no longer fits, the owner hears that instead.
+
+The whole job has 25 minutes. Tests and lint run in containers without network or credentials. The agents have no
+shell, no web access and no GitHub, Discord or controller credentials, and never run the code they write. The
+pull request's text is a fixed template. What an agent wrote about a job goes to the owner and, unless it points
+at a person or a message, to later checks that look for the same fault. It never goes to GitHub.
+
+A job that ends without a change is told to the owner with its reason: not a bug, already reported, a new
+feature, or work for a maintainer. Faults in protected code and changes to dependencies, infrastructure,
+permissions or deployment always are a maintainer's work.
 
 Nothing releases an approved repair by itself: it goes live only in a maintainer release. Health
 alone does not prove audible music or every Discord UI path; the failing-then-passing functional

@@ -2,7 +2,7 @@
 
 Gene is the Discord bot and maintainer tooling behind
 [Fri](https://github.com/HumanMint/fri), a companion bot for one friend server. As of
-`v1.1.0` it has three parts:
+`v1.1.0` it has four parts:
 
 - **Red cogs** (`cogs/`): Gene's own bot on upstream
   [Red-DiscordBot](https://github.com/Cog-Creators/Red-DiscordBot) 3.5.26, with music
@@ -10,9 +10,10 @@ Gene is the Discord bot and maintainer tooling behind
   `src/gene/runtime*.py` connects it to Fri's controller.
 - **Maintainer release tooling** (`ops/`, `src/gene/fri_release.py`): the batch release
   and rollback script, the maintenance window and image retention.
-- **The legacy standalone controller** (`src/gene/`, FastAPI + SQLite) and its masked,
-  paused self-maintenance worker. They stay for offline contract
-  and integration tests, and for re-activating the worker later.
+- **The coding worker** (`src/gene/worker.py`): prepares checked fixes and approved features as
+  pull requests for the owner to decide on. It isn't set up yet.
+- **The legacy standalone controller** (`src/gene/`, FastAPI + SQLite). It stays for offline contract
+  and integration tests.
 
 In production, **Fri's embedded SQLite controller** (in the
 [Fri repository](https://github.com/HumanMint/fri)) holds conversations, memory, privacy
@@ -101,8 +102,9 @@ model access on the Fri side. Installing on a server is [host installation](docs
   music, join a voice channel before queuing a track.
 - Maintainer batch releases of Gene and Fri together with backups, evals and rollback, inside a
   `[03:30, 07:30)` America/Los_Angeles maintenance window.
-- Owner-reviewed feature requests, isolated development and verified automatic repairs stay
-  in the legacy standalone worker, which is masked and paused in `v1.1.0`.
+- Not set up yet: a coding worker that tries to fix a fault in an existing feature by itself and
+  builds a feature after the owner's tap. Nothing it makes goes live without the owner's yes to the
+  exact commit.
 - Optional audio services and an optional download relay. The relay only downloads and
   transfers files, then deletes its temporary copies; playback and the bounded media
   cache stay on the bot host.
@@ -112,7 +114,7 @@ model access on the Fri side. Installing on a server is [host installation](docs
 | Path | What |
 | --- | --- |
 | `cogs/` | Red extensions: the Gene panel and commands, meme highlights |
-| `src/gene/` | Red integration (`runtime*.py`), release helpers, audio adapters, and the legacy standalone controller and worker |
+| `src/gene/` | Red integration (`runtime*.py`), release helpers, audio adapters, the coding worker, and the legacy standalone controller |
 | `scripts/` | local development (`dev.py`), configuration, host install, audio and image-retention tools |
 | `ops/` | Dockerfiles, Compose files (including `fri-embedded.yml` and `red-embedded.yml`), systemd units, the maintainer release script |
 | `audio-plugin/` | the Lavalink source plugin and playback probes |
@@ -145,7 +147,7 @@ uv run --no-sync ruff check .
 Tests run without credentials or network access. CI runs the same checks on pull
 requests that change code.
 
-The (currently masked) feature worker may change only `cogs/`, `tests/features/` and
+The coding worker may change only `cogs/`, `tests/features/` and
 `docs/features/`. Discord messages, imported history and reactions never grant authority.
 New companion behaviour belongs in the [Fri repository](https://github.com/HumanMint/fri).
 

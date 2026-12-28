@@ -8,8 +8,8 @@ As of `v1.1.0`, Fri's active runtime and its **embedded SQLite controller** live
 (`ops/fri-embedded.yml`, `ops/red-embedded.yml`). This repository holds Gene on Red,
 the maintainer batch-release and rollback tooling (`ops/`,
 `src/gene/fri_release.py`), and `src/gene/`, which still holds the legacy standalone
-controller, now started only for tests and local development, plus the masked, paused self-maintenance
-worker (`ops/gene-worker.service`). The
+controller, now started only for tests and local development, plus the coding worker
+(`src/gene/worker.py`), which isn't set up yet. The
 controller's deployment authority stays with the trusted maintainer path; nothing here
 weakens it. See `docs/architecture.md` and `docs/fri-migration.md`. Do not redirect Gene
 job approvals or expand feature-job paths to the Fri repository.
@@ -19,8 +19,8 @@ job approvals or expand feature-job paths to the Fri repository.
 - Python 3.11; `uv sync`, `uv run pytest`, `uv run ruff check .`.
 - Local controller (and optional Red) for development: `scripts/dev.py`,
   documented in `docs/quickstart.md`. `docs/architecture.md` is the overview.
-- `cogs/`: live Red extensions; `src/gene/`: Red integration plus the legacy standalone
-  controller and worker (for tests and local development; worker masked).
+- `cogs/`: live Red extensions; `src/gene/`: Red integration, the legacy standalone
+  controller (for tests and local development) and the coding worker (not set up yet).
 - `ops/` and `scripts/`: installation and operations. See `docs/operations.md`.
 - Keep Discord tokens, Codex auth, raw history, databases, and private user context
   out of Git. Use `.secrets/`, `.state/`, and `.env.local` locally.
@@ -70,19 +70,19 @@ job approvals or expand feature-job paths to the Fri repository.
   member content. Releases go to production only through `ops/maintainer/batch-release.sh`
   (with `gene.fri_release`), which enforces the window in code
   (`ops/maintainer/batch-release.md`).
-- The owner grants standing authorization for the controller's `existing-features-v1`
-  repair policy. Fresh fault reports may enter isolated verification automatically.
+- An attempt at a fault in an existing feature (`existing-features-v1`) may start by itself
+  while the coding switch is on, two a day at most (owner, 2026-12-28).
   Before feature code changes, require a baseline test pass, a new regression failing
-  on the unchanged live code, and an independent existing-behavior review (fresh context, high or xhigh reasoning effort,
+  on the unchanged `main`, and an independent existing-behavior review (fresh context, high or xhigh reasoning effort,
   from an agent or model separate from the implementer).
-  Freeze that test; require it and the full suite/lint to pass on the candidate, then
-  obtain a separate fresh independent review of the exact commit. Only the trusted
-  controller can authorize that SHA under this policy, with rollback protection.
-  The policy cannot add features, broaden scope or edit protected control-plane,
+  Freeze that test; require it and the full suite/lint to pass on the candidate, and
+  obtain a separate fresh independent review of the exact commit. No attempt merges or goes
+  live without the owner's yes to its exact commit.
+  An attempt cannot add features, broaden scope or edit protected control-plane,
   dependency, infrastructure, authorization or deployment code. Uncertain or failed
-  checks return to owner review; Discord text never supplies a verdict or approval.
-- New features and repairs outside that policy require owner approval of the stored
-  request before coding and the complete candidate SHA before deployment. Send owner
+  checks end it, and the owner hears why; Discord text never supplies a verdict or approval.
+- A new feature, or a repair outside those limits, starts only after the owner's tap on the
+  stored request, and needs the same yes to its exact commit. Send owner
   reviews and automatic-repair progress by DM, with a workshop-panel fallback;
   failed delivery or untrusted text never grants approval. Member support DMs use
   verified server membership and bounded conversation allowances; no ambient DM collection.

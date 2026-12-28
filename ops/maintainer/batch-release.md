@@ -105,7 +105,7 @@ Data an older release would keep serving after its own change to what the data d
 
 ## After the release
 - The owner can DM Fri "fri health" and should see the watch running, the controller up at G, and a fresh Gene heartbeat.
-- Requests in review from before the release get stale notices, as after any deployment. Completing them needs a rebuild.
+- A finished change from before the release still waits for the owner's answer. If it no longer fits, the owner hears that after saying yes.
 
 ## Maintainer releases only
 
@@ -140,22 +140,9 @@ sudo docker ps --format '{{.Image}} {{.Names}}' | awk '$1 ~ /^gene-worker:/ {pri
 If a job is still running, wait for it to finish before disabling; stopping the
 worker process alone does not prove its child container has stopped.
 
-To re-enable the worker, in the window (the deployer can't be: its command is gone):
-
-```bash
-sudo systemctl unmask gene-worker.service
-path=/etc/systemd/system/gene-worker.service
-if sudo test -f "$path.maintainer-disabled"; then
-  sudo mv --no-clobber "$path.maintainer-disabled" "$path"
-fi
-sudo systemctl daemon-reload
-sudo systemctl enable --now gene-worker.service
-sudo systemctl is-active gene-worker.service
-```
-
-It must report `active`. If development remains paused, the owner uses the
-existing Resume control after reviewing queued requests. Masking does not clear
-queued work. No controller feature flag is needed: without the worker no coding runs.
+Don't unmask either unit again: the deployer's command is gone, and `gene-worker.service` was written for the
+earlier worker. The current one stops at once without its own settings and needs its own user and service, which
+aren't set up ([operations](../../docs/operations.md#the-coding-worker)). Masking does not clear queued work.
 
 ## Host dependency plan
 

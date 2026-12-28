@@ -49,6 +49,8 @@ Owner policy, 2026-10-27, widened 2026-10-28: production changes start only in [
 The controller holds automatic deployments to the same window. `/deploy/claim` hands out approved feature and repair jobs only in [03:30, 07:20): claims stop ten minutes before the close, so a claimed switch can start in time. An unknown clock or zone counts as closed, and a held job stays `approved`, untouched, for a later window. An owner's rollback is claimed at any hour. The deployer checks again before preparing and right before the switch. If preparing ran past the close, it removes the cogs it just installed and fails the job unswitched, and the job needs approving again. `src/gene/maintenance.py` holds the window for both. This script and `scripts/gene_image_retention.py` run without that package, so each keeps its own copy (`WINDOW_OPENS`, `WINDOW_CLOSES`); `tests/test_maintenance.py` keeps every copy, and every window these docs name, equal to it.
 
 ## Before running
+If the batch before drained but never switched, run `resume-old` on it first. The script doesn't refuse a new batch here, and once another batch has shipped, the old one can't be closed any more and its images stay.
+
 1. Fetch both repos. Confirm G and F are the reviewed mains, and that CI is green on both.
 2. Read F's `docs/integration-pair.json` and get `verified_controller_commit`. It must be an ancestor of G.
 3. Run `baseline`, which creates `/srv/gene/staging/batch-$G-$F/` (root, 0700). Upload the inputs there, for each half that changes:

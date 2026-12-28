@@ -29,8 +29,11 @@ RUN pip install --no-cache-dir uv==0.11.30
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
 COPY src ./src
-RUN uv sync --frozen --no-dev \
+RUN uv sync --frozen --no-dev --extra audio \
     && useradd --uid 10001 --create-home gene
-ENV PATH="/app/.venv/bin:$PATH" PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+# Local downloads run yt-dlp's bundled solver in this pinned Deno; nothing is fetched at run time.
+COPY --from=denoland/deno:bin-2.9.8@sha256:b507583d3c68ba69f3ed2ce5969ae5b8b70f43421c781279c7aea06435263543 /deno /usr/local/bin/deno
+ENV PATH="/app/.venv/bin:$PATH" PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
+    GENE_DENO_PATH=/usr/local/bin/deno DENO_NO_UPDATE_CHECK=1
 USER 10001:10001
 CMD ["python", "-m", "gene.audio_resolver"]

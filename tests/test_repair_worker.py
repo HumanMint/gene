@@ -75,6 +75,12 @@ def test_a_repair_that_touches_its_frozen_test_is_thrown_away_twice_and_given_up
     assert result['error'] == 'tried twice and stopped: it kept changing parts it may not touch.'
 
 
+def test_an_agent_that_leaves_a_protected_fault_alone_tells_the_owner_why(tmp_path, monkeypatch):
+    words = 'The fault sits in a protected check, so a maintainer has to fix it.'
+    result = play(tmp_path, monkeypatch, 'code', lambda root, prompt: ([answered(result=words)], 0), code=1)
+    assert result == {'lease': 'lease', 'outcome': 'needs_attention', 'error': words}
+
+
 @pytest.mark.parametrize('answer', [decision('manual', personal=False), decision('allow', personal=True)])
 def test_the_checker_of_the_finished_change_can_refuse_it_also_for_personal_words(tmp_path, monkeypatch, answer):
     result = play(tmp_path, monkeypatch, 'review', lambda root, prompt: answer, code=2)

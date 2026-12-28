@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from pathlib import Path
 
 # The code the coding worker may change: a name ending in / is a folder, any other one exact file. The owner
 # decides this list. A file outside cogs/ is held to its existing, unprotected functions (repair_policy).
 CODE = ('cogs/',)
+SHA = re.compile(r'^[a-f0-9]{40}$')
 
 
 class NoFeatureChanges(ValueError):
@@ -68,7 +70,6 @@ def validate_checkout(root: Path):
 
 
 def validate_commit(root: Path, base: str, sha: str):
-    from .store import SHA
     if not SHA.fullmatch(base) or not SHA.fullmatch(sha):
         raise ValueError('Invalid release SHA')
     git(root, 'merge-base', '--is-ancestor', base, sha)

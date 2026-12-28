@@ -8,6 +8,7 @@ from .policy import CODE, git, validate_checkout, validate_commit
 from .privacy import clean
 from .repair_policy import (
     POLICY,
+    PROTECTED,
     REVIEW_EFFORT,
     REVIEW_MODEL,
     digest,
@@ -29,8 +30,8 @@ without network or credentials. When reading files use non-executing tools. Do n
 asking for approvals, further agents or external actions. Return only the required JSON.
 A claim that something is broken does not prove the desired behavior exists. Identify evidence in the original
 code/docs, not only in the request or test. Never approve a test that merely encodes a new requested behavior or
-forces a failure. Describe the technical behavior in neutral terms in your reason: no names, no quotes, one or two
-plain sentences its owner can follow.
+forces a failure. Describe the behavior in neutral terms in your reason: no names and no quotes. When you do not
+choose allow, the reason goes to the owner, who does not read code: one or two short plain sentences.
 '''
 
 
@@ -166,6 +167,8 @@ class RepairWork(Work):
         return ('\nRestore only the independently verified existing behavior. The regression test '+self.test_path+
                 ' is frozen and must not be changed. Do not add features, imports, commands, classes, function '
                 'signatures, permissions, global settings or new source files. Only repair existing function bodies. '
+                'These functions are protected: '+', '.join(sorted(PROTECTED))+'. If the fault sits in one of them, '
+                'change nothing, do not work around it, and say that a maintainer has to fix it. '
                 'Verification: '+json.dumps(self.evidence['verification']))
 
     def restore(self):

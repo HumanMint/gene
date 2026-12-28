@@ -5,7 +5,7 @@ import hashlib
 import re
 import subprocess
 
-from .policy import git, is_code, validate_checkout, validate_commit
+from .policy import NoFeatureChanges, git, is_code, validate_checkout, validate_commit
 from .reviews import request_reference
 
 POLICY = 'existing-features-v1'
@@ -149,5 +149,5 @@ def validate_sources(root, base, paths, read, test_path, test_hash):
             raise ValueError('Repair file is too large for automatic review')
         changed_code = True
     if not changed_code:
-        raise ValueError('No existing feature was repaired')
+        raise NoFeatureChanges('No existing feature was repaired')
     return paths

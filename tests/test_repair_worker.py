@@ -1,5 +1,6 @@
 """An automatic repair: the fault is shown first, its test is frozen, and only existing function bodies change."""
 
+import ast
 import json
 import sys
 from pathlib import Path
@@ -13,6 +14,7 @@ from worker_harness import answered, git, make_worker  # noqa: E402
 from gene.repair_policy import (  # noqa: E402
     digest,
     environment_reads,
+    surface,
     validate_feature_checkout,
     validate_repair_checkout,
 )
@@ -121,9 +123,9 @@ def eligible(member):
 FIXED = SOURCE.replace('+ len(down)', '- len(down)')
 
 
-def repository(root, name='cogs/numbers/scoring.py'):
+def repository(root, name='cogs/numbers/scoring.py', source=SOURCE):
     (root/name).parent.mkdir(parents=True)
-    (root/name).write_text(SOURCE)
+    (root/name).write_text(source)
     (root/'tests/features').mkdir(parents=True)
     git(root, 'init', '-q')
     git(root, 'add', '.')
@@ -156,7 +158,7 @@ def test_an_automatic_repair_changes_existing_unprotected_function_bodies_only(t
             validate_repair_checkout(tmp_path, base, TEST, frozen)
 
 
-@pytest.mark.parametrize('name', ['hidden.py', 'cogs/numbers/new.py', 'src/gene/runtime_controls.py', 'AGENTS.md'])
+@pytest.mark.parametrize('name', ['hidden.py', 'cogs/numbers/new.py', 'src/gene/runtime.py', 'AGENTS.md'])
 def test_a_repair_with_any_other_file_is_refused_even_an_ignored_one(tmp_path, name):
     base, frozen = repository(tmp_path)
     (tmp_path/'cogs/numbers/scoring.py').write_text(FIXED)
@@ -167,20 +169,14 @@ def test_a_repair_with_any_other_file_is_refused_even_an_ignored_one(tmp_path, n
         validate_repair_checkout(tmp_path, base, TEST, frozen)
 
 
-@pytest.mark.parametrize('name,listed,after,allowed', [
-    ('cogs/numbers/scoring.py', False, FIXED+'\n\ndef more():\n    return 1\n', True),
-    ('cogs/numbers/scoring.py', False, FIXED+'\n\ndef more():\n    return os.getenv("TOKEN")\n', False),
-    ('cogs/numbers/scoring.py', False, FIXED.replace('"LIMIT"', '"TOKEN"'), False),
-    ('cogs/numbers/scoring.py', False, CODED % FIXED, False),
-    ('src/gene/runtime_controls.py', False, FIXED, False),
-    ('src/gene/runtime_controls.py', True, FIXED, True),
-    ('src/gene/runtime_controls.py', True, FIXED+'\n\ndef more():\n    return 1\n', False),
-    ('src/gene/runtime_controls.py', True, FIXED.replace('member.active', 'True'), False),
+@pytest.mark.parametrize('name,after,allowed', [
+    ('cogs/numbers/scoring.py', FIXED+'\n\ndef more():\n    return 1\n', True),
+    ('cogs/numbers/scoring.py', FIXED+'\n\ndef more():\n    return os.getenv("TOKEN")\n', False),
+    ('cogs/numbers/scoring.py', FIXED.replace('"LIMIT"', '"TOKEN"'), False),
+    ('cogs/numbers/scoring.py', CODED % FIXED, False),
+    ('src/gene/runtime.py', FIXED, False),
 ])
-def test_a_feature_is_free_in_cogs_and_narrow_in_a_listed_runtime_file(
-        tmp_path, monkeypatch, name, listed, after, allowed):
-    if listed:
-        monkeypatch.setattr('gene.policy.CODE', ('cogs/', name))
+def test_a_feature_is_free_in_cogs_and_nowhere_else(tmp_path, name, after, allowed):
     base, _ = repository(tmp_path, name)
     (tmp_path/name).write_text(after)
     if allowed:
@@ -188,6 +184,50 @@ def test_a_feature_is_free_in_cogs_and_narrow_in_a_listed_runtime_file(
     else:
         with pytest.raises(ValueError):
             validate_feature_checkout(tmp_path, base)
+
+
+CONTROLS, AUDIO = 'src/gene/runtime_controls.py', 'src/gene/runtime_audio.py'
+ROOT = Path(__file__).resolve().parents[1]
+QUEUE, SKIP = '    async def queue(self, guild_id, full):\n', '        async def skip(player):\n'
+
+
+@pytest.mark.parametrize('name,old,new,allowed', [
+    (CONTROLS, QUEUE, QUEUE+"        guild_id = int(guild_id)\n", True),
+    (AUDIO, SKIP, SKIP+"            newer = None\n", True),
+    (CONTROLS, "if action not in self.catalog():", "if False:", False),
+    (CONTROLS, "self.outputs = self.outputs[-12:]", "self.outputs = ['Done.']", False),
+    (CONTROLS, QUEUE, QUEUE.replace('full', 'full, extra=None'), False),
+    (CONTROLS, "import time\n", "import time\nimport json\n", False),
+    (CONTROLS, QUEUE, "    async def more(self):\n        return 1\n\n"+QUEUE, False),
+    (AUDIO, "url.scheme != 'https' or ", "", False),
+    (AUDIO, ".get('ready') is not True", ".get('ready') is False", False),
+])
+def test_in_the_music_files_only_open_function_bodies_may_change(tmp_path, name, old, new, allowed):
+    # Every `old` stands where the worker can't change it, so its own fixes never break this test.
+    source = (ROOT/name).read_text()
+    assert source.count(old) == 1
+    base, frozen = repository(tmp_path, name, source)
+    (tmp_path/name).write_text(source.replace(old, new))
+    for check in (lambda: validate_repair_checkout(tmp_path, base, TEST, frozen),
+                  lambda: validate_feature_checkout(tmp_path, base)):
+        if allowed:
+            assert check() == [name, TEST]
+        else:
+            with pytest.raises(ValueError):
+                check()
+
+
+@pytest.mark.parametrize('name,open_functions', [
+    (CONTROLS, {'start', 'close', 'queue'}), (AUDIO, {'report_failure', 'install', 'send', 'play', 'skip'})])
+def test_the_open_functions_of_the_music_files_are_exactly_these(name, open_functions):
+    source, found = (ROOT/name).read_text(), set()
+    for number, node in enumerate(ast.walk(ast.parse(source))):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            tree = ast.parse(source)
+            list(ast.walk(tree))[number].body.insert(0, ast.Pass())
+            if surface(ast.unparse(tree))[0] == surface(source)[0]:
+                found.add(node.name)
+    assert found == open_functions
 
 
 def test_words_about_the_environment_are_not_reads_of_it():

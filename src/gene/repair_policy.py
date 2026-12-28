@@ -15,8 +15,10 @@ REVIEWERS = {(REVIEW_MODEL, REVIEW_EFFORT)}
 PROTECTED = {'__init__', 'cog_check', 'interaction_check', 'authorized', 'eligible', 'api',
              'actor', 'health', 'before_health', 'red_delete_data_for_user', 'forgetme',
              'music_command', 'cog_load', 'cog_unload', 'is_private', 'key',
-             # runtime_controls.py: who may run which command. runtime_audio.py: addresses and the service token.
-             'execute', 'run', 'catalog', 'youtube_id', 'prepare', 'install_audio_preparation'}
+             # runtime_controls.py: who may run which command, and what of its answer counts as confirmed.
+             'execute', 'run', 'catalog', 'ControlContext', 'CapturedMessage',
+             # runtime_audio.py: addresses, the service token and what counts as prepared.
+             'youtube_id', 'prepare', 'install_audio_preparation'}
 ENVIRONMENT = re.compile(r'\b(?:environb?|getenvb?)\b|/proc/')
 
 
@@ -64,7 +66,7 @@ def surface(source):
     definitions = [(n.name, ast.dump(n.args), [ast.dump(d) for d in n.decorator_list])
                    for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
     protected = [ast.dump(n) for n in ast.walk(tree)
-                 if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name in PROTECTED]
+                 if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and n.name in PROTECTED]
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name not in PROTECTED:
             node.body = [ast.Pass()]

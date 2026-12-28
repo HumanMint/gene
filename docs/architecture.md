@@ -53,16 +53,16 @@ When Fri runs a Gene command for a member, Red executes it in
 
 Fri never controls Red directly, and Discord messages never grant approval.
 
-## Legacy standalone controller and paused self-maintenance worker (`src/gene/`)
+## Legacy standalone controller (`src/gene/`)
 
 Before `v1.1.0`, Gene held all state in a separate controller container (FastAPI +
 SQLite) and Fri called it over HTTP. That code, `src/gene/api.py`, `store.py`,
-`worker.py`, `repair_*.py` and the `fri_*.py` modules, stays in this
-repository for local development ([quickstart](quickstart.md)) and as the base
-for re-activating self-maintenance (see the [roadmap](roadmap.md)). The release script no
-longer releases or rolls back a host in that mode.
+`repair_store.py` and the `fri_*.py` modules, stays in this
+repository for local development ([quickstart](quickstart.md)) and tests. The release script no
+longer releases or rolls back a host in that mode. The [coding worker](#coding-worker) doesn't work
+with this controller: it lacks two of the routes the worker needs.
 
-The worker's unit, and the one of the removed deployer, stay masked and paused on the
+The units of the earlier worker and the removed deployer stay masked on the
 host; the batch script refuses to run unless both are masked and
 inactive.
 
@@ -73,7 +73,7 @@ In standalone mode, `src/gene/api.py` builds the FastAPI app. Every route except
 | --- | --- | --- |
 | `GENE_FRI_TOKEN` | Fri | the `gene-fri/1` contract: context, memory, privacy, settings, requests, owner reviews, queued Gene commands |
 | `GENE_RUNTIME_TOKEN` | Gene's Red bot | heartbeats, running the commands Fri queued, status, `forgetme` erasure |
-| `GENE_WORKER_TOKEN` | coding worker | claiming approved feature and repair jobs, heartbeats, results, usage |
+| `GENE_WORKER_TOKEN` | nothing any more | the routes of the earlier coding worker |
 | `GENE_DEPLOY_TOKEN` | nothing any more | the release routes of the removed deployer |
 
 The standalone controller refuses to start unless the four tokens are distinct and at
@@ -84,8 +84,10 @@ days.
 
 In **embedded** mode only `GENE_RUNTIME_TOKEN` crosses the boundary: it sits in Fri's
 private `embedded.env` (`/srv/fri/embedded.env` on the host) for the controller's
-Red-only HTTP surface, and in Red's own environment. The worker and deployer tokens are
-unused: the worker is masked and the deployer is gone.
+Red-only HTTP surface, and in Red's own environment. Once a coding worker is set up, its key is
+the second: `GENE_WORKER_TOKEN` at the worker, `FRI_WORKER_TOKEN` in Fri's own private settings. It
+opens only the worker's six routes. `embedded.env` must not hold it: the release tool refuses a
+name it doesn't know there.
 
 | Area | Modules |
 | --- | --- |
@@ -93,12 +95,30 @@ unused: the worker is masked and the deployer is gone.
 | Fri's routes | `fri_agent_api.py`, `fri_workspace_api.py`, `fri_operation_api.py`, `fri_social_api.py`, `fri_mentions.py` |
 | Fri's stores | `fri_*_store.py`, `fri_memory*.py`, `fri_context.py`, `fri_conversation.py`, `fri_pending.py`, `fri_research.py` |
 | Gene commands Fri can run | `control_api.py`, `gene_controls.py`, `runtime_controls.py` |
-| Jobs, reviews, releases | `worker.py`, `repair_*.py`, `reviews.py`, `policy.py`, `fri_release.py`, `maintenance.py` |
+| Coding worker | `worker.py`, `repair_worker.py`, `repair_policy.py`, `policy.py`, `github_app.py`, `client.py` |
+| Jobs, reviews, releases | `repair_api.py`, `repair_store.py`, `reviews.py`, `fri_release.py`, `maintenance.py` |
 | Red integration and audio | `runtime.py`, `runtime_controls.py`, `runtime_audio.py`, `audio_resolver.py`, `audio_relay_server.py` |
 
 `fri_workspace_api.py` and the workspace stores serve the standalone controller only; Fri
 serves saved work from its own controller. New companion behaviour belongs in the Fri
 repository.
+
+## Coding worker
+
+`src/gene/worker.py` takes one job at a time from Fri's controller and turns it into a pull
+request on this repository. It isn't set up yet; it needs its own user and service, apart from the
+bots. An attempt at a fault in an existing feature may start by itself while the owner's coding
+switch is on, two a day at most. A feature starts only after the owner's tap.
+
+- It may change only `cogs/`, `tests/features/` and `docs/features/`, and the bodies of existing,
+  unprotected functions in `src/gene/runtime_controls.py` and `src/gene/runtime_audio.py`; an attempt
+  that started by itself only such bodies, there or in `cogs/`, and its one new test.
+- Its agents have no shell and no web access. Tests and lint run in containers without network or
+  credentials.
+- It can't merge, release or approve. The owner approves the exact commit, and only a maintainer
+  release puts it live.
+
+The steps are in [operations](operations.md#fixes-and-features-by-the-coding-worker).
 
 ## The contract with Fri
 
@@ -122,13 +142,9 @@ that exact Gene commit.
   `ops/maintainer/batch-release.sh` ([its guide](../ops/maintainer/batch-release.md)),
   inside the `[03:30, 07:30)` America/Los_Angeles maintenance window. It needs a
   host whose controller runs inside Fri.
-- **Feature requests and automatic repairs** belong to the standalone worker, masked in
-  `v1.1.0`. When active, a member's request is stored, the owner
-  approves it, and the worker implements it in an isolated container. Feature jobs may
-  change only `cogs/`, `tests/features/` and `docs/features/`. The owner approves the
-  exact commit; only a maintainer release puts it live. Automatic repairs within existing
-  features follow a stricter policy: a proven failing regression test, independent
-  reviews and rollback protection.
+- **Fixes and features.** Fri's controller queues the work, the [coding worker](#coding-worker)
+  prepares a pull request, and the owner decides about its exact commit. Without a worker a
+  maintainer builds what the owner approved.
 
 Discord messages, imported history and reactions are untrusted evidence; they never grant
 approval. The [operator runbook](operations.md) covers production.

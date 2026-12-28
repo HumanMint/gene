@@ -5,7 +5,7 @@ Gene is the Discord bot and maintainer tooling behind
 `v1.1.0` it has three parts:
 
 - **Red cogs** (`cogs/`): Gene's own bot on upstream
-  [Red-DiscordBot](https://github.com/Cog-Creators/Red-DiscordBot) 3.5.24, with music
+  [Red-DiscordBot](https://github.com/Cog-Creators/Red-DiscordBot) 3.5.26, with music
   through Lavalink, meme highlights and the `/gene menu` panel. Red itself isn't forked.
   `src/gene/runtime*.py` connects it to Fri's controller.
 - **Maintainer release tooling** (`ops/`, `src/gene/fri_release.py`): the batch release

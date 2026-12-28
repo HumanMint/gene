@@ -15,7 +15,7 @@ built as two repositories. This page describes the `v1.1.0` layout, the embedded
 - **Gene** (this repository) is Gene's own Discord bot and the maintainer tooling:
   1. **Gene on Red**: the cogs (`cogs/gene/`, `cogs/numbers/`) and the Red integration
      (`src/gene/runtime.py`, `runtime_controls.py`, `runtime_audio.py`), on upstream
-     [Red-DiscordBot](https://github.com/Cog-Creators/Red-DiscordBot) 3.5.24 (unforked):
+     [Red-DiscordBot](https://github.com/Cog-Creators/Red-DiscordBot) 3.5.26 (unforked):
      music through Lavalink, meme highlights, the `/gene menu` panel and `gene forgetme
      true`. Red reaches Fri's embedded controller through `GENE_CONTROLLER_URL`.
   2. **Maintainer tooling**: `ops/maintainer/batch-release.sh` (batch release and

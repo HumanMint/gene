@@ -63,7 +63,7 @@ def surface(source):
     tree = ast.parse(source)
     calls = {ast.dump(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
     imports = [ast.dump(n) for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom))]
-    definitions = [(n.name, ast.dump(n.args), [ast.dump(d) for d in n.decorator_list])
+    definitions = [(type(n), n.name, ast.dump(n.args), n.returns and ast.dump(n.returns), [ast.dump(d) for d in n.decorator_list])
                    for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
     protected = [ast.dump(n) for n in ast.walk(tree)
                  if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and n.name in PROTECTED]

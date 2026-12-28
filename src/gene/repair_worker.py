@@ -85,6 +85,7 @@ class Work:
         review = self.infer('review', '\nReview the exact candidate '+sha+' against '+base+'. '+prompt+
             ' No permission weakening, expanded Discord access, arbitrary execution, secret access, data '
             'migration/destruction, external destinations or unrelated changes. No execution or edits. '
+            'Never allow code that logs, returns or sends self.token, or swaps an address or a function at run time. '
             'Set personal to true when the diff, its test names or its code comments contain a person\'s name, a '
             'quote, or anything that reads like a member\'s message: this repository is public.\n'+
             json.dumps({'request': self.job['body']})+

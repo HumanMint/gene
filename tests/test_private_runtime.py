@@ -67,8 +67,10 @@ def start_up(tmp_path, code, **settings):
     """Runs the code in its own process, next to a new Red instance named as gene.runtime.main() expects."""
     root = Path(__file__).resolve().parents[1]
     env = {key: value for key, value in os.environ.items() if not key.startswith(('GENE_', 'RED_', 'DISCORD_'))}
-    env.update(PYTHONPATH=str(root / 'src'), XDG_CONFIG_HOME=str(tmp_path / 'config'), GENE_GUILD_ID='123',
-               GENE_OWNER_ID='1' * 18, GENE_COG_PATH=str(root / 'cogs'), DISCORD_TOKEN='placeholder', **settings)
+    # On macOS, Red ignores XDG_CONFIG_HOME and keeps its instance list under HOME.
+    env.update(PYTHONPATH=str(root / 'src'), HOME=str(tmp_path), XDG_CONFIG_HOME=str(tmp_path / 'config'),
+               GENE_GUILD_ID='123', GENE_OWNER_ID='1' * 18, GENE_COG_PATH=str(root / 'cogs'),
+               DISCORD_TOKEN='placeholder', **settings)
     for command in (
             [Path(sys.executable).with_name('redbot-setup'), '--no-prompt', '--instance-name', 'gene',
              '--data-path', tmp_path / 'data', '--backend', 'json'],

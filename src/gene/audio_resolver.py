@@ -1,4 +1,4 @@
-"""Hostinger audio preparation and a download-only, private home relay."""
+"""Audio preparation on the bot's host, with a private download-only relay as backup."""
 
 from __future__ import annotations
 
@@ -8,12 +8,14 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import logging
 import os
 import re
 import shutil
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -23,8 +25,9 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from gene.audio_cache import MEDIA_EXTENSIONS, VIDEO_ID, MediaCache
+from gene.audio_cache import MEDIA_EXTENSIONS, VIDEO_ID, MediaCache, checked
 
+LOG = logging.getLogger('gene.audio.resolver')
 YOUTUBE_HOSTS = {'youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be'}
 # A refusal crosses the relay, host and runtime only as one of these fixed codes in this
 # header. Upstream text, stream URLs and extractor traces never travel with it.
@@ -32,10 +35,35 @@ REFUSAL_HEADER = 'X-Gene-Refusal'
 REFUSALS = {'too_long': 'Use a public track no longer than 30 minutes.',
             'too_large': 'This track exceeds the 64 MiB audio limit.',
             'unsupported': 'This source currently supports ordinary public YouTube tracks.'}
+# With a relay: seconds for the local tries and for the whole answer. Red waits 95 s, the audio node 60 s.
+LIMITS = {'fast': 10, 'download': (30, 90), 'load': (15, 55)}
+# YouTube's words as yt-dlp passes them on. Those that block this host are looked for first.
+BLOCKED = re.compile('not a bot|captcha|rate-limited|available, try again later|too many requests|http error 429|being blocked', re.I)
+RULED_OUT = re.compile('(?is)^(?!.*in your country).*(private video|is private|(been|was) removed|members.only|channel.s '
+                       'members|join this channel|account.*terminated|age.restricted|confirm your age)')
 
 
 def refusal(reason: str) -> HTTPException:
     return HTTPException(422, REFUSALS[reason], headers={REFUSAL_HEADER: reason})
+
+
+def local_pause(exc) -> int:
+    """Seconds without local tries after this failure. Raises instead when the song itself is refused."""
+    if isinstance(exc, HTTPException) and not exc.__cause__:
+        if exc.status_code == 429:
+            return 0  # This resolver is busy.
+        raise exc
+    error = exc.__cause__ or exc
+    error = (getattr(error, 'exc_info', None) or (None, None))[1] or error
+    text = str(getattr(error, 'orig_msg', error))
+    if BLOCKED.search(text):
+        return 1800
+    # yt-dlp marks what YouTube answered about the song as expected; its own format error is not that.
+    if not getattr(error, 'expected', False) or text.startswith('Requested format'):
+        return 120
+    if RULED_OUT.search(text):
+        raise refusal('unsupported')
+    return 0
 
 
 def canonical_query(value: str) -> tuple[str, bool]:
@@ -69,10 +97,15 @@ def public_stream(url: str) -> bool:
 
 
 class QuietLogger:
+    blocked = False  # Whether yt-dlp warned of a block during this try. Its text is never kept.
+
     def debug(self, message):
         pass
 
-    warning = error = debug
+    error = debug
+
+    def warning(self, message):
+        self.blocked = self.blocked or bool(BLOCKED.search(message))
 
 
 class Query(BaseModel):
@@ -81,7 +114,7 @@ class Query(BaseModel):
 
 def create_app(token: str | None = None, extractor=None, *, cache_dir=None, downloader=None,
                relay_url=None, relay_token=None, relay_only=False, allowed_peer=None,
-               transport=None, cache_options=None):
+               transport=None, cache_options=None, limits=LIMITS):
     token = token or os.environ.get('GENE_RESOLVER_TOKEN', '')
     if len(token) < 32:
         raise ValueError('Configure a private resolver token before starting')
@@ -97,7 +130,9 @@ def create_app(token: str | None = None, extractor=None, *, cache_dir=None, down
     cache = None if relay_only else MediaCache(folder, **(cache_options or {}))
     transfer_slot = threading.BoundedSemaphore(1)
     slots = threading.BoundedSemaphore(2)
-    metadata = {}
+    # One local download at a time, a dropped one included: two Deno runs do not fit in the memory limit.
+    downloads, calls = ThreadPoolExecutor(1), ThreadPoolExecutor(8)
+    paused_until = 0.0
     if relay_only:
         # A restarted relay has no live transfers; remove only its own abandoned directories.
         for old in folder.glob('download-*'):
@@ -129,7 +164,7 @@ def create_app(token: str | None = None, extractor=None, *, cache_dir=None, down
             return await call_next(request)
 
     def remote(route, identifier):
-        with httpx.Client(timeout=90, transport=transport, trust_env=False,
+        with httpx.Client(timeout=httpx.Timeout(90, connect=5), transport=transport, trust_env=False,
                           follow_redirects=False) as client:
             response = client.post(relay_url + route, json={'identifier': identifier},
                                    headers={'Authorization': 'Bearer ' + relay_token})
@@ -138,7 +173,7 @@ def create_app(token: str | None = None, extractor=None, *, cache_dir=None, down
 
     def receive(identifier, destination, maximum):
         digest, size = hashlib.sha256(), 0
-        with httpx.Client(timeout=90, transport=transport, trust_env=False,
+        with httpx.Client(timeout=httpx.Timeout(90, connect=5), transport=transport, trust_env=False,
                           follow_redirects=False) as client:
             with client.stream('POST', relay_url + '/transfer', json={'identifier': identifier},
                                headers={'Authorization': 'Bearer ' + relay_token}) as response:
@@ -159,7 +194,7 @@ def create_app(token: str | None = None, extractor=None, *, cache_dir=None, down
                 path = destination / ('audio' + extension)
                 started = time.monotonic()
                 with path.open('xb') as output:
-                    for chunk in response.iter_bytes(256 * 1024):
+                    for chunk in response.iter_bytes():
                         size += len(chunk)
                         if size > expected_size or time.monotonic() - started > 90:
                             raise ValueError('Audio transfer exceeded its limit')
@@ -169,8 +204,38 @@ def create_app(token: str | None = None, extractor=None, *, cache_dir=None, down
                     os.fsync(output.fileno())
                 if size != expected_size or not hmac.compare_digest(digest.hexdigest(), expected_hash):
                     raise ValueError('Incomplete audio transfer')
-                metadata[identifier] = row
-                return path
+                return path, row
+
+    def here_first(kind, here, relay, started):
+        """Try on this host, then ask the backup relay, all within the request's limits: (way, answer)."""
+        nonlocal paused_until
+        limit, total = limits[kind]
+        # Without Deno a song is here in about 2 s, but some are refused; those get the slower way.
+        ways = ([('fast', calls, limits['fast']), ('deno', downloads, limit)] if kind == 'download'
+                else [('lookup', calls, limit)])
+        local_end = time.monotonic() + limit
+        def within(pool, seconds, work, *args):
+            seconds = min(seconds, started + total - time.monotonic())
+            if seconds <= 0:
+                raise TimeoutError  # Starts nothing: an unread transfer would keep the relay busy.
+            # yt-dlp cannot be interrupted: a dropped call ends by itself and nobody reads its result.
+            call = pool.submit(work, *args)
+            try:
+                return call.result(seconds)
+            finally:
+                call.cancel()
+
+        for way, pool, seconds in ways:
+            if paused_until <= time.monotonic() < started + total:
+                logger = QuietLogger()
+                try:
+                    return way, within(pool, min(seconds, local_end - time.monotonic()), here, way, logger)
+                except Exception as exc:
+                    # yt-dlp may only warn of HTTP 429 and then fail with words that don't say so.
+                    pause = max(local_pause(exc), 1800 * logger.blocked)
+                    if way != 'fast' or pause > 120:  # Only a block ends the local tries after the fast one.
+                        paused_until = max(paused_until, time.monotonic() + pause)
+        return 'relay', within(calls, total, relay)
 
     def download(result, folder, max_bytes):
         if downloader:
@@ -194,13 +259,14 @@ def create_app(token: str | None = None, extractor=None, *, cache_dir=None, down
         if not hmac.compare_digest(authorization, 'Bearer ' + token):
             raise HTTPException(401, 'Invalid resolver credentials')
 
-    def extract(identifier, *, flat):
-        options = {'quiet': True, 'no_warnings': True, 'logger': QuietLogger(),
+    def extract(identifier, *, flat, fast=False, logger=None):
+        options = {'quiet': True, 'no_warnings': True, 'logger': logger or QuietLogger(),
                    'skip_download': True, 'noplaylist': not flat, 'playlistend': 100,
                    'extract_flat': 'in_playlist' if flat else False,
-                   'format': 'bestaudio/best', 'socket_timeout': 20, 'retries': 1,
+                   'format': 'bestaudio' if fast else 'bestaudio/best', 'socket_timeout': 20, 'retries': 1,
                    'extractor_retries': 1, 'cachedir': False,
-                   'js_runtimes': {'deno': {'path': os.getenv('GENE_DENO_PATH', '/opt/homebrew/bin/deno')}}}
+                   # Lookups on the bot's host and the fast way do without Deno.
+                   'js_runtimes': {} if fast or flat and relay_url else {'deno': {'path': os.getenv('GENE_DENO_PATH', '/opt/homebrew/bin/deno')}}}
         if not slots.acquire(blocking=False):
             raise HTTPException(429, 'Audio extraction is busy. Try again in a moment.')
         try:
@@ -209,9 +275,9 @@ def create_app(token: str | None = None, extractor=None, *, cache_dir=None, down
             from yt_dlp import YoutubeDL
             with YoutubeDL(options) as client:
                 return client.extract_info(identifier, download=False)
-        except Exception:
+        except Exception as exc:
             # Do not echo extractor traces, temporary stream URLs or authentication details.
-            raise HTTPException(502, 'This public track could not be loaded. Try another track.') from None
+            raise HTTPException(502, 'This public track could not be loaded. Try another track.') from exc
         finally:
             slots.release()
 
@@ -221,6 +287,7 @@ def create_app(token: str | None = None, extractor=None, *, cache_dir=None, down
 
     @app.post('/load', dependencies=[Depends(authenticate)])
     def load(body: Query):
+        started = time.monotonic()
         try:
             identifier, search = canonical_query(body.identifier)
         except ValueError as exc:
@@ -230,28 +297,35 @@ def create_app(token: str | None = None, extractor=None, *, cache_dir=None, down
             saved = cache.metadata(video)
             if saved:
                 return {'tracks': [saved], 'search': False, 'playlist': False, 'name': 'YouTube'}
-        if relay_url:
-            try:
-                return remote('/load', body.identifier)
-            except Exception:
-                raise HTTPException(502, 'The home download relay is unavailable. Cached tracks still work.') from None
-        result = extract(identifier, flat=True)
-        rows = result.get('entries') if result.get('_type') in ('playlist', 'multi_video') else [result]
-        tracks = []
-        for row in rows or []:
-            if not row or not VIDEO_ID.fullmatch(row.get('id', '')):
-                continue
-            tracks.append({'identifier': row['id'], 'title': row.get('title') or 'YouTube track',
-                           'author': row.get('uploader') or row.get('channel') or 'YouTube',
-                           'length': int((row.get('duration') or 0) * 1000),
-                           'uri': 'https://www.youtube.com/watch?v=' + row['id']})
-        return {'tracks': tracks, 'search': search, 'playlist': 'entries' in result,
-                'name': result.get('title') or 'YouTube'}
+        def lookup(way=None, logger=None):
+            result = extract(identifier, flat=True, logger=logger)
+            rows = result.get('entries') if result.get('_type') in ('playlist', 'multi_video') else [result]
+            tracks = []
+            for row in rows or []:
+                if not row or not VIDEO_ID.fullmatch(row.get('id', '')):
+                    continue
+                tracks.append({'identifier': row['id'], 'title': row.get('title') or 'YouTube track',
+                               'author': row.get('uploader') or row.get('channel') or 'YouTube',
+                               'length': int((row.get('duration') or 0) * 1000),
+                               'uri': 'https://www.youtube.com/watch?v=' + row['id']})
+            return {'tracks': tracks, 'search': search, 'playlist': 'entries' in result,
+                    'name': result.get('title') or 'YouTube'}
+        try:
+            if relay_url:
+                return here_first('load', lookup, lambda: remote('/load', body.identifier), started)[1]
+        except HTTPException:
+            raise
+        except Exception:
+            raise HTTPException(502, 'The home download relay is unavailable. Cached tracks still work.') from None
+        return lookup()
 
-    def prepare(identifier, folder, max_bytes):
+    def prepare(identifier, folder, max_bytes, fast=False, logger=None):
         for attempt in range(2):
-            result = extract('https://www.youtube.com/watch?v=' + identifier, flat=False)
+            result = extract('https://www.youtube.com/watch?v=' + identifier, flat=False, fast=fast, logger=logger)
             duration = result.get('duration') or 0
+            if fast and not (result.get('is_live') or public_stream(result.get('url', ''))
+                             and result.get('protocol') == 'https' and duration > 0):
+                raise ValueError('No usable stream without Deno')
             if result.get('is_live') or not public_stream(result.get('url', '')):
                 raise refusal('unsupported')
             if duration > 1800:
@@ -260,17 +334,20 @@ def create_app(token: str | None = None, extractor=None, *, cache_dir=None, down
                 raise refusal('unsupported')
             if (result.get('filesize') or 0) > max_bytes:
                 raise refusal('too_large')
+            if relay_url and (result.get('id') != identifier or not folder.is_dir()):
+                raise ValueError('Another video, or this try was dropped')
             try:
                 path = download(result, folder, max_bytes)
-                metadata[identifier] = {'identifier': identifier, 'title': (result.get('title') or 'YouTube track')[:300],
+                if relay_url and path.exists() and path.stat().st_size != (result.get('filesize') or path.stat().st_size):
+                    raise ValueError('Incomplete download')
+                return path, {'identifier': identifier, 'title': (result.get('title') or 'YouTube track')[:300],
                     'author': (result.get('uploader') or result.get('channel') or 'YouTube')[:300],
                     'length': int(result['duration'] * 1000),
                     'uri': 'https://www.youtube.com/watch?v=' + identifier}
-                return path
             except (ValueError, HTTPException):
                 raise
             except Exception:
-                if attempt:
+                if attempt or fast:
                     raise
                 # Refresh a rejected/expired stream URL and discard its partial transfer.
                 for path in folder.iterdir():
@@ -299,14 +376,10 @@ def create_app(token: str | None = None, extractor=None, *, cache_dir=None, down
             raise HTTPException(429, 'The home downloader is busy. Try again shortly.')
         temporary = tempfile.TemporaryDirectory(prefix='download-', dir=folder)
         try:
-            path = prepare(body.identifier, Path(temporary.name), 64 * 1024 * 1024)
-            if path.is_symlink() or path.resolve().parent != Path(temporary.name).resolve():
-                raise ValueError('Invalid download')
-            if path.suffix not in MEDIA_EXTENSIONS or not 0 < path.stat().st_size <= 64 * 1024 * 1024:
-                raise ValueError('Unsupported audio file')
+            path, row = prepare(body.identifier, Path(temporary.name), 64 * 1024 * 1024)
+            checked(path, Path(temporary.name), 64 * 1024 * 1024)
             with path.open('rb') as source:
                 digest = hashlib.file_digest(source, 'sha256').hexdigest()
-            row = metadata.pop(body.identifier)
             response = TransferResponse(path, media_type='application/octet-stream', headers={
                 'X-Gene-Extension': path.suffix, 'X-Gene-SHA256': digest,
                 'X-Gene-Metadata': base64.b64encode(json.dumps(row).encode()).decode()})
@@ -315,32 +388,43 @@ def create_app(token: str | None = None, extractor=None, *, cache_dir=None, down
         except Exception as exc:
             temporary.cleanup()
             transfer_slot.release()
-            metadata.pop(body.identifier, None)
             if isinstance(exc, HTTPException):
                 raise
             raise HTTPException(502, 'This track could not be downloaded.') from None
 
     def prepared(body: Query, *, ttl=7200):
+        started, rows = time.monotonic(), []
         if not cache:
-            raise HTTPException(404, 'Playback runs on Hostinger')
+            raise HTTPException(404, "Playback runs on the bot's host")
         if not VIDEO_ID.fullmatch(body.identifier):
             raise HTTPException(400, 'A video ID is required')
         def obtain(folder, maximum):
+            def here(way, logger):
+                own = folder / way  # Apart from the next way's file, which may follow while this try still runs.
+                own.mkdir()
+                path, row = prepare(body.identifier, own, maximum, way == 'fast', logger)
+                return checked(path, own, maximum), row
             if relay_url:
-                return receive(body.identifier, folder, maximum)
-            return prepare(body.identifier, folder, maximum)
+                way, (path, row) = here_first('download', here, lambda: receive(body.identifier, folder, maximum), started)
+                path = path.replace(folder / path.name)
+                LOG.warning('Song fetched: %s', way)  # The level that uvicorn's settings in main() let through.
+            else:
+                path, row = prepare(body.identifier, folder, maximum)
+            rows.append(row)
+            return path
         try:
-            with cache.lock:
+            if not cache.lock.acquire(timeout=limits['download'][1] if relay_url else -1):
+                raise TimeoutError
+            try:
                 path = cache.get(body.identifier, obtain)
-                row = metadata.pop(body.identifier, None)
-                if row:
-                    cache.save_metadata(body.identifier, row)
+                if rows:
+                    cache.save_metadata(body.identifier, rows[0])
                 lease = cache.pin(body.identifier, ttl=ttl)
+            finally:
+                cache.lock.release()
         except HTTPException:
-            metadata.pop(body.identifier, None)
             raise
         except Exception:
-            metadata.pop(body.identifier, None)
             raise HTTPException(502, 'This track could not be prepared. Try again or choose another track.') from None
         return {'path': str(path), 'lease': lease}
 
@@ -351,7 +435,7 @@ def create_app(token: str | None = None, extractor=None, *, cache_dir=None, down
     @app.post('/prepare', dependencies=[Depends(authenticate)])
     def prepare_selected(body: Query):
         # A short durable pin spans transport handoff. The source then takes its own
-        # playback lease. Orphaned handoffs expire without periodic work on the Mac.
+        # playback lease. Orphaned handoffs expire without periodic work.
         prepared(body, ttl=180)
         return {'ready': True}
 

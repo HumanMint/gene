@@ -105,9 +105,9 @@ model access on the Fri side. Installing on a server is [host installation](docs
 - Not set up yet: a coding worker that tries to fix a fault in an existing feature by itself and
   builds a feature after the owner's tap. Nothing it makes goes live without the owner's yes to the
   exact commit.
-- Optional audio services and an optional download relay. The relay only downloads and
-  transfers files, then deletes its temporary copies; playback and the bounded media
-  cache stay on the bot host.
+- Optional audio services that search and download on the bot host, with an optional download
+  relay as backup. The relay only downloads and transfers files when the host's own try fails,
+  then deletes its temporary copies; playback and the bounded media cache stay on the bot host.
 
 ## Repository layout
 

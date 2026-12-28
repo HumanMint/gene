@@ -22,7 +22,8 @@ built as two repositories. This page describes the `v1.1.0` layout, the embedded
      rollback), `src/gene/fri_release.py` and `src/gene/maintenance.py`, plus the
      Compose overrides below.
   3. **Optional audio services**: `ops/Dockerfile.audio`, `ops/audio-compose.yml`,
-     `audio-plugin/`, `src/gene/audio_resolver.py`, `src/gene/audio_relay_server.py`.
+     `audio-plugin/`, `src/gene/audio_resolver.py`, `src/gene/audio_relay_server.py`. The resolver
+     downloads on the bot host first and asks an optional backup relay when that fails.
 
 Two Compose overrides in this repository wire the embedded topology:
 

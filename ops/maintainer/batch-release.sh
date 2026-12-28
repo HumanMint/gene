@@ -189,24 +189,25 @@ print('release settings recorded', dict(db.execute(keys)))
 PY
 }
 
-coding_hold() {  # hold|free: put this batch's name in release_hold, which makes coding wait, or empty it where it is still this batch's
+coding_hold() {  # hold|take|free: put this batch's name in release_hold, which makes coding wait (take: over another batch's), or empty its own
   # The owner's own switch, paused, is never read or written. A Fri that doesn't know the row ignores it.
   db_py "$1" "${STAGE##*/}" <<'PY' || die "could not change release_hold ($1)"
 import sqlite3, sys, time
-hold, name = sys.argv[1] == 'hold', sys.argv[2]
+way, name = sys.argv[1:3]
 db = sqlite3.connect('/data/gene.sqlite3', timeout=30, isolation_level=None)
 db.execute('BEGIN IMMEDIATE')
 held = (db.execute("SELECT value FROM settings WHERE key='release_hold'").fetchone() or [''])[0]
-if hold and held not in ('', name):
+if way == 'hold' and held not in ('', name):
     raise SystemExit('coding is held by another batch: '+held)
-if (held == name) == hold:
+if (held == name) == (way != 'free'):
     print('release_hold unchanged:', held or 'empty')
     sys.exit(0)
-db.execute("INSERT INTO settings VALUES ('release_hold', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (name if hold else '',))
+action, value, detail = ('coding_freed', '', '') if way == 'free' else ('coding_held', name, held and 'taken over from '+held)
+db.execute("INSERT INTO settings VALUES ('release_hold', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (value,))
 db.execute('INSERT INTO audit(at,actor,action,target,detail) VALUES (?,?,?,?,?)',
-           (time.time(), 'maintainer:claude', 'coding_held' if hold else 'coding_freed', name, ''))
+           (time.time(), 'maintainer:claude', action, name, detail))
 db.execute('COMMIT')
-print('coding waits for' if hold else 'coding freed by', name)
+print(action, name, detail)
 PY
 }
 
@@ -1001,17 +1002,15 @@ state_value() {  # dotted.key of a fresh state read; use it in an assignment, so
   jget <(echo "$snapshot") "$1"
 }
 
-no_other_hold() {  # Refuse on another batch's hold before anything is journaled; coding_hold checks again in its transaction.
-  local held
-  held=$(state_value settings.release_hold)
-  [[ -z $held || $held == "${STAGE##*/}" ]] || die "coding is held by another batch, $held; close that one first (its resume-old)"
-}
-
-fence() {  # Hold new coding work, let current work finish, and make sure the worker and deployer are stopped.
-  local busy waited=0
-  no_other_hold
+fence() {  # [take]: hold new coding work, let current work finish, and make sure the worker and deployer are stopped.
+  local held busy waited=0
+  if [[ ${1:-} != take ]]; then  # Forward phases refuse before they journal or hold anything. A rollback takes the hold over.
+    held=$(state_value settings.release_hold)
+    [[ -z $held || $held == "${STAGE##*/}" ]] || die "coding is held by another batch, $held; close that one first (its resume-old)"
+    verify old any-work  # A batch whose old pair is no longer live could never free its hold.
+  fi
   mark intent:pause
-  coding_hold hold
+  coding_hold "${1:-hold}"
   while true; do
     busy=$(state_value busy_jobs)
     [[ $busy == 0 && ! -e $ROOT/deploy-result.json ]] && break
@@ -1351,11 +1350,10 @@ rollback_gene() {
   repair_sidecars
   log 'rollback: check that live state is built from the recorded releases'
   pair_check || exit 1
-  no_other_hold  # Once journaled, this rollback would keep that batch from closing.
   # From here the forward phases refuse: a half-done rollback is finished by repeating rollback-gene.
   mark intent:rollback
   log 'rollback: fence development'
-  fence
+  fence take
   lock_fri
   # The fence can wait for work that finishes a deployment, so check again with nothing left running.
   log 'rollback: check again with development fenced and Fri releases locked out'
@@ -1555,7 +1553,8 @@ resume() {
   if has resumed; then
     verify new any-work
     w5_masked || die 'development units must be masked and inactive'
-    coding_hold free  # A rollback refused after its fence holds coding again.
+    coding_hold free  # A rollback refused after its fence holds coding again, and left its intent:pause last.
+    [[ $(tail -n 1 "$JOURNAL") == resumed ]] || mark resumed
     log 'already resumed'
     return
   fi
@@ -1627,7 +1626,7 @@ rollback_fri() {
   need fri_backup; check_manifest
   fri_pair_check
   gene_unmoved || die 'nothing was changed'
-  fence
+  fence take
   lock_fri
   fri_pair_check  # Either can be changed by hand while the fence waits.
   gene_unmoved || die 'nothing was changed but the fence'

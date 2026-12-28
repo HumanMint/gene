@@ -1,16 +1,16 @@
 # shellcheck shell=bash
 # A batch stops during its drain and nobody closes it. The next day another batch can't drain: it names the one that holds
-# coding and leaves no trace. Once resume-old has closed that one, it goes on. A drained batch holds up the live release's
-# rollback the same way, before the rollback journals anything, so that both can still finish.
+# coding and leaves no trace. Once resume-old has closed that one, it goes on. Then the live release turns unhealthy while a
+# third batch has drained, which now can't close: the rollback takes the hold over, and the third batch stays refused.
 export MOCK_OLD_F=F
 . "$(dirname "$0")/common.sh"
 newer=$G live_fri=$F
 at_batch() { G=$1 F=$2 ST=$BATCH_ROOT/staging/batch-$1-$2; JOURNAL=$ST/journal; }
-held_up() {  # phase holder: it refuses, names the holder and journals nothing
+refused() {  # phase text hold: it refuses, says why and leaves its journal and the hold
   local before; before=$(cat "$JOURNAL")
-  run 1 "$1" 1; output_has "coding is held by another batch, batch-$2"
+  run 1 "$1" 1; output_has "$2"
   [[ $(cat "$JOURNAL") == "$before" ]] || fail "the refused $1 changed its journal"
-  hold_is "batch-$2"
+  hold_is "$3"
 }
 at_batch "$(git -C "$REPO" rev-parse HEAD~1)" "$live_fri"; stopped=$G
 run 0 baseline 0; upload; run 0 stage 0; run 0 rehearse 0
@@ -20,7 +20,7 @@ job_fails job-t
 next_day
 at_batch "$newer" "$live_fri"
 run 0 baseline 0; upload; run 0 stage 0; run 0 rehearse 0
-held_up drain "$stopped-$live_fri"
+refused drain "coding is held by another batch, batch-$stopped-$live_fri" "batch-$stopped-$live_fri"
 at_batch "$stopped" "$live_fri"
 run 0 resume-old 1
 journal_has resumed_old; hold_is ''
@@ -32,8 +32,17 @@ at_batch "$stopped" "$live_fri"; run 0 cleanup 0
 next_fri=1111111111111111111111111111111111111111
 at_batch "$newer" "$next_fri"; run 0 baseline 0; OLD_G=$newer upload
 for phase in stage rehearse drain; do run 0 "$phase" 0; done
-at_batch "$newer" "$live_fri"; held_up rollback-gene "$newer-$next_fri"
-at_batch "$newer" "$next_fri"; run 0 resume-old 0; hold_is ''
-at_batch "$newer" "$live_fri"; run 0 rollback-gene 0; hold_is "${ST##*/}"; run 0 resume-old 0
+third=${ST##*/}
+sed -i 's/"guild_connected": true/"guild_connected": false/' "$BATCH_ROOT/data/red/gene-health.json"
+refused resume-old 'old release is not consistent: gene_health' "$third"
+at_batch "$newer" "$live_fri"; live=${ST##*/}
+run 0 rollback-gene 0; output_has "coding_held $live taken over from $third"; hold_is "$live"
+[[ $(as_owner "$GENE_PY" -c 'import sqlite3, sys
+print(sqlite3.connect(sys.argv[1]).execute("SELECT count(*) FROM audit WHERE action=\"coding_held\" AND target=? AND detail=?",
+      (sys.argv[2], "taken over from "+sys.argv[3])).fetchone()[0])' "$BATCH_ROOT/data/controller/gene.sqlite3" "$live" "$third") == 1 ]] ||
+  fail 'no audit row names both batches'
+run 0 resume-old 0; hold_is ''
+at_batch "$newer" "$next_fri"; refused gene 'embedded topology check failed' ''
+at_batch "$newer" "$live_fri"
 expect old; hold_is ''
 finish

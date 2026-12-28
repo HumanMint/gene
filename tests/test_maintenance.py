@@ -521,7 +521,7 @@ db_py() {{ local code; code=$(cat); "{sys.executable}" -c "${{code//\\/data\\//$
         out = subprocess.run(['bash', '-c', shell], capture_output=True, text=True, timeout=60)
         settings = dict(db.execute('SELECT key,value FROM settings'))
         assert (settings.pop('paused'), settings.pop('active_sha')) == (paused, '')
-        return out, settings, db.execute("SELECT actor,action,target FROM audit WHERE actor!='system'").fetchall()
+        return out, settings, db.execute("SELECT actor,action,target,detail FROM audit WHERE actor!='system'").fetchall()
 
 
 @needs_bash4
@@ -529,6 +529,9 @@ db_py() {{ local code; code=$(cat); "{sys.executable}" -c "${{code//\\/data\\//$
     ('hold', None, 'batch-x', 'coding_held'),  # a Fri that doesn't know the setting has no row
     ('hold', '', 'batch-x', 'coding_held'),
     ('hold', 'batch-x', 'batch-x', None),
+    ('take', '', 'batch-x', 'coding_held'),
+    ('take', 'batch-y', 'batch-x', 'coding_held'),  # a rollback takes another batch's over
+    ('take', 'batch-x', 'batch-x', None),
     ('free', 'batch-x', '', 'coding_freed'),
     ('free', 'batch-y', 'batch-y', None),  # another batch's hold stays
     ('free', '', '', None),
@@ -537,7 +540,8 @@ def test_a_batch_changes_only_its_own_hold_and_records_each_change_once(tmp_path
     out, settings, events = coding_hold(tmp_path, direction, held)
     assert out.returncode == 0, out.stderr
     assert settings == {'release_hold': after}
-    assert events == ([('maintainer:claude', action, 'batch-x')] if action else [])
+    detail = 'taken over from batch-y' if direction == 'take' and held == 'batch-y' else ''
+    assert events == ([('maintainer:claude', action, 'batch-x', detail)] if action else [])
 
 
 @needs_bash4

@@ -1,7 +1,8 @@
 # shellcheck shell=bash
 # Fri-only releases whose Fri phase stops and is repeated. Stopped after its backup, before its claim: the repeat finishes,
-# but not once its hold was emptied by hand and another batch has shipped another Fri; then it switches nothing. Stopped
-# after its claim: the repeat finishes.
+# but not once its hold was emptied by hand and another batch has shipped another Fri; then it changes nothing. Stopped
+# after its claim: the repeat finishes. Nor does a batch that shipped drain again, or one prepared earlier drain at all, once
+# another has shipped: neither holds up the next one.
 export MOCK_OLD_G=G
 . "$(dirname "$0")/common.sh"
 batch() { F=$1 ST=$BATCH_ROOT/staging/batch-$G-$1; JOURNAL=$ST/journal; }
@@ -24,11 +25,13 @@ container=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["co
 pins=$(cat "$BATCH_FRI_ROOT/release.env" "$BATCH_FRI_ROOT/release.json")
 batch "$older"; cp "$JOURNAL" "$MOCK/journal"
 run 1 fri 1; output_has 'old release is not consistent'
-[[ $(cat "$JOURNAL") == "$(cat "$MOCK/journal")"$'\nintent:pause' ]] || fail 'the refused repeat journaled more than its hold'
+cmp "$JOURNAL" "$MOCK/journal" || fail 'the refused repeat changed its journal'
+hold_is ''
 [[ $(cat "$BATCH_FRI_ROOT/release.env" "$BATCH_FRI_ROOT/release.json") == "$pins" ]] || fail 'the refused repeat changed the pins'
 host_is "$G" "$newer" "$container"
 
-empty_hold_by_hand
+prepared=3333333333333333333333333333333333333333
+batch "$prepared"; run 0 baseline 0; upload; run 0 stage 0; run 0 rehearse 0
 batch 2222222222222222222222222222222222222222; prep; run 0 gene 0
 mkdir -p "$MOCK/killbin"
 cat > "$MOCK/killbin/tar" <<'X'
@@ -40,4 +43,11 @@ chmod +x "$MOCK/killbin/tar"
 PATH=$MOCK/killbin:$PATH run 137 fri 1
 journal_has intent:embedded_claim; journal_lacks fri_switched
 finishes
+for superseded in "$newer" "$prepared"; do
+  batch "$superseded"; cp "$JOURNAL" "$MOCK/journal"
+  run 1 drain 1; output_has 'old release is not consistent'
+  cmp "$JOURNAL" "$MOCK/journal" || fail 'the refused drain changed its journal'
+  hold_is ''
+done
+batch 4444444444444444444444444444444444444444; prep; hold_is "${ST##*/}"
 finish

@@ -101,8 +101,14 @@ def install_private_runtime():
                 self._gene_controls = ControlRunner(self)
                 self._gene_controls.start()
 
+    async def private_login(self, token, red_login=red_bot.Red.login):
+        if not isinstance(self, PrivateRed):
+            raise RuntimeError("Red did not build Gene's bot class; refusing to log in")
+        await red_login(self, token)
+    red_bot.Red.login = private_login
     red_bot.RedTree = PrivateTree
-    red_main.Red = PrivateRed
+    # Red 3.5.26's start-up takes the bot class from redbot.core.bot.
+    red_bot.Red = red_main.Red = PrivateRed
     return red_main
 
 

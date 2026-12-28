@@ -362,7 +362,7 @@ def resolver(tmp_path, topology):
                               headers={'Authorization': request.headers['Authorization'],
                                        'Content-Type': 'application/json'})
         return httpx.Response(upstream.status_code, headers=upstream.headers, content=upstream.content)
-    return create_resolver(TOKEN, cache_dir=tmp_path / 'host', relay_url='http://100.64.0.1:2335',
+    return create_resolver(TOKEN, Mock(side_effect=RuntimeError('local')), cache_dir=tmp_path / 'host', relay_url='http://100.64.0.1:2335',
                            relay_token=RELAY_TOKEN, transport=httpx.MockTransport(tailscale))
 
 
@@ -453,7 +453,7 @@ def test_host_drops_unknown_relay_refusals_and_relay_text(tmp_path, headers):
     relay_text = 'private relay detail https://rr1.googlevideo.com/audio?signature=secret'
     def tailscale(request):
         return httpx.Response(422, headers=headers, text=relay_text)
-    client = TestClient(create_resolver(TOKEN, cache_dir=tmp_path, relay_url='http://100.64.0.1:2335',
+    client = TestClient(create_resolver(TOKEN, Mock(side_effect=RuntimeError('local')), cache_dir=tmp_path, relay_url='http://100.64.0.1:2335',
                                         relay_token=RELAY_TOKEN, transport=httpx.MockTransport(tailscale)))
     response = client.post('/prepare', headers={'Authorization': 'Bearer ' + TOKEN}, json={'identifier': LONG})
     assert response.status_code == 502 and 'x-gene-refusal' not in response.headers
@@ -464,7 +464,7 @@ def test_host_drops_unknown_relay_refusals_and_relay_text(tmp_path, headers):
 def test_host_relays_a_known_code_with_its_own_text(tmp_path):
     def tailscale(request):
         return httpx.Response(422, headers={'x-gene-refusal': 'too_long'}, text='private relay detail')
-    client = TestClient(create_resolver(TOKEN, cache_dir=tmp_path, relay_url='http://100.64.0.1:2335',
+    client = TestClient(create_resolver(TOKEN, Mock(side_effect=RuntimeError('local')), cache_dir=tmp_path, relay_url='http://100.64.0.1:2335',
                                         relay_token=RELAY_TOKEN, transport=httpx.MockTransport(tailscale)))
     response = client.post('/prepare', headers={'Authorization': 'Bearer ' + TOKEN}, json={'identifier': LONG})
     assert response.status_code == 422 and response.headers['x-gene-refusal'] == 'too_long'

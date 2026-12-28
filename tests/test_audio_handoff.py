@@ -1,12 +1,15 @@
 import asyncio
 import base64
 import hashlib
+import io
 import json
 import os
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from unittest.mock import Mock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -14,7 +17,8 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from gene.audio_cache import MediaCache
-from gene.audio_resolver import Query, canonical_query, create_app, public_stream
+from gene.audio_resolver import LIMITS, Query, canonical_query, create_app, public_stream
+from gene.runtime_audio import FAILED, AudioPreparation
 
 ID = 'aBcDeFgH123'
 SECOND = 'bBcDeFgH123'
@@ -47,10 +51,41 @@ def packet(content=b'complete audio'):
             'x-gene-metadata': base64.b64encode(json.dumps(ROW).encode()).decode()}
 
 
-def host(tmp_path, handler):
-    return TestClient(create_app(TOKEN, cache_dir=tmp_path,
+def host(tmp_path, handler, extraction=None, **kwargs):
+    """The bot's host with a stand-in relay. Without an extractor of its own, every local try fails."""
+    return TestClient(create_app(TOKEN, extraction or Mock(side_effect=RuntimeError('local')), cache_dir=tmp_path,
         relay_url='http://100.64.0.1:2334', relay_token='y' * 40,
-        transport=httpx.MockTransport(handler)))
+        transport=httpx.MockTransport(handler), **kwargs))
+
+
+def stand_in_relay(calls):
+    """A relay that has every song and records what it was asked."""
+    def handler(request):
+        identifier = json.loads(request.content)['identifier']
+        calls.append((request.url.path, identifier))
+        if request.url.path == '/load':
+            return httpx.Response(200, json={'tracks': [{**ROW, 'title': 'From the relay'}], 'search': True,
+                                             'playlist': True, 'name': 'YouTube'})
+        row = {**ROW, 'identifier': identifier, 'title': 'From the relay'}
+        return httpx.Response(200, content=b'relay audio!!!', headers={**packet(b'relay audio!!!'),
+            'x-gene-metadata': base64.b64encode(json.dumps(row).encode()).decode()})
+    return handler
+
+
+def any_song(identifier, options):
+    return {**extractor()(), 'id': identifier[-11:]}
+
+
+def youtube_says(reason, expected=True):
+    """yt-dlp's DownloadError: the extractor's own error, with its words, travels in exc_info."""
+    inner = type('ExtractorError', (Exception,), {'orig_msg': reason, 'expected': expected})(reason)
+    outer = RuntimeError('ERROR: [youtube] ' + ID + ': ' + reason + ' https://rr1.googlevideo.com/?signature=private')
+    outer.exc_info = (type(inner), inner, None)
+    return outer
+
+
+def ask(client, route='/prepare', identifier=ID):
+    return client.post(route, headers=HEADERS, json={'identifier': identifier})
 
 
 def test_home_relay_serves_complete_file_then_deletes_it(tmp_path):
@@ -155,15 +190,19 @@ def test_host_rejects_bad_transfers_without_publishing_a_file(tmp_path, change):
     assert not list(tmp_path.iterdir())
 
 
-def test_relay_errors_are_private_and_do_not_fall_back_to_host_youtube(tmp_path):
-    extraction = Mock()
-    client = TestClient(create_app(TOKEN, extraction, cache_dir=tmp_path,
-        relay_url='http://100.64.0.1:2334', relay_token='y' * 40,
-        transport=httpx.MockTransport(lambda r: httpx.Response(502, text='private failure'))))
-    for route in ('/load', '/resolve'):
-        response = client.post(route, headers=HEADERS, json={'identifier': ID})
-        assert response.status_code == 502 and 'private failure' not in response.text
-    extraction.assert_not_called()
+@pytest.mark.parametrize('reason', ['private failure', 'Video unavailable', 'Sign in to confirm you’re not a bot'])
+def test_when_both_ways_fail_the_answer_is_fixed_and_private(tmp_path, caplog, capfd, reason):
+    client = host(tmp_path, lambda r: httpx.Response(502, text='private failure'),
+                  Mock(side_effect=youtube_says(reason)))
+    for route, message in (('/load', 'The home download relay is unavailable. Cached tracks still work.'),
+                           ('/resolve', 'This track could not be prepared. Try again or choose another track.')):
+        response = ask(client, route)
+        assert response.status_code == 502 and response.json() == {'detail': message}
+        assert 'x-gene-refusal' not in response.headers
+    output = capfd.readouterr()
+    for text in (reason, 'private', 'googlevideo'):
+        assert text not in caplog.text + output.out + output.err
+    assert not list(tmp_path.iterdir())
 
 
 def write_track(folder, limit):
@@ -383,3 +422,434 @@ def test_extractor_failures_do_not_leak_tracebacks_or_temporary_urls(tmp_path):
     result = client.post('/resolve', headers=HEADERS, json={'identifier': ID})
     assert result.status_code == 502
     assert 'private extractor diagnostic' not in result.text
+
+
+class Clock:
+    """time.monotonic with a shift, so a pause can pass without waiting."""
+    def __init__(self, monkeypatch):
+        self.shift, real = 0, time.monotonic
+        monkeypatch.setattr('gene.audio_resolver.time.monotonic', lambda: real() + self.shift)
+
+
+def test_a_song_and_a_search_are_answered_here_without_asking_the_relay(tmp_path):
+    calls, extraction = [], Mock(side_effect=any_song)
+    client = host(tmp_path, stand_in_relay(calls), extraction, downloader=download)
+    path = Path(ask(client, '/resolve').json()['path'])
+    assert path == tmp_path / (ID + '.webm') and path.read_bytes() == b'complete audio'
+    assert ask(client, '/load').json()['tracks'] == [ROW]  # The saved metadata of the local download.
+    extraction.side_effect = None
+    extraction.return_value = {'_type': 'playlist', 'title': 'Search', 'entries': [{'id': SECOND, 'title': 'Found'}]}
+    found = ask(client, '/load', 'ytsearch:music').json()
+    assert [row['title'] for row in found['tracks']] == ['Found'] and found['search']
+    assert not calls and not list(tmp_path.glob('download-*'))
+    # Only the download may start a JavaScript runtime.
+    assert [bool(call.args[1]['js_runtimes']) for call in extraction.call_args_list] == [True, False]
+
+
+@pytest.mark.parametrize('reason,pause', [
+    ('Sign in to confirm you’re not a bot. Use --cookies for the authentication', 1800),
+    ("Sign in to confirm you're not a bot", 1800),
+    ('Video unavailable. YouTube is requiring a captcha challenge before playback', 1800),
+    ("This content isn't available, try again later. The current session has been rate-limited by YouTube", 1800),
+    ('This content isn’t available, try again later.', 1800),
+    ('Unable to download API page: HTTP Error 429: Too Many Requests', 1800),
+    ('Unable to download API page: HTTP Error 503: Service Unavailable', 120),
+    ('unable to download video data: HTTP Error 403: Forbidden', 120),
+    ('Requested format is not available. Use --list-formats for a list of available formats', 120),
+])
+@pytest.mark.parametrize('route', ['/prepare', '/load'])
+def test_a_blocked_or_broken_local_try_pauses_and_the_relay_answers(tmp_path, monkeypatch, reason, pause, route):
+    clock, calls = Clock(monkeypatch), []
+    extraction = Mock(side_effect=youtube_says(reason, expected='Error' not in reason))
+    client = host(tmp_path, stand_in_relay(calls), extraction, downloader=download)
+    assert ask(client, route).status_code == 200
+    assert extraction.call_count == 1 and len(calls) == 1
+    extraction.side_effect = any_song
+    clock.shift = pause - 5
+    assert ask(client, '/prepare', SECOND).status_code == 200
+    assert ask(client, '/load', 'ytsearch:music').status_code == 200
+    assert extraction.call_count == 1 and len(calls) == 3  # Straight to the relay.
+    clock.shift = pause + 1
+    assert ask(client, '/prepare', 'cBcDeFgH123').status_code == 200
+    assert extraction.call_count == 2 and len(calls) == 3
+
+
+@pytest.mark.parametrize('reason', [
+    'Private video. Sign in if you’ve been granted access to this video', 'This video is private',
+    'Video unavailable. This video has been removed by the uploader',
+    "This video has been removed for violating YouTube's policy on hate speech",
+    'Join this channel to get access to members-only content like this video, and other exclusive perks.',
+    'This video is available to this channel’s members on level: Fan (or any higher level).',
+    'Video unavailable. This video is no longer available because the YouTube account associated with this video '
+    'has been terminated.',
+    'Sign in to confirm your age. This video may be inappropriate for some users.',
+    'This video is age-restricted and only available on YouTube',
+])
+def test_a_song_youtube_rules_out_is_refused_without_asking_the_relay(tmp_path, reason):
+    calls, extraction = [], Mock(side_effect=youtube_says(reason))
+    client = host(tmp_path, stand_in_relay(calls), extraction, downloader=download)
+    for route in ('/prepare', '/load'):
+        response = ask(client, route)
+        assert response.status_code == 422 and response.headers['x-gene-refusal'] == 'unsupported'
+        assert reason not in response.text
+    extraction.side_effect = any_song
+    assert ask(client, '/prepare', SECOND).status_code == 200 and not calls
+
+
+@pytest.mark.parametrize('change,code', [({'duration': 1801}, 'too_long'), ({'filesize': 65 * 1024**2}, 'too_large'),
+                                         ({'is_live': True}, 'unsupported')])
+def test_a_local_refusal_is_final_and_pauses_nothing(tmp_path, change, code):
+    calls, extraction = [], Mock(side_effect=lambda *a: {**any_song(*a), **change})
+    client = host(tmp_path, stand_in_relay(calls), extraction, downloader=download)
+    response = ask(client)
+    assert response.status_code == 422 and response.headers['x-gene-refusal'] == code
+    extraction.side_effect = any_song
+    assert ask(client, '/prepare', SECOND).status_code == 200 and not calls
+
+
+@pytest.mark.parametrize('reason', [
+    'Video unavailable', 'This video is not available', 'This video is no longer available',
+    'The uploader has not made this video available in your country',
+    'Video unavailable. This video has been removed in your country on copyright grounds',
+    'Some words YouTube has never used before'])
+def test_a_song_not_available_here_is_asked_of_the_relay_once_and_the_next_starts_here(tmp_path, reason):
+    calls, extraction = [], Mock(side_effect=youtube_says(reason))
+    client = host(tmp_path, stand_in_relay(calls), extraction, downloader=download)
+    assert Path(ask(client, '/resolve').json()['path']).read_bytes() == b'relay audio!!!'
+    assert calls == [('/transfer', ID)]
+    extraction.side_effect = any_song
+    assert ask(client, '/prepare', SECOND).status_code == 200
+    assert calls == [('/transfer', ID)] and extraction.call_count == 2
+
+
+@pytest.mark.parametrize('failure,status,asked,next_here', [
+    ('Sign in to confirm you’re not a bot. This helps protect our community. Learn more', 200, 1, False),
+    ("Private video. Sign in if you've been granted access to this video", 422, 0, True),
+    ('country', 200, 1, True), ('Video unavailable', 200, 1, True),
+    ('network', 200, 1, False), ('HTTP 429', 200, 1, False)])
+def test_errors_the_installed_yt_dlp_builds_are_read_like_the_stand_ins(tmp_path, failure, status, asked, next_here):
+    yt_dlp = pytest.importorskip('yt_dlp')
+    from yt_dlp.extractor.common import InfoExtractor
+    from yt_dlp.networking import Response
+    from yt_dlp.networking.exceptions import HTTPError, TransportError
+    from yt_dlp.utils import ExtractorError
+
+    from gene.audio_resolver import QuietLogger
+
+    class SongIE(InfoExtractor):
+        _VALID_URL = r'https://www\.youtube\.com/watch\?v=(?P<id>[\w-]+)'
+
+        def _real_extract(self, url):
+            if failure == 'country':
+                self.raise_geo_restricted('The uploader has not made this video available in your country',
+                                          countries=['DE'], metadata_available=True)
+            if failure in ('network', 'HTTP 429'):
+                try:
+                    raise (TransportError('timed out') if failure == 'network' else
+                           HTTPError(Response(io.BytesIO(), url, {}, status=429)))
+                except (TransportError, HTTPError) as exc:
+                    raise ExtractorError(f'Unable to download API page: {exc}', cause=exc) from exc
+            self.raise_no_formats(failure, expected=True)
+
+    def extract(identifier, options):
+        if identifier.endswith(SECOND):
+            return any_song(identifier, options)
+        client = yt_dlp.YoutubeDL({'quiet': True, 'logger': QuietLogger()}, auto_init=False)
+        client.add_info_extractor(SongIE())
+        with pytest.raises(yt_dlp.utils.DownloadError) as caught:
+            client.extract_info(identifier, download=False)
+        raise caught.value
+    calls = []
+    client = host(tmp_path, stand_in_relay(calls), Mock(side_effect=extract), downloader=download)
+    response = ask(client)
+    assert response.status_code == status and len(calls) == asked
+    assert response.headers.get('x-gene-refusal') == ('unsupported' if status == 422 else None)
+    assert ask(client, '/prepare', SECOND).status_code == 200
+    assert (len(calls) == asked) == next_here
+
+
+def test_no_second_download_starts_beside_a_dropped_one_and_the_relay_still_answers_in_time(tmp_path, monkeypatch):
+    clock, calls, release, ended = Clock(monkeypatch), [], threading.Event(), threading.Event()
+    def slow(identifier, options):
+        try:
+            assert release.wait(10)
+            return any_song(identifier, options)
+        finally:
+            ended.set()
+    extraction = Mock(side_effect=slow)
+    client = host(tmp_path, stand_in_relay(calls), extraction, downloader=download,
+                  limits={'download': (0.3, 3), 'load': (0.3, 3)})
+    try:
+        assert ask(client).status_code == 200
+        clock.shift = 121
+        started = time.monotonic()
+        assert ask(client, '/prepare', SECOND).status_code == 200
+        assert 0.25 < time.monotonic() - started < 2
+        assert calls == [('/transfer', ID), ('/transfer', SECOND)] and extraction.call_count == 1
+    finally:
+        release.set()
+    assert ended.wait(5)
+    clock.shift = 242
+    assert ask(client, '/prepare', 'cBcDeFgH123').status_code == 200
+    # The worker is free again, and the try that only waited in line never ran.
+    assert [call.args[0][-11:] for call in extraction.call_args_list] == [ID, 'cBcDeFgH123'] and len(calls) == 2
+
+
+def test_a_busy_resolver_asks_the_relay_and_pauses_nothing(tmp_path):
+    calls, release, entered = [], threading.Event(), threading.Semaphore(0)
+    def lookup(identifier, options):
+        if identifier.startswith('ytsearch'):
+            entered.release()
+            assert release.wait(10)
+            return {'_type': 'playlist', 'entries': []}
+        return any_song(identifier, options)
+    client = host(tmp_path, stand_in_relay(calls), Mock(side_effect=lookup), downloader=download)
+    with ThreadPoolExecutor(2) as pool:
+        searches = [pool.submit(ask, client, '/load', 'ytsearch:music') for _ in range(2)]
+        try:
+            assert entered.acquire(timeout=5) and entered.acquire(timeout=5)
+            assert ask(client).status_code == 200 and calls == [('/transfer', ID)]
+        finally:
+            release.set()
+        assert all(search.result().status_code == 200 for search in searches)
+    assert ask(client, '/prepare', SECOND).status_code == 200 and len(calls) == 1
+
+
+def test_a_hanging_local_try_is_dropped_and_changes_nothing_when_it_finishes_late(tmp_path):
+    calls, release, done = [], threading.Event(), threading.Event()
+    def slow(result, folder, maximum):
+        try:
+            assert release.wait(10)
+            return download(result, folder, maximum)
+        finally:
+            done.set()
+    client = host(tmp_path, stand_in_relay(calls), Mock(side_effect=any_song), downloader=slow,
+                  limits={'download': (0.3, 5), 'load': (0.3, 5)})
+    try:
+        started = time.monotonic()
+        path = Path(ask(client, '/resolve').json()['path'])
+        assert time.monotonic() - started < 2 and calls == [('/transfer', ID)]
+    finally:
+        release.set()
+    assert done.wait(5)
+    time.sleep(0.1)
+    assert path.read_bytes() == b'relay audio!!!'
+    assert ask(client, '/load').json()['tracks'][0]['title'] == 'From the relay'
+    assert ask(client).status_code == 200 and len(calls) == 1
+    assert json.loads((tmp_path / (ID + '.json')).read_text())['title'] == 'From the relay'
+    assert not list(tmp_path.glob('download-*'))
+
+
+def test_a_local_file_that_arrives_during_the_relays_transfer_does_not_collide(tmp_path):
+    transferring, finished = threading.Event(), threading.Event()
+    def late(result, folder, maximum):
+        assert transferring.wait(5)
+        try:
+            return download(result, folder, maximum)
+        finally:
+            finished.set()
+    answer = stand_in_relay([])
+    def handler(request):
+        transferring.set()
+        assert finished.wait(5)
+        return answer(request)
+    client = host(tmp_path, handler, Mock(side_effect=any_song), downloader=late,
+                  limits={'download': (0.3, 5), 'load': (0.3, 5)})
+    assert Path(ask(client, '/resolve').json()['path']).read_bytes() == b'relay audio!!!'
+
+
+def test_a_try_dropped_before_its_download_starts_none(tmp_path):
+    release, returned = threading.Event(), threading.Event()
+    def slow(identifier, options):
+        assert release.wait(10)
+        returned.set()
+        return any_song(identifier, options)
+    downloader = Mock(side_effect=download)
+    client = host(tmp_path, stand_in_relay([]), Mock(side_effect=slow), downloader=downloader,
+                  limits={'download': (0.2, 5), 'load': (0.2, 5)})
+    try:
+        assert ask(client).status_code == 200
+    finally:
+        release.set()
+    assert returned.wait(5)
+    time.sleep(0.1)
+    downloader.assert_not_called()
+
+
+def test_files_a_dropped_try_still_writes_do_not_fail_a_good_request(tmp_path, monkeypatch):
+    import shutil
+    def busy(folder, limit):
+        path = write_track(folder, limit)
+        (folder / 'local').mkdir()
+        return path
+    remove = shutil._rmtree_safe_fd if shutil._use_fd_functions else None
+    if not remove:
+        pytest.skip('needs directory file descriptors')
+    def refill(topfd, path, onerror):
+        # The dropped try adds a file after the folder was listed and before it is removed.
+        remove(topfd, path, onerror)
+        (Path(path) / 'late.part').write_bytes(b'x')
+    monkeypatch.setattr(shutil, '_rmtree_safe_fd', refill)
+    cache = MediaCache(tmp_path, track_bytes=20)
+    assert cache.get(ID, busy).read_bytes() == b'x' * 20
+
+
+def test_a_file_that_vanishes_while_the_cache_is_measured_does_not_fail_the_request(tmp_path, monkeypatch):
+    cache, vanished, real = MediaCache(tmp_path, track_bytes=20), [], Path.is_file
+    part = tmp_path / 'download-dropped' / 'audio.part'
+    part.parent.mkdir()
+    part.write_bytes(b'x')
+    def is_file(path):
+        answer = real(path)
+        if path == part and answer:
+            part.unlink()
+            vanished.append(path)
+        return answer
+    monkeypatch.setattr(Path, 'is_file', is_file)
+    assert cache.get(ID, write_track).exists() and vanished
+
+
+def test_the_whole_answer_has_a_limit_the_lock_is_free_again_and_red_gets_its_fixed_line(tmp_path):
+    release, seen, events = threading.Event(), {}, []
+    def hang(*args):
+        assert release.wait(20)
+        raise ConnectionError('late')
+    app = host(tmp_path, hang, Mock(side_effect=hang), limits={'download': (0.8, 1.2), 'load': (0.2, 0.6)}).app
+
+    class Transport(httpx.ASGITransport):
+        async def handle_async_request(self, request):
+            seen.update(request.extensions['timeout'])
+            return await super().handle_async_request(request)
+
+    class Node:
+        send = no_stop_play = AsyncMock()
+        def event_handler(self, op, event, data):
+            events.append(data['exception']['message'])
+    AudioPreparation('http://gene-audio:2334', TOKEN, 123, transport=Transport(app=app)).install(
+        Node, type('Player', (), {'skip': AsyncMock()}))
+    try:
+        started = time.monotonic()
+        asyncio.run(Node().no_stop_play(123, SimpleNamespace(uri=ROW['uri'])))
+        assert 1.1 < time.monotonic() - started < 1.7  # The relay got only what the local try left.
+        assert events == [FAILED]
+        # Red's client waits longer than the resolver ever takes; the audio node waits 60 s for a lookup.
+        assert LIMITS['download'][0] < LIMITS['download'][1] < seen['read']
+        assert LIMITS['load'][0] < LIMITS['load'][1] < 60
+        started = time.monotonic()
+        response = ask(TestClient(app), '/load', 'ytsearch:music')
+        assert response.status_code == 502 and time.monotonic() - started < 2
+        assert not list(tmp_path.glob('download-*'))
+        started = time.monotonic()
+        assert ask(TestClient(app)).status_code == 502  # The lock is free: this one gets its own limit.
+        assert 1.1 < time.monotonic() - started < 1.7
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize('lock_free_after', [None, 1])
+def test_waiting_for_the_lock_counts_against_the_limit(tmp_path, lock_free_after):
+    held, release, end = threading.Event(), threading.Event(), threading.Event()
+    def hang(*args):
+        assert end.wait(10)
+        raise ConnectionError('late')
+    client = host(tmp_path, hang, Mock(side_effect=hang), downloader=download,
+                  limits={'download': (5, 1.5), 'load': (5, 1.5)})
+    cache = next(cell.cell_contents for route in client.app.routes if route.path == '/release'
+                 for cell in route.endpoint.__closure__ if isinstance(cell.cell_contents, MediaCache))
+    def hold():
+        with cache.lock:
+            held.set()
+            release.wait(lock_free_after or 10)
+    with ThreadPoolExecutor(1) as pool:
+        pool.submit(hold)
+        try:
+            assert held.wait(5)
+            started = time.monotonic()
+            assert ask(client).status_code == 502
+            assert 1.4 < time.monotonic() - started < 2.1
+        finally:
+            release.set()
+            end.set()
+    assert cache.lock.acquire(timeout=1)
+    cache.lock.release()
+
+
+def test_a_call_still_in_line_when_its_request_gives_up_is_never_made(tmp_path):
+    release, asked = threading.Event(), []
+    def hang(request):
+        asked.append(json.loads(request.content)['identifier'])
+        assert release.wait(10)
+        return httpx.Response(200, json={'tracks': []})
+    client = host(tmp_path, hang, limits={'download': (0.5, 1), 'load': (0.5, 1)})
+    with ThreadPoolExecutor(8) as pool:
+        first = [pool.submit(ask, client, '/load', f'ytsearch:{number}') for number in range(8)]
+        try:
+            assert all(answer.result().status_code == 502 for answer in first)
+            assert ask(client, '/load', 'ytsearch:last').status_code == 502
+        finally:
+            release.set()
+    time.sleep(0.2)
+    assert len(asked) == 8 and 'ytsearch:last' not in asked
+
+
+def bad_file(kind, folder):
+    path = folder / {'incomplete': 'audio.webm.part', 'wrong_type': 'audio.html'}.get(kind, 'audio.webm')
+    path.write_bytes(b'' if kind == 'empty' else b'bad')
+    if kind == 'oversized':
+        os.truncate(path, 64 * 1024**2 + 1)
+    elif kind == 'outside':
+        path = path.replace(folder.parent / 'outside.webm')
+    elif kind == 'link':
+        path = folder / 'link.webm'
+        path.symlink_to('/etc/hostname')
+    elif kind == 'missing':
+        path.unlink()
+    return path
+
+
+@pytest.mark.parametrize('kind', ['incomplete', 'wrong_type', 'empty', 'oversized', 'outside', 'link', 'missing', 'other_song'])
+@pytest.mark.parametrize('relay_works', [True, False])
+def test_a_bad_local_file_is_never_published(tmp_path, kind, relay_works):
+    def broken(result, folder, maximum):
+        return bad_file(kind, folder) if kind != 'other_song' else download(result, folder, maximum)
+    calls = []
+    client = host(tmp_path, stand_in_relay(calls) if relay_works else lambda r: httpx.Response(502),
+                  extractor() if kind != 'other_song' else Mock(return_value={**extractor()(), 'id': SECOND}),
+                  downloader=broken)
+    response = ask(client, '/resolve')
+    if relay_works:
+        assert Path(response.json()['path']).read_bytes() == b'relay audio!!!' and len(calls) == 1
+    else:
+        assert response.status_code == 502 and not list(tmp_path.iterdir())
+
+
+def test_metadata_answers_while_a_download_holds_the_lock(tmp_path):
+    cache, release, entered = MediaCache(tmp_path, track_bytes=20), threading.Event(), threading.Event()
+    cache.get(ID, write_track)
+    cache.save_metadata(ID, ROW)
+    def slow(folder, limit):
+        entered.set()
+        assert release.wait(10)
+        return write_track(folder, limit)
+    with ThreadPoolExecutor(2) as pool:
+        running = pool.submit(cache.get, SECOND, slow)
+        try:
+            assert entered.wait(5)
+            assert pool.submit(cache.metadata, ID).result(2) == ROW
+            assert pool.submit(cache.metadata, SECOND).result(2) is None
+        finally:
+            release.set()
+        running.result()
+
+
+def test_metadata_whose_file_vanishes_meanwhile_is_not_cached(tmp_path, monkeypatch):
+    cache = MediaCache(tmp_path, track_bytes=20)
+    path = cache.get(ID, write_track)
+    cache.save_metadata(ID, ROW)
+    real = cache._files
+    def files():
+        found = real()
+        cache._remove(path)
+        return found
+    monkeypatch.setattr(cache, '_files', files)
+    assert cache.metadata(ID) is None

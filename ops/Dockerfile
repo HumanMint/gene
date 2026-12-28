@@ -22,7 +22,7 @@ CMD ["gene-controller"]
 FROM node:24-bookworm-slim AS codex
 RUN npm install -g @openai/codex@0.160.1 --ignore-scripts
 # The package's own install script only copies the bundled native binary for this platform into place.
-RUN npm install -g @anthropic-ai/claude-code@2.1.326 --ignore-scripts \
+RUN npm install -g @anthropic-ai/claude-code@2.1.358 --ignore-scripts \
     && node /usr/local/lib/node_modules/@anthropic-ai/claude-code/install.cjs
 
 FROM dependencies AS worker-dependencies

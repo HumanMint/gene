@@ -13,10 +13,10 @@ from . import maintenance
 from .fri_agent_store import initialize
 from .fri_context import ChatSource
 from .fri_memory import CONVERSATION_ONLY, TTL, personal_note
+from .policy import SHA
 from .privacy import clean
 from .reviews import pending_notice, pending_review, request_reference
 
-SHA = re.compile(r'^[a-f0-9]{40}$')
 ELSEWHERE_SECONDS = 12 * 3600  # A member's exchanges elsewhere in the server, for picking a topic back up.
 ELSEWHERE_TURNS = 2
 LOOP_ITEMS = 5  # Of each kind of open loop in a conversation.

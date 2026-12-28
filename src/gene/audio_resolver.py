@@ -38,7 +38,7 @@ REFUSALS = {'too_long': 'Use a public track no longer than 30 minutes.',
 # With a relay: seconds for the local tries and for the whole answer. Red waits 95 s, the audio node 60 s.
 LIMITS = {'fast': 10, 'download': (30, 90), 'load': (15, 55)}
 # YouTube's words as yt-dlp passes them on. Those that block this host are looked for first.
-BLOCKED = re.compile('not a bot|captcha|rate-limited|available, try again later|too many requests|http error 429', re.I)
+BLOCKED = re.compile('not a bot|captcha|rate-limited|available, try again later|too many requests|http error 429|being blocked', re.I)
 RULED_OUT = re.compile('(?is)^(?!.*in your country).*(private video|is private|(been|was) removed|members.only|channel.s '
                        'members|join this channel|account.*terminated|age.restricted|confirm your age)')
 
@@ -97,10 +97,15 @@ def public_stream(url: str) -> bool:
 
 
 class QuietLogger:
+    blocked = False  # Whether yt-dlp warned of a block during this try. Its text is never kept.
+
     def debug(self, message):
         pass
 
-    warning = error = debug
+    error = debug
+
+    def warning(self, message):
+        self.blocked = self.blocked or bool(BLOCKED.search(message))
 
 
 class Query(BaseModel):
@@ -159,7 +164,7 @@ def create_app(token: str | None = None, extractor=None, *, cache_dir=None, down
             return await call_next(request)
 
     def remote(route, identifier):
-        with httpx.Client(timeout=90, transport=transport, trust_env=False,
+        with httpx.Client(timeout=httpx.Timeout(90, connect=5), transport=transport, trust_env=False,
                           follow_redirects=False) as client:
             response = client.post(relay_url + route, json={'identifier': identifier},
                                    headers={'Authorization': 'Bearer ' + relay_token})
@@ -168,7 +173,7 @@ def create_app(token: str | None = None, extractor=None, *, cache_dir=None, down
 
     def receive(identifier, destination, maximum):
         digest, size = hashlib.sha256(), 0
-        with httpx.Client(timeout=90, transport=transport, trust_env=False,
+        with httpx.Client(timeout=httpx.Timeout(90, connect=5), transport=transport, trust_env=False,
                           follow_redirects=False) as client:
             with client.stream('POST', relay_url + '/transfer', json={'identifier': identifier},
                                headers={'Authorization': 'Bearer ' + relay_token}) as response:
@@ -222,10 +227,12 @@ def create_app(token: str | None = None, extractor=None, *, cache_dir=None, down
 
         for way, pool, seconds in ways:
             if paused_until <= time.monotonic() < started + total:
+                logger = QuietLogger()
                 try:
-                    return way, within(pool, min(seconds, local_end - time.monotonic()), here, way)
+                    return way, within(pool, min(seconds, local_end - time.monotonic()), here, way, logger)
                 except Exception as exc:
-                    pause = local_pause(exc)
+                    # yt-dlp may only warn of HTTP 429 and then fail with words that don't say so.
+                    pause = max(local_pause(exc), 1800 * logger.blocked)
                     if way != 'fast' or pause > 120:  # Only a block ends the local tries after the fast one.
                         paused_until = max(paused_until, time.monotonic() + pause)
         return 'relay', within(calls, total, relay)
@@ -252,8 +259,8 @@ def create_app(token: str | None = None, extractor=None, *, cache_dir=None, down
         if not hmac.compare_digest(authorization, 'Bearer ' + token):
             raise HTTPException(401, 'Invalid resolver credentials')
 
-    def extract(identifier, *, flat, fast=False):
-        options = {'quiet': True, 'no_warnings': True, 'logger': QuietLogger(),
+    def extract(identifier, *, flat, fast=False, logger=None):
+        options = {'quiet': True, 'no_warnings': True, 'logger': logger or QuietLogger(),
                    'skip_download': True, 'noplaylist': not flat, 'playlistend': 100,
                    'extract_flat': 'in_playlist' if flat else False,
                    'format': 'bestaudio' if fast else 'bestaudio/best', 'socket_timeout': 20, 'retries': 1,
@@ -290,8 +297,8 @@ def create_app(token: str | None = None, extractor=None, *, cache_dir=None, down
             saved = cache.metadata(video)
             if saved:
                 return {'tracks': [saved], 'search': False, 'playlist': False, 'name': 'YouTube'}
-        def lookup(way=None):
-            result = extract(identifier, flat=True)
+        def lookup(way=None, logger=None):
+            result = extract(identifier, flat=True, logger=logger)
             rows = result.get('entries') if result.get('_type') in ('playlist', 'multi_video') else [result]
             tracks = []
             for row in rows or []:
@@ -312,9 +319,9 @@ def create_app(token: str | None = None, extractor=None, *, cache_dir=None, down
             raise HTTPException(502, 'The home download relay is unavailable. Cached tracks still work.') from None
         return lookup()
 
-    def prepare(identifier, folder, max_bytes, fast=False):
+    def prepare(identifier, folder, max_bytes, fast=False, logger=None):
         for attempt in range(2):
-            result = extract('https://www.youtube.com/watch?v=' + identifier, flat=False, fast=fast)
+            result = extract('https://www.youtube.com/watch?v=' + identifier, flat=False, fast=fast, logger=logger)
             duration = result.get('duration') or 0
             if fast and not (result.get('is_live') or public_stream(result.get('url', ''))
                              and result.get('protocol') == 'https' and duration > 0):
@@ -392,10 +399,10 @@ def create_app(token: str | None = None, extractor=None, *, cache_dir=None, down
         if not VIDEO_ID.fullmatch(body.identifier):
             raise HTTPException(400, 'A video ID is required')
         def obtain(folder, maximum):
-            def here(way):
+            def here(way, logger):
                 own = folder / way  # Apart from the next way's file, which may follow while this try still runs.
                 own.mkdir()
-                path, row = prepare(body.identifier, own, maximum, way == 'fast')
+                path, row = prepare(body.identifier, own, maximum, way == 'fast', logger)
                 return checked(path, own, maximum), row
             if relay_url:
                 way, (path, row) = here_first('download', here, lambda: receive(body.identifier, folder, maximum), started)

@@ -611,6 +611,100 @@ def test_no_second_download_starts_beside_a_dropped_one_and_the_relay_still_answ
         ID, 'cBcDeFgH123'] and len(calls) == 2
 
 
+WARNING = f'[youtube] {ID}: Unable to download API page: HTTP Error 429: Too Many Requests (caused by <HTTPError 429>)'
+
+
+@pytest.mark.parametrize('failure', [
+    youtube_says('Failed to extract any player response', expected=False),
+    youtube_says('All player responses are invalid. Your IP is likely being blocked by Youtube')], ids=['429', 'IP'])
+@pytest.mark.parametrize('route,tried', [('/prepare', ['fast']), ('/prepare', ['fast', 'deno']), ('/load', ['fast'])])
+def test_a_block_yt_dlp_only_warns_of_goes_straight_to_the_relay(tmp_path, monkeypatch, caplog, capfd, failure, route, tried):
+    clock, calls = Clock(monkeypatch), []
+    def extract(identifier, options):
+        if len(tried) == 2 and not options['js_runtimes']:
+            raise youtube_says('unable to download video data: HTTP Error 403: Forbidden', expected=False)
+        if 'Failed' in str(failure):
+            options['logger'].warning(WARNING)
+        raise failure
+    extraction = Mock(side_effect=extract)
+    client = host(tmp_path, stand_in_relay(calls), extraction, downloader=download)
+    assert ask(client, route).status_code == 200
+    assert ways(extraction) == tried and len(calls) == 1
+    clock.shift = 1795
+    assert ask(client, '/prepare', SECOND).status_code == 200 and ask(client, '/load', 'ytsearch:music').status_code == 200
+    assert ways(extraction) == tried and len(calls) == 3
+    clock.shift = 1801
+    extraction.side_effect = any_song
+    assert ask(client, '/prepare', 'cBcDeFgH123').status_code == 200 and len(calls) == 3
+    output = capfd.readouterr()
+    assert '429' not in caplog.text + output.out + output.err
+
+
+def test_a_429_warning_counts_only_for_its_own_try_and_only_if_that_fails(tmp_path, monkeypatch):
+    clock, calls, warned, failed = Clock(monkeypatch), [], threading.Event(), threading.Event()
+    def extract(identifier, options):
+        if identifier.endswith(ID):  # A search that runs meanwhile fails for another reason.
+            options['logger'].warning(WARNING)
+            warned.set()
+            assert failed.wait(5)
+            return any_song(identifier, options)
+        if identifier.startswith('ytsearch'):
+            assert warned.wait(5)
+            raise youtube_says('Unable to download API page: timed out', expected=False)
+        return any_song(identifier, options)
+    extraction = Mock(side_effect=extract)
+    client = host(tmp_path, stand_in_relay(calls), extraction, downloader=download)
+    with ThreadPoolExecutor(1) as pool:
+        song = pool.submit(ask, client)
+        try:
+            assert ask(client, '/load', 'ytsearch:music').status_code == 200 and calls == [('/load', 'ytsearch:music')]
+        finally:
+            failed.set()
+        assert song.result().status_code == 200
+    clock.shift = 121  # The search's two minutes, not half an hour.
+    assert ask(client, '/prepare', SECOND).status_code == 200 and len(calls) == 1
+
+
+@pytest.mark.parametrize('block', ['player 429', 'every 429', 'other video'])
+@pytest.mark.parametrize('route', ['/prepare', '/load'])
+def test_the_installed_youtube_extractor_reports_a_block_in_a_way_that_is_read(tmp_path, monkeypatch, block, route):
+    yt_dlp = pytest.importorskip('yt_dlp')
+    from yt_dlp.networking import Response
+    from yt_dlp.networking.exceptions import HTTPError
+
+    def urlopen(self, request):  # Every request of yt-dlp ends here; none reaches the network.
+        url = request if isinstance(request, str) else request.url
+        api = '/youtubei/' in url
+        status = 429 if block == 'every 429' or block == 'player 429' and api else 200
+        player = {'playabilityStatus': {'status': 'OK'}, 'videoDetails': {'videoId': SECOND, 'title': 'Another'}}
+        response = Response(io.BytesIO(json.dumps(player if '/player' in url else {'contents': {}}).encode() if api
+                                       else b'<html></html>'), url, {'Content-Type': 'text/html'}, status=status)
+        if status == 429:
+            raise HTTPError(response)
+        return response
+    monkeypatch.setattr(yt_dlp.YoutubeDL, 'urlopen', urlopen)
+    clock, calls = Clock(monkeypatch), []
+    client = TestClient(create_app(TOKEN, cache_dir=tmp_path, relay_url='http://100.64.0.1:2334', relay_token='y' * 40,
+                                   transport=httpx.MockTransport(stand_in_relay(calls))))
+    assert ask(client, route).status_code == 200 and len(calls) == 1
+    clock.shift = 1795
+    monkeypatch.setattr(yt_dlp.YoutubeDL, 'urlopen', Mock(side_effect=AssertionError('a local try during the pause')))
+    assert ask(client, route, SECOND).status_code == 200 and len(calls) == 2
+    yt_dlp.YoutubeDL.urlopen.assert_not_called()
+
+
+def test_a_relay_that_is_switched_off_is_given_up_quickly(tmp_path):
+    timeouts = {}
+    def off(request):
+        timeouts[request.url.path] = request.extensions['timeout']
+        raise httpx.ConnectTimeout('off')
+    client = host(tmp_path, off)
+    for route in ('/prepare', '/load'):
+        assert ask(client, route).status_code == 502
+    assert set(timeouts) == {'/transfer', '/load'}  # Its transfers may still take their time.
+    assert all((limit['connect'], limit['read']) == (5, 90) for limit in timeouts.values())
+
+
 def test_a_busy_resolver_asks_the_relay_and_pauses_nothing(tmp_path):
     calls, release, entered = [], threading.Event(), threading.Semaphore(0)
     def lookup(identifier, options):

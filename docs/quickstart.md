@@ -121,7 +121,7 @@ in `GENE_GUILD_ID`. Try `/gene menu` or `!help` (`GENE_PREFIX` sets the prefix).
 
 Playback needs a Red-compatible Lavalink node (`GENE_AUDIO_HOST`, `GENE_AUDIO_PORT`,
 `GENE_AUDIO_PASSWORD`). The repository builds one in `ops/Dockerfile.audio`; the
-resolver, the cache and an optional download relay are covered in the
+resolver, the cache and an optional backup download relay are covered in the
 [operator runbook](operations.md). There's no scripted local path yet. Without those
 settings Red runs without its audio cog.
 

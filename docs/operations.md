@@ -43,7 +43,7 @@ never `controller`: a bare `up -d` would start Gene's retired controller contain
 request details or source-service errors; inspect privately and never paste secrets.
 The controller listens only on host loopback port 8787 and its private Docker network.
 
-## Audio on the live host; downloads through the Mac
+## Audio on the live host; the relay as backup
 
 The live host runs the pinned Red-compatible Lavalink `3.7.13+red.5` and the separate Gene
 source plugin. Red remains an upstream package; its commands, player, queue, and
@@ -51,27 +51,72 @@ metadata cache are unchanged. Red's `audioset cache` manages metadata, not downl
 music files ([upstream documentation](https://docs.discord.red/en/stable/cog_guides/audio.html#owner-only-audioset-commands)).
 The downloaded-file cache below therefore belongs to the external audio service.
 
-YouTube can ask a server's address to sign in or prove it isn't a bot, so downloads go through
-the home connection instead, without personal cookies.
+The resolver on the live host searches and downloads itself, without personal cookies. The
+backup relay, on another connection, is asked only when that fails, for example when YouTube
+wants the host to prove it isn't a bot. The Mac runs that relay. A song takes this way:
 
-The private path is:
-
-1. Red on the live host asks its private Lavalink node to play a YouTube ID.
-2. The live host checks `/srv/gene/data/audio/media` for a complete cached file.
-3. On a miss, the Mac downloads audio without transcoding, encoding, or voice playback.
-4. The Mac transfers the complete file over Tailscale. The live host verifies the byte count
-   and SHA-256, then atomically publishes the file. Partial or mismatched transfers cannot play.
-5. The Mac deletes its temporary transfer directory after a completed or interrupted send.
+1. Red asks its private Lavalink node to play a YouTube ID.
+2. The resolver checks `/srv/gene/data/audio/media` for a complete cached file.
+3. On a miss it downloads the audio with yt-dlp, without transcoding, into a temporary folder:
+   first the fast way, without a JavaScript runtime, which takes about 2 seconds but is refused for
+   some songs; then with Deno, which takes longer because YouTube asks that way to wait. A file
+   within the limits and as long as announced is moved into the cache atomically.
+4. If both fail, the relay downloads the song and transfers the complete file over the private
+   network, Tailscale. The resolver verifies the byte count and SHA-256 before it publishes the file.
+   Partial or mismatched transfers cannot play.
+5. The relay deletes its temporary transfer directory after a completed or interrupted send.
    Failed downloads are also removed; process-crash debris is removed when the relay restarts.
-6. Lavalink on the live host reads the local cached file and sends Discord voice packets.
+6. Lavalink reads the local cached file and sends Discord voice packets.
 
-Only the download relay remains on the Mac. It runs at background priority and is idle
+**Limits.** The whole answer counts from the arrival of the request, waiting for another download
+included; the relay gets what the tries on the live host leave.
+
+| | Tries on the live host | Whole answer |
+| --- | --- | --- |
+| Download | 30 s, of which the fast way at most 10 s | 90 s (Red gives up at 95 s) |
+| Search or link lookup | 15 s | 55 s (the audio node gives up at 60 s) |
+
+A try that reaches its limit is dropped: it ends by itself and its result is ignored.
+
+**What a failure on the live host means.** After the fast way, only a refusal (the first two rows)
+or a block (the 30-minute row) counts. Anything else, a missing audio stream included, goes on
+to Deno without a pause.
+
+| Failure | Relay asked | Tries on the live host |
+| --- | --- | --- |
+| Too long, too large, live or unsupported | no | go on |
+| Private, removed, members-only, terminated account or age-restricted | no, refused as `unsupported` | go on |
+| Not available, also "in your country" | yes | go on |
+| Bot check, captcha, rate limit, HTTP 429 or a blocked address | yes | paused for 30 minutes |
+| The resolver is busy | yes | go on |
+| Time limit, network fault, HTTP 403 or anything else | yes | paused for 2 minutes |
+
+HTTP 429 also counts when yt-dlp only warns of it and then fails with other words. A pause never
+gets shorter through a later failure. When the relay's machine doesn't answer the connection within
+5 seconds, the request fails instead of keeping the next song waiting.
+
+During a pause every request goes straight to the relay. A restart of the resolver ends it.
+
+Some downloads need a JavaScript runtime. The resolver image holds a pinned Deno, and nothing is
+fetched at run time. One run needs over 300 MB beside Python, so the resolver has a 640 MB
+memory limit and runs one Deno download at a time. Lookups and the fast way run without Deno.
+
+The resolver logs one line for each song it fetches, naming only the way: `Song fetched: fast`,
+`deno` or `relay`.
+
+The resolver image and its limits are deployed separately from a Gene release: pin the image in
+`GENE_AUDIO_RESOLVER_SHA` and recreate only the resolver (`up -d --no-deps resolver`). The audio
+node and Red keep running. To go back to relay-only, pin the previous resolver image the same way;
+it asks the relay for everything. Without `GENE_RELAY_URL` there is no backup: the resolver only
+tries the live host, without these limits and pauses.
+
+Only the download relay runs on the Mac. It runs at background priority and is idle
 between requests. Its server waits for socket events instead of running Uvicorn's normal
 10 Hz housekeeping timer; termination signals still wake shutdown immediately. The relay
 has no request-count limit, supervisor heartbeat, or periodically refreshed Date header.
 Its independently pinned release is recorded in `.audio/relay-release.json`.
-There is no Mac Java audio process, continuous audio stream, or voice
-connection. Existing Cobalt agents, ports, and cookies remain independent.
+There is no Java audio process, continuous audio stream, or voice connection on the Mac. Existing
+Cobalt agents, ports, and cookies remain independent.
 
 ### Cache policy
 
@@ -90,8 +135,8 @@ identical cache misses coalesce. Limits and the seven-day TTL are explicit in th
 `/srv/gene/secrets/audio-resolver.env` file.
 
 Cached display metadata contains only the video ID, title, artist, duration, and canonical
-YouTube link. A cached link can play with the Mac offline. New searches still require the
-home connection; Red may also answer previously cached metadata lookups itself.
+YouTube link. A cached link plays without YouTube or the relay, and its lookup is answered while
+another song downloads. Red may also answer previously cached metadata lookups itself.
 
 ### Install and verify
 
@@ -110,7 +155,7 @@ network: set `GENE_RESOLVER_BIND=0.0.0.0` in `audio-resolver.env`. Both containe
 share only the dedicated media volume (read-only for Java). The node's password and
 resolver token are separate; the Mac relay has another token.
 
-Stage the home relay using:
+Stage the backup relay using:
 
 ```sh
 uv run --no-sync python scripts/install_download_relay.py --stage .audio/relay-stage
@@ -123,8 +168,8 @@ and environment live in `.audio/relay-releases/<sha>`, served by
 `local.dan.gene.download-relay`. The relay binds only the configured Tailscale address,
 rejects other source IPs, requires its token, and disables forwarded-IP trust.
 
-Before switching Red, test the candidate's complete download, cache reuse with the Mac
-unavailable, native decoding/seek, and sender timing. Back up the runtime/audio configuration
+Before switching Red, test the candidate's complete download on the live host, the relay's answer
+when that download fails, cache reuse with the relay unavailable, native decoding/seek, and sender timing. Back up the runtime/audio configuration
 and keep the previous image and source. A failed audio release restores its previous pinned audio
 image and relay definition. Never claim
 Discord voice playback is verified merely because a search or health endpoint succeeds.
@@ -596,9 +641,10 @@ and the offered command catalog.
 
 Gene's trusted runtime adapter prepares only the selected YouTube file before sending
 Lavalink's play operation. This avoids its ten-second stuck detector expiring during a
-cold download. The Mac remains the temporary download relay; decoding, cached files
-and voice transmission remain on the live host. `/prepare` uses the existing authenticated
-resolver, a 100-second client bound and a three-minute cache handoff pin. Stop, skip,
+cold download. The resolver downloads on the live host first and asks the relay when that fails
+([limits and pauses](#audio-on-the-live-host-the-relay-as-backup)). `/prepare` uses the existing
+authenticated resolver, which answers within 90 seconds, a 100-second client bound and a
+three-minute cache handoff pin. Stop, skip,
 disconnect, pause and seek still apply while preparation is pending. A failed preparation
 uses Red's existing track-error handling; it never sends a play operation. The adapter
 dispatches a Lavalink track exception through red-lavalink, which parses its severity as
@@ -607,10 +653,10 @@ dispatches a Lavalink track exception through red-lavalink, which parses its sev
 Lavalink's installed package files remain unchanged.
 
 A resolver refusal names its reason only as a fixed code in the `X-Gene-Refusal` header:
-`too_long` (over 30 minutes), `too_large` (over 64 MiB) or `unsupported` (live or not an
-ordinary public stream). The live host's resolver forwards only a known code from the Mac relay,
-never the relay's text, and the runtime maps it to a fixed member line. Any other failure
-shows the generic line. The three parts deploy separately: a feature release updates only
+`too_long` (over 30 minutes), `too_large` (over 64 MiB) or `unsupported` (live, private, removed,
+members-only, age-restricted or not an ordinary public stream). The live host's resolver forwards only
+a known code from the Mac relay, never YouTube's or the relay's text, and the runtime maps it to a
+fixed member line. Any other failure shows the generic line. The three parts deploy separately: a feature release updates only
 the runtime, so the specific reason needs the resolver image (`GENE_AUDIO_RESOLVER_SHA`) and
 the Mac relay to run a release that includes it. Until then members see the generic line.
 

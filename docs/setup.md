@@ -137,6 +137,8 @@ and set Gene's external audio host/port/password as described in the
 [operator runbook](operations.md). The audio services and the optional download relay
 are optional infrastructure, not a guarantee that every source works from every host.
 
-An optional download relay only downloads and transfers files. The bot host plays them
-and owns the bounded cache. No personal YouTube cookies are required by this setup.
+The resolver downloads on the bot host, which plays the files and owns the bounded cache; it needs
+640 MB of memory for that. An optional relay on another connection is the backup: it only downloads
+and transfers a file when the bot host's own try fails. No personal YouTube cookies are required
+by this setup.
 Verify actual audible playback; a loaded title or queued track alone is insufficient.

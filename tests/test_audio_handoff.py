@@ -693,6 +693,71 @@ def test_the_installed_youtube_extractor_reports_a_block_in_a_way_that_is_read(t
     yt_dlp.YoutubeDL.urlopen.assert_not_called()
 
 
+@pytest.mark.parametrize('route,shortest', [('/prepare', 1), ('/load', 0.3)])
+def test_local_tries_stay_inside_the_limit_of_their_own_kind(tmp_path, route, shortest):
+    release, calls = threading.Event(), []
+    def hang(*args):
+        assert release.wait(10)
+        raise ConnectionError('late')
+    client = host(tmp_path, stand_in_relay(calls), Mock(side_effect=hang),
+                  limits={'fast': 0.8, 'download': (1, 5), 'load': (0.3, 5)})
+    try:
+        started = time.monotonic()
+        assert ask(client, route).status_code == 200 and len(calls) == 1
+        # The fast try's time counts inside the limit for both ways, and a lookup has its own.
+        assert shortest - 0.05 < time.monotonic() - started < shortest + 0.5
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize('route,total', [('/prepare', 0.4), ('/load', 0.8)])
+def test_the_relay_is_not_asked_when_no_time_is_left(tmp_path, route, total):
+    release, calls = threading.Event(), []
+    def hang(*args):
+        assert release.wait(10)
+        raise ConnectionError('late')
+    client = host(tmp_path, stand_in_relay(calls), Mock(side_effect=hang),
+                  limits={'download': (5, 0.4), 'load': (5, 0.8)})
+    try:
+        started = time.monotonic()
+        assert ask(client, route).status_code == 502
+        assert total - 0.05 < time.monotonic() - started < total + 0.35
+        time.sleep(0.1)
+        assert not calls
+    finally:
+        release.set()
+
+
+def test_a_later_shorter_pause_does_not_shorten_the_long_one(tmp_path, monkeypatch):
+    clock, calls, entered, blocked = Clock(monkeypatch), [], threading.Event(), threading.Event()
+    def extract(identifier, options):
+        if identifier.endswith('slow'):
+            entered.set()
+            assert blocked.wait(5)
+            raise youtube_says('Unable to download API page: timed out', expected=False)
+        raise youtube_says('Sign in to confirm you’re not a bot')
+    extraction = Mock(side_effect=extract)
+    client = host(tmp_path, stand_in_relay(calls), extraction, downloader=download)
+    with ThreadPoolExecutor(1) as pool:
+        slow = pool.submit(ask, client, '/load', 'ytsearch:slow')
+        try:
+            assert entered.wait(5)
+            assert ask(client, '/load', 'ytsearch:music').status_code == 200
+        finally:
+            blocked.set()
+        assert slow.result().status_code == 200 and extraction.call_count == 2
+    clock.shift = 1795
+    assert ask(client).status_code == 200
+    assert extraction.call_count == 2 and len(calls) == 3
+
+
+@pytest.mark.parametrize('relay_only', [True, False])
+def test_lookups_keep_deno_on_the_relay_and_without_one(tmp_path, relay_only):
+    extraction = extractor()
+    client = TestClient(create_app(TOKEN, extraction, cache_dir=tmp_path, relay_only=relay_only))
+    assert ask(client, '/load').status_code == 200 and ways(extraction) == ['deno']
+
+
 def test_a_relay_that_is_switched_off_is_given_up_quickly(tmp_path):
     timeouts = {}
     def off(request):

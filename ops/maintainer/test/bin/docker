@@ -157,8 +157,13 @@ def run(rest):
         script = mapped(sys.stdin.read())
     argv = [python] + [mapped(a) for a in command[1:]]
     env = {k: mapped(v) for k, v in env.items()} | code_env
+    # MOCK_KILL_HOLD: the batch shell dies before or after its change of the hold, as in 'before free'
+    change = ''.join(command[2:3]) if script and 'release_hold' in script else ''
+    if change and os.environ.get('MOCK_KILL_HOLD') == 'before '+change:
+        kill_batch_shell()
+        return 137
     result = as_user(user, argv, env, stdin=script.encode() if script is not None else None)
-    if os.environ.get('MOCK_KILL_AFTER_HOLD') and script and 'release_hold' in script and command[2:3] == ['hold']:
+    if change and os.environ.get('MOCK_KILL_HOLD') == 'after '+change:
         kill_batch_shell()
     return result.returncode
 

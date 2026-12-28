@@ -131,6 +131,9 @@ sys.exit(0 if (s['gene_env']['GENE_RELEASE_SHA'] == gene and s['settings']['acti
 PY
 }
 journal_has() { grep -qx -- "$1" "$JOURNAL" || fail "journal lacks $1"; }
+closed_as() {  # resumed|resumed_old: the journal's last line, once
+  [[ $(tail -n 1 "$JOURNAL") == "$1" && $(grep -cx -- "$1" "$JOURNAL") == 1 ]] || fail "the journal does not end in one $1"
+}
 journal_lacks() { ! grep -qx -- "$1" "$JOURNAL" || fail "journal has $1"; }
 output_has() { grep -q -- "$1" "$MOCK/out-$RUNS-"* || fail "last output lacks: $1"; }
 expect() {  # old|new [paused(true|false) units(up|down)]: what is recorded, pinned, running and reported

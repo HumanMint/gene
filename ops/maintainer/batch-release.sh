@@ -1009,7 +1009,7 @@ hold_check() {  # [take]: before anything is journaled, refuse another batch's h
     if gene_changes && [[ $(live_sha "$ROOT/release.env" GENE_RELEASE_SHA) == "$G" ]]; then return 0; fi
     if fri_changes && [[ $(live_sha "$FRI_ROOT/release.env" FRI_RELEASE_SHA) == "$F" ]]; then return 0; fi
   fi
-  die "coding is held by another batch, $HOLDER; close that one first (its resume-old)"
+  die "coding is held by another batch, $HOLDER; close that one first: its resume-old, or if it had resumed, repeat its resume or finish its rollback"
 }
 
 fence() {  # [checked]: hold new coding work, let current work finish, and make sure the worker and deployer are stopped.
@@ -1021,7 +1021,7 @@ fence() {  # [checked]: hold new coding work, let current work finish, and make 
   while true; do
     busy=$(state_value busy_jobs)
     [[ $busy == 0 && ! -e $ROOT/deploy-result.json ]] && break
-    (( waited < WAIT_WINDOW )) || die 'work is still building or deploying after 30 minutes; coding waits until resume-old'
+    (( waited < WAIT_WINDOW )) || die 'work is still building or deploying after 30 minutes; coding waits until resume-old, or if this batch had resumed, until its resume is repeated or its rollback finished'
     log 'waiting for current work to finish'; sleep 30; waited=$(( waited + 30 ))
   done
   systemctl stop gene-worker gene-deployer || die 'the worker and deployer did not stop'
@@ -1555,14 +1555,17 @@ no_rollback() {
   if has intent:rollback; then die "a rollback has started; repeat $(gene_changes && echo rollback-gene || echo rollback-fri) until it finishes, then resume-old"; fi
 }
 
+close_batch() {  # resumed|resumed_old: closed first, then freed, so a batch killed in between can't go on and a repeat frees coding
+  [[ ! -f $JOURNAL || $(tail -n 1 "$JOURNAL") == "$1" ]] || mark "$1"  # No journal: free-hold, and its staging folder is gone.
+  coding_hold free
+}
 resume() {
   need gene_recorded fri_switched; check_manifest
   no_rollback
   if has resumed; then
     verify new any-work
     w5_masked || die 'development units must be masked and inactive'
-    coding_hold free  # A rollback refused after its fence holds coding again, and left its intent:pause last.
-    [[ $(tail -n 1 "$JOURNAL") == resumed ]] || mark resumed
+    close_batch resumed  # A rollback refused after its fence holds coding again, and left its intent:pause last.
     log 'already resumed'
     return
   fi
@@ -1574,8 +1577,7 @@ resume() {
   fi
   stay_masked
   write_result
-  coding_hold free
-  mark resumed
+  close_batch resumed
   state
 }
 
@@ -1597,8 +1599,7 @@ resume_old() {
     verify old any-work || exit 1
   fi
   stay_masked
-  coding_hold free
-  mark resumed_old
+  close_batch resumed_old
 }
 
 free_hold() {  # The last resort for a hold that resume-old can't free, or whose staging folder is gone: no container is touched
@@ -1609,7 +1610,7 @@ free_hold() {  # The last resort for a hold that resume-old can't free, or whose
   held=$(jget <(echo "$snapshot") settings.release_hold)
   [[ $held == "${STAGE##*/}" ]] || die "release_hold is '$held', not this batch's name; nothing was changed"
   if (mark() { :; }; coding_hold() { :; }; resume_old) > /dev/null 2>&1; then die 'resume-old still closes this batch; run that instead'; fi
-  coding_hold free; [[ ! -f $JOURNAL ]] || mark resumed_old
+  close_batch resumed_old
 }
 gene_unmoved() {  # A Fri-only rollback puts Fri back beside the Gene it left alone, so that Gene must still be live.
   python3 - "$(state)" "$MANIFEST" "$BASELINE" "$G" <<'PY'

@@ -31,6 +31,7 @@ third=${ST##*/}
 sed -i 's/"guild_connected": true/"guild_connected": false/' "$BATCH_ROOT/data/red/gene-health.json"
 refuses resume-old 'old release is not consistent: gene_health'; hold_is "$third"
 at_batch "$newer" "$live_fri"; live=${ST##*/}
+MOCK_KILL_HOLD='before hold' run 137 rollback-gene 0; journal_has intent:rollback; hold_is "$third"  # a repeat finishes it
 run 0 rollback-gene 0; output_has "coding_held $live taken over from $third"; hold_is "$live"
 [[ $(as_owner "$GENE_PY" -c 'import sqlite3, sys
 print(sqlite3.connect(sys.argv[1]).execute("SELECT count(*) FROM audit WHERE action=\"coding_held\" AND target=? AND detail=?",

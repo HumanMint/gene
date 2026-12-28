@@ -2,7 +2,8 @@
 # Fri-only releases whose Fri phase stops and is repeated. Stopped after its backup, before its claim: the repeat finishes,
 # but not once its hold was emptied by hand and another batch has shipped another Fri; then it changes nothing. Stopped
 # after its claim: the repeat finishes. Nor does a batch that shipped drain again, or one prepared earlier drain at all, once
-# another has shipped: neither holds up the next one.
+# another has shipped: neither holds up the next one. Last, one is killed after its claim, and its resume-old just before and
+# just after it frees coding: its Fri phase refuses from then on, and a repeated resume-old frees coding.
 export MOCK_OLD_G=G
 . "$(dirname "$0")/common.sh"
 batch() { F=$1 ST=$BATCH_ROOT/staging/batch-$G-$1; JOURNAL=$ST/journal; }
@@ -50,4 +51,18 @@ for superseded in "$newer" "$prepared"; do
   hold_is ''
 done
 batch 4444444444444444444444444444444444444444; prep; hold_is "${ST##*/}"
+run 0 gene 0
+rm "$MOCK/killbin/tar"
+cat > "$MOCK/killbin/docker" <<X
+#!/usr/bin/env bash
+case "\$*" in *'stop runtime'*) kill -9 \$PPID; exit 1 ;; esac
+exec "$H/bin/docker" "\$@"
+X
+chmod +x "$MOCK/killbin/docker"
+PATH=$MOCK/killbin:$PATH run 137 fri 1; journal_has intent:embedded_claim
+MOCK_KILL_HOLD='before free' run 137 resume-old 0; closed_as resumed_old; hold_is "${ST##*/}"
+run 4 fri 1; output_has 'already resumed the old release'
+MOCK_KILL_HOLD='after free' run 137 resume-old 0; closed_as resumed_old; hold_is ''
+run 4 fri 1; output_has 'already resumed the old release'
+run 0 resume-old 0; closed_as resumed_old; hold_is ''; journal_lacks fri_switched
 finish

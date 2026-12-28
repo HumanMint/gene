@@ -1,7 +1,8 @@
 # shellcheck shell=bash
 # free-hold, the last way out of a hold. It refuses while resume-old still works, for a batch that isn't the holder, and
 # unless the live pair is the batch's old one and healthy. It closes a batch whose resume-old refuses for good, at any hour
-# and without touching a container, and the next batch goes on. It also frees one whose staging folder is gone.
+# and without touching a container, and the next batch goes on, also when free-hold is killed just before or after it frees.
+# It also frees one whose staging folder is gone.
 . "$(dirname "$0")/common.sh"
 batch=${ST##*/}
 refused() {  # text: free-hold refuses, says why and leaves the hold and the journal
@@ -43,8 +44,9 @@ connected true
 
 at 2026-10-28T08:00:00-07:00
 before=$(sha256sum < "$MOCK/docker.json")
-run 0 free-hold 1
-journal_has resumed_old; expect old; hold_is ''
+MOCK_KILL_HOLD='before free' run 137 free-hold 0; closed_as resumed_old; hold_is "$batch"
+MOCK_KILL_HOLD='after free' run 137 free-hold 0; closed_as resumed_old
+expect old; hold_is ''
 [[ $before == "$(sha256sum < "$MOCK/docker.json")" ]] || fail 'free-hold changed a container'
 at 2026-10-29T04:05:00-07:00
 run 4 gene 1; output_has 'already resumed the old release'

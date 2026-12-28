@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # The owner has coding on, and the live Fri has no release_hold setting. The batch holds coding under its own name from
 # drain until resume, and from a rollback until resume-old. The owner's switch stays as they set it, also when they turn it
-# off and on during the batch.
+# off and on during the batch. A resume killed just before or after it frees coding is finished by a repeat.
 . "$(dirname "$0")/common.sh"
 owner_sets resume
 batch=${ST##*/}
@@ -19,7 +19,9 @@ owner_sets pause
 run 0 fri 0; is true "$batch"  # the new Fri started on it
 owner_sets resume
 run 0 evals 0; run 0 verify-off 0; is false "$batch"
-run 0 resume 0; is false ''; expect new false
+MOCK_KILL_HOLD='before free' run 137 resume 0; closed_as resumed; is false "$batch"
+MOCK_KILL_HOLD='after free' run 137 resume 0; closed_as resumed; is false ''
+run 0 resume 0; closed_as resumed; is false ''; expect new false
 run 0 rollback-gene 0; is false "$batch"
 run 0 resume-old 0; is false ''; expect old false
 finish

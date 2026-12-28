@@ -1029,7 +1029,6 @@ docker() {
   case "$1 $2" in
     'image ls') while read -r tag; do [[ $tag != "$5:"* ]] || echo "$tag"; done < "$IMAGE_LIST" ;;
     'image rm') grep -Fxv -- "$3" "$IMAGE_LIST" > "$IMAGE_LIST.next"; mv "$IMAGE_LIST.next" "$IMAGE_LIST" ;;
-    'image prune') [[ $* == 'image prune -f' ]] ;;
     *) return 1 ;;
   esac
 }

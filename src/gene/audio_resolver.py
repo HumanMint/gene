@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import logging
 import os
 import re
 import shutil
@@ -26,6 +27,7 @@ from pydantic import BaseModel, Field
 
 from gene.audio_cache import MEDIA_EXTENSIONS, VIDEO_ID, MediaCache, checked
 
+LOG = logging.getLogger('gene.audio.resolver')
 YOUTUBE_HOSTS = {'youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be'}
 # A refusal crosses the relay, host and runtime only as one of these fixed codes in this
 # header. Upstream text, stream URLs and extractor traces never travel with it.
@@ -33,8 +35,8 @@ REFUSAL_HEADER = 'X-Gene-Refusal'
 REFUSALS = {'too_long': 'Use a public track no longer than 30 minutes.',
             'too_large': 'This track exceeds the 64 MiB audio limit.',
             'unsupported': 'This source currently supports ordinary public YouTube tracks.'}
-# With a relay: seconds for the local try and for the whole answer. Red waits 95 s, the audio node 60 s.
-LIMITS = {'download': (30, 90), 'load': (15, 55)}
+# With a relay: seconds for the local tries and for the whole answer. Red waits 95 s, the audio node 60 s.
+LIMITS = {'fast': 10, 'download': (30, 90), 'load': (15, 55)}
 # YouTube's words as yt-dlp passes them on. Those that block this host are looked for first.
 BLOCKED = re.compile('not a bot|captcha|rate-limited|available, try again later|too many requests|http error 429', re.I)
 RULED_OUT = re.compile('(?is)^(?!.*in your country).*(private video|is private|(been|was) removed|members.only|channel.s '
@@ -200,26 +202,33 @@ def create_app(token: str | None = None, extractor=None, *, cache_dir=None, down
                 return path, row
 
     def here_first(kind, here, relay, started):
-        """Try on this host, then ask the backup relay, both within the request's limits."""
+        """Try on this host, then ask the backup relay, all within the request's limits: (way, answer)."""
         nonlocal paused_until
         limit, total = limits[kind]
-        def within(pool, work, seconds):
+        # Without Deno a song is here in about 2 s, but some are refused; those get the slower way.
+        ways = ([('fast', calls, limits['fast']), ('deno', downloads, limit)] if kind == 'download'
+                else [('lookup', calls, limit)])
+        local_end = time.monotonic() + limit
+        def within(pool, seconds, work, *args):
             seconds = min(seconds, started + total - time.monotonic())
             if seconds <= 0:
                 raise TimeoutError  # Starts nothing: an unread transfer would keep the relay busy.
             # yt-dlp cannot be interrupted: a dropped call ends by itself and nobody reads its result.
-            call = pool.submit(work)
+            call = pool.submit(work, *args)
             try:
                 return call.result(seconds)
             finally:
                 call.cancel()
 
-        if paused_until <= time.monotonic() < started + total:
-            try:
-                return within(downloads if kind == 'download' else calls, here, limit)
-            except Exception as exc:
-                paused_until = max(paused_until, time.monotonic() + local_pause(exc))
-        return within(calls, relay, total)
+        for way, pool, seconds in ways:
+            if paused_until <= time.monotonic() < started + total:
+                try:
+                    return way, within(pool, min(seconds, local_end - time.monotonic()), here, way)
+                except Exception as exc:
+                    pause = local_pause(exc)
+                    if way != 'fast' or pause > 120:  # Only a block ends the local tries after the fast one.
+                        paused_until = max(paused_until, time.monotonic() + pause)
+        return 'relay', within(calls, total, relay)
 
     def download(result, folder, max_bytes):
         if downloader:
@@ -243,14 +252,14 @@ def create_app(token: str | None = None, extractor=None, *, cache_dir=None, down
         if not hmac.compare_digest(authorization, 'Bearer ' + token):
             raise HTTPException(401, 'Invalid resolver credentials')
 
-    def extract(identifier, *, flat):
+    def extract(identifier, *, flat, fast=False):
         options = {'quiet': True, 'no_warnings': True, 'logger': QuietLogger(),
                    'skip_download': True, 'noplaylist': not flat, 'playlistend': 100,
                    'extract_flat': 'in_playlist' if flat else False,
-                   'format': 'bestaudio/best', 'socket_timeout': 20, 'retries': 1,
+                   'format': 'bestaudio' if fast else 'bestaudio/best', 'socket_timeout': 20, 'retries': 1,
                    'extractor_retries': 1, 'cachedir': False,
-                   # Lookups on the bot's host do without Deno; only its downloads need it.
-                   'js_runtimes': {} if flat and relay_url else {'deno': {'path': os.getenv('GENE_DENO_PATH', '/opt/homebrew/bin/deno')}}}
+                   # Lookups on the bot's host and the fast way do without Deno.
+                   'js_runtimes': {} if fast or flat and relay_url else {'deno': {'path': os.getenv('GENE_DENO_PATH', '/opt/homebrew/bin/deno')}}}
         if not slots.acquire(blocking=False):
             raise HTTPException(429, 'Audio extraction is busy. Try again in a moment.')
         try:
@@ -281,7 +290,7 @@ def create_app(token: str | None = None, extractor=None, *, cache_dir=None, down
             saved = cache.metadata(video)
             if saved:
                 return {'tracks': [saved], 'search': False, 'playlist': False, 'name': 'YouTube'}
-        def lookup():
+        def lookup(way=None):
             result = extract(identifier, flat=True)
             rows = result.get('entries') if result.get('_type') in ('playlist', 'multi_video') else [result]
             tracks = []
@@ -296,17 +305,20 @@ def create_app(token: str | None = None, extractor=None, *, cache_dir=None, down
                     'name': result.get('title') or 'YouTube'}
         try:
             if relay_url:
-                return here_first('load', lookup, lambda: remote('/load', body.identifier), started)
+                return here_first('load', lookup, lambda: remote('/load', body.identifier), started)[1]
         except HTTPException:
             raise
         except Exception:
             raise HTTPException(502, 'The home download relay is unavailable. Cached tracks still work.') from None
         return lookup()
 
-    def prepare(identifier, folder, max_bytes):
+    def prepare(identifier, folder, max_bytes, fast=False):
         for attempt in range(2):
-            result = extract('https://www.youtube.com/watch?v=' + identifier, flat=False)
+            result = extract('https://www.youtube.com/watch?v=' + identifier, flat=False, fast=fast)
             duration = result.get('duration') or 0
+            if fast and not (result.get('is_live') or public_stream(result.get('url', ''))
+                             and result.get('protocol') == 'https' and duration > 0):
+                raise ValueError('No usable stream without Deno')
             if result.get('is_live') or not public_stream(result.get('url', '')):
                 raise refusal('unsupported')
             if duration > 1800:
@@ -319,6 +331,8 @@ def create_app(token: str | None = None, extractor=None, *, cache_dir=None, down
                 raise ValueError('Another video, or this try was dropped')
             try:
                 path = download(result, folder, max_bytes)
+                if relay_url and path.exists() and path.stat().st_size != (result.get('filesize') or path.stat().st_size):
+                    raise ValueError('Incomplete download')
                 return path, {'identifier': identifier, 'title': (result.get('title') or 'YouTube track')[:300],
                     'author': (result.get('uploader') or result.get('channel') or 'YouTube')[:300],
                     'length': int(result['duration'] * 1000),
@@ -326,7 +340,7 @@ def create_app(token: str | None = None, extractor=None, *, cache_dir=None, down
             except (ValueError, HTTPException):
                 raise
             except Exception:
-                if attempt:
+                if attempt or fast:
                     raise
                 # Refresh a rejected/expired stream URL and discard its partial transfer.
                 for path in folder.iterdir():
@@ -378,15 +392,19 @@ def create_app(token: str | None = None, extractor=None, *, cache_dir=None, down
         if not VIDEO_ID.fullmatch(body.identifier):
             raise HTTPException(400, 'A video ID is required')
         def obtain(folder, maximum):
-            def here():
-                own = folder / 'local'  # Apart from the relay's file, which may follow while this try still runs.
+            def here(way):
+                own = folder / way  # Apart from the next way's file, which may follow while this try still runs.
                 own.mkdir()
-                path, row = prepare(body.identifier, own, maximum)
+                path, row = prepare(body.identifier, own, maximum, way == 'fast')
                 return checked(path, own, maximum), row
-            path, row = (here_first('download', here, lambda: receive(body.identifier, folder, maximum), started)
-                         if relay_url else prepare(body.identifier, folder, maximum))
+            if relay_url:
+                way, (path, row) = here_first('download', here, lambda: receive(body.identifier, folder, maximum), started)
+                path = path.replace(folder / path.name)
+                LOG.warning('Song fetched: %s', way)  # The level that uvicorn's settings in main() let through.
+            else:
+                path, row = prepare(body.identifier, folder, maximum)
             rows.append(row)
-            return path.replace(folder / path.name) if relay_url else path
+            return path
         try:
             if not cache.lock.acquire(timeout=limits['download'][1] if relay_url else -1):
                 raise TimeoutError

@@ -29,6 +29,8 @@ owner_is "$ST"; embedded_is "$F"; journal_has intent:embedded_claim; journal_has
 [[ $(grep -c 'stop gene-' "$MOCK/docker.log") == 0 ]] || fail 'a Gene container was stopped'
 before=$(effects); BATCH_ATTEMPT=1 run 1 baseline 0
 output_has 'journal-owned recovery'
+MAINTENANCE_EXCEPTION='owner, 2026-10-28: test exception' BATCH_ATTEMPT=1 run 1 baseline 0
+output_has 'journal-owned recovery'  # the exception lifts the window, never the active owner's claim
 [[ $(effects) == "$before" ]] || fail 'a foreign batch had effects beside the active owner'
 run 0 evals 0; run 0 verify-off 0; run 0 resume 0; run 0 cleanup 0
 owner_is "$ST"; embedded_is "$F"; units down

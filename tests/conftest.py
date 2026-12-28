@@ -48,19 +48,13 @@ def pytest_collection_modifyitems(config, items):
 
 gene_test_config = TemporaryDirectory(prefix='gene-test-config-')
 os.environ['XDG_CONFIG_HOME'] = gene_test_config.name
-# Tomorrow's window, not a fixed date: gene #65 allows one deployment per local day, counted from rows the store
-# dates with the real clock. Real rows always fall on an earlier day than the window, so a test's own deployments
-# never use up that day (a fixed date broke every test with two deployments once it arrived).
-def inside_window():
-    """Tomorrow's 04:05, worked out on every call, so a run that crosses midnight still dates its rows the day before."""
-    zone = ZoneInfo('America/Los_Angeles')
-    return dt.datetime.combine(dt.datetime.now(zone).date()+dt.timedelta(days=1), dt.time(4, 5), zone).timestamp()
 
 
 @pytest.fixture(autouse=True)
 def inside_maintenance_window(monkeypatch):
     """Deployments start only in the production window; tests not about the window run inside it."""
-    monkeypatch.setattr('gene.maintenance.clock', inside_window)
+    window = dt.datetime(2026, 10, 28, 4, 5, tzinfo=ZoneInfo('America/Los_Angeles')).timestamp()
+    monkeypatch.setattr('gene.maintenance.clock', lambda: window)
 
 
 # Distinct synthetic events made in the same millisecond get distinct IDs, as Discord's own sequence bits do: two

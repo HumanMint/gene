@@ -52,8 +52,9 @@ job approvals or expand feature-job paths to the Fri repository.
   maintenance window below) without asking for a second approval. Record the exact
   released SHA and retain backups, health checks, and rollback protection.
 - Production maintenance window (owner, 2026-10-27; widened 2026-10-28): production changes
-  happen only in [03:30, 07:30) America/Los_Angeles (DST-aware), with at most one regular release
-  batch per local day. That covers release phases (`baseline` too: it takes the lock
+  happen only in [03:30, 07:30) America/Los_Angeles (DST-aware), with no daily limit since
+  2026-12-25: releases may follow one another once the one before is resumed or rolled back and
+  healthy. That covers release phases (`baseline` too: it takes the lock
   and writes staging), uploads, host image builds and rehearsals, eval containers and
   live evals on the host or Fri's subscription, live config, restarts and patch-notes
   posts. Outside it: local work, offline tests, reviews and PR/merge work, plus
@@ -68,12 +69,8 @@ job approvals or expand feature-job paths to the Fri repository.
   reason, before/after SHAs, restart duration, outcome, exception), never secrets or
   member content. It binds both routes to production:
   `ops/maintainer/batch-release.sh` (with `gene.fri_release`) and the automatic
-  deployer's `/deploy/claim`, including approved feature and repair jobs. The daily batch
-  is shared across both routes (owner, 2026-10-27): a maintainer batch that drains or one
-  automatic feature or repair deployment, whichever comes first; a critical (P0) fix is
-  exempt from that cap, never from the window (`CRITICAL_FIX`, `gene.maintenance critical`),
-  and rollbacks never count. Code enforces it on both routes
-  (`ops/maintainer/batch-release.md`).
+  deployer's `/deploy/claim`, including approved feature and repair jobs. Code enforces the
+  window on both routes (`ops/maintainer/batch-release.md`).
 - The owner grants standing authorization for the controller's `existing-features-v1`
   repair policy. Fresh fault reports may enter isolated verification automatically.
   Before feature code changes, require a baseline test pass, a new regression failing

@@ -8,9 +8,7 @@
 # Prints no secrets: env files are passed to Docker, copied or compared, never read into output.
 # Every controller DB access runs as the DB owner in a throwaway container of the old runtime
 # image, so no root SQLite client leaves journal files the controller cannot open, and none
-# of it needs a working controller. The one exception is the daily cap's read-only check
-# (drained_today), which runs before anything else: a read-only connection creates no journal,
-# and SQLite gives a shared-memory file it creates as root to the DB owner.
+# of it needs a working controller.
 set -Eeuo pipefail
 umask 077
 
@@ -238,17 +236,6 @@ db.execute('INSERT INTO audit(at,actor,action,target,detail) VALUES (?,?,?,?,?)'
            (time.time(), 'maintainer:claude', 'fri_release', sha, detail))
 db.execute('COMMIT')
 print('fri_active_sha =', sha[:7])
-PY
-}
-
-audit() {  # action target
-  db_py "$@" <<'PY'
-import sqlite3, sys, time
-db = sqlite3.connect('/data/gene.sqlite3', timeout=30)
-with db:
-    db.execute('INSERT INTO audit(at,actor,action,target,detail) VALUES (?,?,?,?,?)',
-               (time.time(), 'maintainer:claude', sys.argv[1], sys.argv[2], 'Chat-authorized batched maintainer release'))
-db.close()
 PY
 }
 
@@ -1052,18 +1039,7 @@ fence() {  # Pause new work, let current work finish, and make sure the worker a
 drain() {
   need baseline; check_manifest
   fence
-  if ! has drained; then
-    local used
-    # The gate looked before this batch held the lock, so another one can have drained since. This batch
-    # changed nothing but the fence, and once closed never goes forward.
-    if [[ -z $EXCEPTION && -z $CRITICAL ]] && used=$(drained_today); then
-      log "today's batch was used during the drain ($used)"
-      resume_old
-      die "today's batch was used during the drain ($used); this pair waits for a later day"
-    fi
-    audit "$DRAINED" "${STAGE##*/}"  # Before the journal line, so a drained batch always holds the controller's claims.
-    mark drained
-  fi
+  if ! has drained; then mark drained; fi
   if closed_during 'the drain'; then
     resume_old
     die 'the window closed during the drain; development resumed at the old release, and this pair waits for a later window'
@@ -1452,18 +1428,22 @@ fri() {
     has fri_switched || mark fri_switched
     return
   fi
-  if ! gene_changes && ! has fri_backup; then
-    # The pins and record rollback-fri restores. Taken once, before the first attempt: a retry after a
-    # crash must not record its partial state as the old release.
+  if ! gene_changes && [[ $TOPOLOGY != embedded_active_self ]]; then
+    # Until its own claim this batch has switched nothing, so the live release must still be its old one, on a repeat too:
+    # another batch can have shipped since it stopped.
     fence
     verify old
-    local B
-    B=$ROOT/backups/maintainer-fri-$F-$(date +%s)
-    mkdir -m 700 "$B"
-    cp -p "$FRI_ROOT/release.env" "$B/fri-release.env"
-    cp -p "$FRI_ROOT/release.json" "$B/fri-release.json"
-    mset backup "$B"
-    mark fri_backup
+    if ! has fri_backup; then
+      # The pins and record rollback-fri restores. Taken once, before the first attempt: a retry after a
+      # crash must not record its partial state as the old release.
+      local B
+      B=$ROOT/backups/maintainer-fri-$F-$(date +%s)
+      mkdir -m 700 "$B"
+      cp -p "$FRI_ROOT/release.env" "$B/fri-release.env"
+      cp -p "$FRI_ROOT/release.json" "$B/fri-release.json"
+      mset backup "$B"
+      mark fri_backup
+    fi
   fi
   if closed_during 'the Fri preparation'; then fri_window_recover; fi
   local switching
@@ -1771,21 +1751,16 @@ cleanup() {
 }
 
 # Production maintenance window (owner policy, 2026-10-27; widened 2026-10-28). Forward phases start
-# only in WINDOW, following daylight saving, and one production batch runs per local day across
-# both routes: a batch that drains here, or an automatic feature or repair deployment. A wait that
-# crosses the close takes the batch's safe path instead of switching. Recovery runs at any hour, and
-# an unknown clock or zone counts as closed. MAINTENANCE_EXCEPTION carries the owner's explicit
-# exception; CRITICAL_FIX, a P0 fix's reason, lifts only the daily cap. The log records both.
-# src/gene/maintenance.py holds the same window and cap for the deployer; tests/test_maintenance.py
-# keeps WINDOW_OPENS and WINDOW_CLOSES equal to its OPENS and CLOSES.
+# only in WINDOW, following daylight saving. A wait that crosses the close takes the batch's safe
+# path instead of switching. Recovery runs at any hour, and an unknown clock or zone counts as
+# closed. MAINTENANCE_EXCEPTION carries the owner's explicit exception, and the log records it.
+# src/gene/maintenance.py holds the same window for the deployer; tests/test_maintenance.py keeps
+# WINDOW_OPENS and WINDOW_CLOSES equal to its OPENS and CLOSES.
 WINDOW_OPENS=03:30
 WINDOW_CLOSES=07:30
 WINDOW="[$WINDOW_OPENS, $WINDOW_CLOSES) America/Los_Angeles"
 ACTIONS=$ROOT/production-actions.jsonl
 EXCEPTION=${MAINTENANCE_EXCEPTION:-}
-CRITICAL=${CRITICAL_FIX:-}
-[[ $CRITICAL =~ [^[:space:]] ]] || CRITICAL=''  # A blank reason is no reason.
-DRAINED=batch_drained  # The controller's audit action for a drained batch: maintenance.DRAINED holds claims for the day.
 STARTED_AT=$(date +%s 2>/dev/null || true)  # Instrumentation only: an unreadable clock never blocks recovery.
 RESTART_S='' REFUSED='' NOTE=''  # NOTE: said last and in the log line
 now_epoch() { TZ=UTC date +%s; }  # The window's clock; the offline tests shift only this call.
@@ -1823,74 +1798,6 @@ closed_during() {  # what: true, with a note, when the window closed during this
   [[ -z $EXCEPTION ]] && ! window_open || return 1
   log "the maintenance window closed during $1: no switch starts now; taking this batch's safe path"
 }
-drained_today() {  # True, naming why, when today's batch is used: another batch drained, or an automatic
-  # feature or repair deployment ran, on today's local date. Anything unknown counts as used. The
-  # controller's own deployment record decides for automatic deployments, as /deploy/claim's cap does
-  # (maintenance.batch_used); the action log only adds the lines a deployer wrote.
-  local now rc=0
-  now=$(now_epoch) && [[ $now =~ ^[0-9]+$ ]] || { echo 'the clock is unknown'; return 0; }
-  python3 - "$now" "$ROOT/staging" "$STAGE" "$ACTIONS" "$DB" <<'PY' || rc=$?
-import datetime as dt, glob, json, os, re, sqlite3, sys
-from contextlib import closing
-from pathlib import Path
-from zoneinfo import ZoneInfo
-zone = ZoneInfo('America/Los_Angeles')
-now, staging, stage, actions, database = int(sys.argv[1]), *sys.argv[2:6]
-today = dt.datetime.fromtimestamp(now, zone).date()
-deployment = re.compile(r'deploy (\S+) job \S+$')  # gene.deploy's line, whatever its outcome
-def day(stamp):  # A deployment's local date from its time with offset; an undated one counts as today.
-    try:
-        moment = dt.datetime.fromisoformat(stamp)
-    except (TypeError, ValueError):
-        return today
-    return moment.astimezone(zone).date() if moment.tzinfo else today
-logged = {}  # batch dir name -> local dates its drain completed, from the action log
-if os.path.exists(actions):
-    for line in open(actions, errors='replace'):
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(row, dict):
-            continue
-        if row.get('action') == 'batch-release drain' and row.get('outcome') == 'ok':
-            logged.setdefault(row.get('stage'), set()).add(row.get('local_date'))
-        found = deployment.match(row['action']) if isinstance(row.get('action'), str) else None
-        # A rollback never counts. One dated after today counts: the clock went back.
-        if found and found[1] != 'rollback' and day(row.get('at')) >= today:
-            print('an automatic deployment ran today:', row['action'])
-            sys.exit(0)
-for journal in glob.glob(staging+'/batch-*/journal'):
-    path = os.path.dirname(journal)
-    if path == stage or 'drained' not in open(journal).read().split():
-        continue
-    # A batch drained before the log existed is dated by its journal's last change.
-    dates = logged.get(os.path.basename(path)) or {
-        dt.datetime.fromtimestamp(os.stat(journal).st_mtime, zone).date().isoformat()}
-    if today.isoformat() in dates:
-        print('a batch already drained today:', os.path.basename(path))
-        sys.exit(0)
-# Every deployment claimed since local midnight but a rollback, whatever its outcome, also one whose job is
-# gone or one dated later (the clock went back). Read-only (mode=ro): a missing DB is an error, never created.
-since = dt.datetime.combine(today, dt.time(0), tzinfo=zone).timestamp()
-try:
-    with closing(sqlite3.connect(Path(database).absolute().as_uri()+'?mode=ro', uri=True, timeout=30)) as db:
-        claimed = db.execute("SELECT d.job_id, j.kind FROM deployments d LEFT JOIN jobs j ON j.id=d.job_id "
-                             "WHERE d.at>=? AND j.kind IS NOT 'rollback' ORDER BY d.at LIMIT 1", (since,)).fetchone()
-except sqlite3.Error as exc:
-    print(f"the controller's deployment history could not be read ({exc}), so today's batch counts as used")
-    sys.exit(0)
-if claimed:
-    print('the controller claimed an automatic deployment today:', claimed[1] or 'unrecorded', 'job', claimed[0])
-    sys.exit(0)
-sys.exit(3)
-PY
-  case $rc in
-    0) return 0 ;;
-    3) return 1 ;;
-    *) echo "today's batches could not be read"; return 0 ;;
-  esac
-}
 touched() { has drained || has intent:pause; }  # This batch has fenced development, or begun to.
 safe_path() {  # What this batch may do outside the window, from its journal.
   if ! touched; then echo 'Production is untouched; start again in the next window.'
@@ -1914,15 +1821,10 @@ gate() {
     resume) w5_verified_off && return 0 ;;  # Service resumes on a release that passed its gates.
   esac
   if has resumed_old && [[ $PHASE =~ ^(drain|gene|fri|evals|resume)$ ]]; then
-    refuse 'this batch already resumed the old release; a retry is a new batch (BATCH_ATTEMPT) in a later window'
+    refuse 'this batch already resumed the old release; a retry is a new batch (BATCH_ATTEMPT)'
   fi
   if [[ -n $EXCEPTION ]]; then log "maintenance exception: $EXCEPTION"; return 0; fi
   window_open || refuse "outside the maintenance window $WINDOW, or the clock or zone is unknown"
-  local used
-  if [[ $PHASE =~ ^(baseline|stage|rehearse|drain)$ ]] && ! has drained && used=$(drained_today); then
-    [[ -n $CRITICAL ]] || refuse "$used; one production batch per local day. Only a P0 fix goes ahead, with CRITICAL_FIX='<reason>'"
-    log "critical fix: $CRITICAL ($used)"
-  fi
 }
 live_sha() { sed -n "s/^$2=//p" "$1" 2>/dev/null | head -n 1 || true; }
 since() {  # epoch: seconds from then to now, or nothing when either clock read failed
@@ -1937,7 +1839,7 @@ log_action() {  # rc: this command's line in the production-action log; it never
   if [[ -n $REFUSED ]]; then outcome="refused: $REFUSED"; elif (( rc )); then outcome="failed: exit $rc"; fi
   python3 - "$ACTIONS" "$(now_epoch)" "$PHASE" "$(basename "$STAGE")" "$BEFORE_G" "$BEFORE_F" \
     "$(live_sha "$ROOT/release.env" GENE_RELEASE_SHA)" "$(live_sha "$FRI_ROOT/release.env" FRI_RELEASE_SHA)" \
-    "$(since "$STARTED_AT")" "$RESTART_S" "$outcome" "$EXCEPTION${CRITICAL:+${EXCEPTION:+; }critical fix: $CRITICAL}" "${SUDO_USER:-$(id -un)}" \
+    "$(since "$STARTED_AT")" "$RESTART_S" "$outcome" "$EXCEPTION" "${SUDO_USER:-$(id -un)}" \
     "${BATCH_TRIGGER:-maintainer}" "$G" "$F" "$NOTE" <<'PY' || echo 'WARN: the production-action log was not written' >&2
 import datetime as dt, fcntl, json, os, sys
 (path, now, phase, stage, before_g, before_f, after_g, after_f, duration, restart, outcome, exception, actor,

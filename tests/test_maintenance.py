@@ -17,7 +17,7 @@ from gene import maintenance
 from gene.deploy import Deployer
 from gene.gene_controls import COMMANDS
 from gene.store import Store
-from tests.controller import proposed, ready_store
+from tests.controller import proposed
 
 SCRIPT = Path(__file__).parents[1] / 'ops/maintainer/batch-release.sh'
 G, F = 'b' * 40, 'c' * 40
@@ -378,148 +378,10 @@ def clocks(monkeypatch, text):
     monkeypatch.setattr(time, 'time', lambda: at(text))
 
 
-def drained(store, when):
-    """The audit row batch-release.sh's drain leaves in the controller DB."""
-    with store.connection() as db:
-        db.execute('INSERT INTO audit(at,actor,action,target,detail) VALUES (?,?,?,?,?)',
-                   (at(when), 'maintainer:claude', maintenance.DRAINED, 'batch-x', ''))
-
-
 def approved(store, sha, source):
     job = proposed(store, sha, source)
     store.approve(job['id'], sha, 'owner')
     return job
-
-
-@pytest.mark.parametrize('success', [True, False])
-def test_an_automatic_deploy_uses_the_days_batch_whatever_its_outcome(store, monkeypatch, success):
-    clocks(monkeypatch, '2026-10-28T04:05:00-07:00')
-    first = approved(store, G, 'message-1')
-    claimed = store.claim_deploy()
-    assert claimed['id'] == first['id']
-    store.finish_deploy(claimed['id'], claimed['lease'], success, 'Healthy' if success else 'Failed')
-    second = approved(store, 'e'*40, 'message-2')
-    clocks(monkeypatch, '2026-10-28T04:30:00-07:00')
-    assert store.claim_deploy() is None
-    assert store.get(second['id'])['state'] == 'approved'  # deferred, untouched
-    clocks(monkeypatch, '2026-10-29T04:05:00-07:00')  # the next day's window
-    assert store.claim_deploy()['id'] == second['id']
-
-
-def test_a_maintainer_drain_today_defers_automatic_claims(store, monkeypatch):
-    job = approved(store, G, 'message-1')
-    drained(store, '2026-10-27T04:10:00-07:00')  # yesterday's batch leaves today alone
-    drained(store, '2026-10-28T04:02:00-07:00')
-    clocks(monkeypatch, '2026-10-28T04:30:00-07:00')
-    assert store.claim_deploy() is None
-    assert store.get(job['id'])['state'] == 'approved'
-    clocks(monkeypatch, '2026-10-29T04:05:00-07:00')
-    assert store.claim_deploy()['id'] == job['id']
-
-
-def test_rollbacks_neither_wait_for_nor_use_the_days_batch(store, monkeypatch):
-    clocks(monkeypatch, '2026-10-28T04:05:00-07:00')
-    first = approved(store, G, 'message-1')
-    claimed = store.claim_deploy()
-    store.finish_deploy(claimed['id'], claimed['lease'], True, 'Healthy')
-    clocks(monkeypatch, '2026-10-28T13:00:00-07:00')  # today's batch is used; restoring service isn't held
-    rollback = store.rollback('guild', 'owner')
-    claimed = store.claim_deploy()
-    assert claimed['id'] == rollback['id'] != first['id']
-    store.finish_deploy(claimed['id'], claimed['lease'], True, 'Healthy')
-    clocks(monkeypatch, '2026-10-29T01:00:00-07:00')
-    drained(store, '2026-10-28T23:59:59-07:00')
-    rollback = store.rollback('guild', 'owner')
-    claimed = store.claim_deploy()
-    assert claimed['id'] == rollback['id']
-    store.finish_deploy(claimed['id'], claimed['lease'], True, 'Healthy')
-    job = approved(store, 'e'*40, 'message-2')
-    clocks(monkeypatch, '2026-10-29T04:10:00-07:00')  # the night's rollback left the day's batch unused
-    assert store.claim_deploy()['id'] == job['id']
-
-
-def test_a_critical_fix_skips_the_cap_but_not_the_window(store, monkeypatch, tmp_path):
-    job = approved(store, G, 'message-1')
-    drained(store, '2026-10-28T04:02:00-07:00')
-    clocks(monkeypatch, '2026-10-28T04:20:00-07:00')
-    assert store.claim_deploy() is None
-    assert maintenance.mark_critical(store.path, job['id'], 'P0: replies leak a DM', 'maintainer:test') == G
-    clocks(monkeypatch, '2026-10-28T07:50:00-07:00')
-    assert store.claim_deploy() is None  # still only inside the window
-    clocks(monkeypatch, '2026-10-28T04:30:00-07:00')
-    assert store.claim_deploy()['id'] == job['id']
-    with store.connection() as db:
-        assert tuple(db.execute('SELECT actor,detail FROM audit WHERE action="critical_fix" AND target=?',
-                                (job['id'],)).fetchone()) == ('maintainer:test', f'{G}: P0: replies leak a DM')
-
-
-def test_a_critical_mark_holds_only_for_the_commit_it_named(store, monkeypatch):
-    job = approved(store, G, 'message-1')
-    with store.connection() as db:
-        db.execute('INSERT INTO critical_fixes VALUES (?,?,?,?,?)', (job['id'], 'e'*40, 'P0', 'test', 0))
-    drained(store, '2026-10-28T04:02:00-07:00')
-    clocks(monkeypatch, '2026-10-28T04:20:00-07:00')
-    assert store.claim_deploy() is None
-
-
-def test_an_unknown_clock_zone_or_history_counts_as_a_used_batch(store, monkeypatch):
-    job = store.get(approved(store, G, 'message-1')['id'])
-    clocks(monkeypatch, '2026-10-28T04:20:00-07:00')
-    with store.connection() as db:
-        assert maintenance.batch_used(db, job) is False
-        monkeypatch.setattr(maintenance, 'clock', lambda: float('nan'))
-        assert maintenance.batch_used(db, job) is True
-        clock(monkeypatch, '2026-10-28T04:20:00-07:00')
-        monkeypatch.setattr(maintenance, 'ZONE', 'Nowhere/Missing')
-        assert maintenance.batch_used(db, job) is True
-        monkeypatch.setattr(maintenance, 'ZONE', 'America/Los_Angeles')
-        # A deployment dated after now (the clock went back), or one whose job is gone, still counts.
-        db.execute('INSERT INTO deployments VALUES (?,?,?,?,?)', ('gone', G, OLD_G, 'deployed', at('2026-10-30T04:00:00-07:00')))
-        assert maintenance.batch_used(db, job) is True
-
-
-@pytest.mark.parametrize('reason,state,kind,error', [
-    ('   ', 'approved', 'feature', 'P0 reason'),
-    ('P0: crash', 'review', 'feature', 'approved feature or repair'),
-    ('P0: crash', 'approved', 'rollback', 'approved feature or repair'),
-    ('P0: crash', 'deployed', 'repair', 'approved feature or repair'),
-])
-def test_marking_a_critical_fix_refuses_bad_input(store, reason, state, kind, error):
-    job = approved(store, G, 'message-1')
-    with store.connection() as db:
-        db.execute('UPDATE jobs SET state=?,kind=? WHERE id=?', (state, kind, job['id']))
-    with pytest.raises(ValueError, match=error):
-        maintenance.mark_critical(store.path, job['id'], reason, 'maintainer:test')
-    with pytest.raises(ValueError, match='approved feature or repair'):
-        maintenance.mark_critical(store.path, 'f'*12, 'P0: crash', 'maintainer:test')
-    with store.connection() as db:
-        assert not db.execute('SELECT 1 FROM critical_fixes').fetchone()
-        assert not db.execute('SELECT 1 FROM audit WHERE action="critical_fix"').fetchone()
-
-
-def test_the_critical_command_logs_its_reason_and_lists_marks_without_member_content(tmp_path, monkeypatch, capsys):
-    root = tmp_path/'srv/gene'
-    store = ready_store(root/'data/controller/gene.sqlite3')
-    job = approved(store, G, 'message-1')
-    clocks(monkeypatch, '2026-10-28T10:00:00-07:00')
-    monkeypatch.setenv('SUDO_USER', 'mint')
-    maintenance.main(['--root', str(root), 'critical', job['id'], '--reason', 'P0: a crash on every reply'])
-    row = json.loads((root/'production-actions.jsonl').read_text().splitlines()[-1])
-    assert row['action'] == f"mark critical fix job {job['id']}" and row['outcome'] == 'ok'
-    assert row['exception'] == 'P0: a crash on every reply' and row['actor'] == 'mint'
-    assert row['at'].startswith('2026-10-28T10:00:00-07:00')
-    capsys.readouterr()
-    maintenance.main(['--root', str(root), 'critical-list'])
-    listed = json.loads(capsys.readouterr().out)
-    assert listed == [{'job_id': job['id'], 'kind': 'feature', 'state': 'approved', 'sha': G, 'current': True,
-                       'reason': 'P0: a crash on every reply', 'actor': 'maintainer:mint',
-                       'marked_at': '2026-10-28T10:00:00-07:00'}]
-    with pytest.raises(SystemExit, match='P0 reason'):
-        maintenance.main(['--root', str(root), 'critical', job['id'], '--reason', ' '])
-    assert json.loads((root/'production-actions.jsonl').read_text().splitlines()[-1])['outcome'].startswith('refused')
-    with pytest.raises(SystemExit):  # a wrong root never creates a database
-        maintenance.main(['--root', str(tmp_path/'nowhere'), 'critical', job['id'], '--reason', 'P0: crash'])
-    assert not (tmp_path/'nowhere/data/controller/gene.sqlite3').exists()
 
 
 def deployer(tmp_path):
@@ -601,9 +463,6 @@ def controller_db(path):
         db.executescript('''
             PRAGMA journal_mode=WAL;
             CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-            CREATE TABLE jobs (id TEXT PRIMARY KEY, kind TEXT NOT NULL);
-            CREATE TABLE deployments (job_id TEXT PRIMARY KEY, sha TEXT NOT NULL, previous_sha TEXT NOT NULL,
-                state TEXT NOT NULL, at REAL NOT NULL);
             CREATE TABLE audit (id INTEGER PRIMARY KEY, at REAL NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL,
                 target TEXT NOT NULL, detail TEXT NOT NULL);
             INSERT INTO settings VALUES ('active_sha', ''), ('paused', 'false');
@@ -613,11 +472,9 @@ def controller_db(path):
 
 # The release script itself, run against an empty root: the gate runs before its lock, staging or
 # anything else, so a refusal leaves only its log line.
-def script(tmp_path, phase, when, journal=(), extra_env=None, g=G, db=True):
+def script(tmp_path, phase, when, journal=(), extra_env=None, g=G):
     root = tmp_path/'srv/gene'
     root.mkdir(parents=True, exist_ok=True)
-    if db and not (root/'data/controller/gene.sqlite3').exists():
-        controller_db(root/'data/controller/gene.sqlite3')  # The daily cap reads the controller's deployments.
     if journal:
         stage = root/f'staging/batch-{g}-{F}'
         stage.mkdir(parents=True, exist_ok=True)
@@ -702,160 +559,6 @@ def test_an_owner_exception_is_let_through_and_recorded(tmp_path):
                           extra_env={'MAINTENANCE_EXCEPTION': 'owner, 2026-10-28: emergency fix'})
     assert 'REFUSED' not in out.stderr and 'maintenance exception: owner, 2026-10-28' in out.stdout
     assert rows[-1]['exception'] == 'owner, 2026-10-28: emergency fix'
-
-
-@needs_bash4
-def test_one_batch_drains_per_local_day(tmp_path):
-    root = tmp_path/'srv/gene'
-    other = root/f'staging/batch-{"e"*40}-{F}'
-    other.mkdir(parents=True)
-    (other/'journal').write_text('baseline\ndrained\nresumed\n')
-    (root/'production-actions.jsonl').write_text('not json\n' + json.dumps(
-        {'action': 'batch-release drain', 'outcome': 'ok', 'stage': other.name, 'local_date': '2026-10-28'})+'\n')
-    out, _, _ = script(tmp_path, 'baseline', '2026-10-28T04:40:00-07:00')
-    assert out.returncode == 4 and 'already drained today' in out.stderr
-    out, _, _ = script(tmp_path, 'baseline', '2026-10-29T04:05:00-07:00')  # the next day's window
-    assert 'REFUSED' not in out.stderr
-
-
-def deployed(when, kind='feature', job='a1b2c3d4e5f6', outcome='ok'):
-    """gene.deploy's line in the production-action log."""
-    return json.dumps({'action': f'deploy {kind} job {job}', 'at': when, 'actor': 'gene-deployer',
-                       'outcome': outcome})+'\n'
-
-
-@needs_bash4
-def test_the_daily_cap_counts_an_automatic_deployment(tmp_path):
-    root = tmp_path/'srv/gene'
-    root.mkdir(parents=True)
-    log = root/'production-actions.jsonl'
-    log.write_text(deployed('2026-10-28T04:02:00-07:00', kind='rollback')  # restoring service never counts
-                   + deployed('2026-10-27T04:10:00.250000-07:00'))  # yesterday's
-    out, _, _ = script(tmp_path, 'baseline', '2026-10-28T04:40:00-07:00')
-    assert 'REFUSED' not in out.stderr
-    with log.open('a') as lines:  # failed, and logged in UTC by a deployer without the zone: still today's
-        lines.write(deployed('2026-10-28T11:05:00+00:00', kind='repair', outcome='failed'))
-    out, root, rows = script(tmp_path, 'stage', '2026-10-28T04:40:00-07:00')
-    assert out.returncode == 4 and 'an automatic deployment ran today: deploy repair job a1b2c3d4e5f6' in out.stderr
-    assert "CRITICAL_FIX='<reason>'" in out.stderr
-    assert rows[-1]['action'] == 'batch-release stage' and rows[-1]['outcome'].startswith('refused')
-    out, _, _ = script(tmp_path, 'baseline', '2026-10-29T04:05:00-07:00')  # the next day's window
-    assert 'REFUSED' not in out.stderr
-
-
-@needs_bash4
-def test_a_critical_fix_lifts_only_the_daily_cap_and_is_logged(tmp_path):
-    root = tmp_path/'srv/gene'
-    other = root/f'staging/batch-{"e"*40}-{F}'
-    other.mkdir(parents=True)
-    (other/'journal').write_text('baseline\ndrained\nresumed\n')
-    (root/'production-actions.jsonl').write_text(json.dumps(
-        {'action': 'batch-release drain', 'outcome': 'ok', 'stage': other.name, 'local_date': '2026-10-28'})+'\n')
-    out, _, rows = script(tmp_path, 'baseline', '2026-10-28T04:40:00-07:00', extra_env={'CRITICAL_FIX': '  '})
-    assert out.returncode == 4 and 'a batch already drained today' in out.stderr  # a blank reason is none
-    out, _, rows = script(tmp_path, 'baseline', '2026-10-28T04:40:00-07:00',
-                          extra_env={'CRITICAL_FIX': 'P0: replies leak DMs'})
-    assert 'REFUSED' not in out.stderr and 'critical fix: P0: replies leak DMs (a batch already drained' in out.stdout
-    assert rows[-1]['action'] == 'batch-release baseline'
-    assert rows[-1]['exception'] == 'critical fix: P0: replies leak DMs'
-    out, _, rows = script(tmp_path, 'baseline', '2026-10-28T13:00:00-07:00',
-                          extra_env={'CRITICAL_FIX': 'P0: replies leak DMs'})
-    assert out.returncode == 4 and 'outside the maintenance window' in out.stderr  # never the window
-    out, _, rows = script(tmp_path, 'baseline', '2026-10-28T13:00:00-07:00',
-                          extra_env={'CRITICAL_FIX': 'P0: replies leak DMs', 'MAINTENANCE_EXCEPTION': 'owner, today'})
-    assert 'REFUSED' not in out.stderr
-    assert rows[-1]['exception'] == 'owner, today; critical fix: P0: replies leak DMs'
-
-
-@needs_bash4
-def test_unreadable_history_counts_as_a_used_batch(tmp_path):
-    root = tmp_path/'srv/gene'
-    other = root/f'staging/batch-{"e"*40}-{F}'
-    other.mkdir(parents=True)
-    (other/'journal').write_text('baseline\n')
-    (other/'journal').chmod(0)
-    try:
-        out, _, _ = script(tmp_path, 'baseline', '2026-10-28T04:40:00-07:00')
-    finally:
-        (other/'journal').chmod(0o600)
-    if os.geteuid() != 0:  # root reads it anyway
-        assert out.returncode == 4 and "today's batches could not be read" in out.stderr
-
-
-@needs_bash4
-def test_a_batch_drained_before_the_log_existed_counts_by_its_journal(tmp_path):
-    root = tmp_path/'srv/gene'
-    legacy = root/f'staging/batch-{"e"*40}-{F}'
-    legacy.mkdir(parents=True)
-    (legacy/'journal').write_text('baseline\ndrained\nresumed\n')
-    stamp = at('2026-10-28T03:30:00-07:00')
-    os.utime(legacy/'journal', (stamp, stamp))
-    out, _, _ = script(tmp_path, 'baseline', '2026-10-28T04:10:00-07:00')
-    assert out.returncode == 4 and 'already drained today' in out.stderr
-    stamp = at('2026-10-27T03:30:00-07:00')
-    os.utime(legacy/'journal', (stamp, stamp))
-    out, _, _ = script(tmp_path, 'baseline', '2026-10-28T04:10:00-07:00')
-    assert 'REFUSED' not in out.stderr
-
-
-def claimed(root, job, kind, when, state='deployed'):
-    """A deployment the controller's deployer claimed, without a line in the production-action log. No kind: its job is gone.
-    Returns the connection: while it is open, the row is only in the write-ahead log, as under a running controller."""
-    path = root/'data/controller/gene.sqlite3'
-    with sqlite3.connect(path if path.exists() else controller_db(path)) as db:
-        if kind:
-            db.execute('INSERT INTO jobs VALUES (?,?)', (job, kind))
-        db.execute('INSERT INTO deployments VALUES (?,?,?,?,?)', (job, G, OLD_G, state, at(when)))
-    return db
-
-
-@needs_bash4
-def test_the_daily_cap_counts_a_deployment_the_controller_claimed_without_a_log_line(tmp_path):
-    # gene #68: the controller's own deployment record decides, whatever reached the action log.
-    root = tmp_path/'srv/gene'
-    claimed(root, 'job-1', 'feature', '2026-10-27T04:10:00-07:00')  # yesterday's
-    claimed(root, 'job-2', 'rollback', '2026-10-28T04:02:00-07:00')  # restoring service never counts
-    out, _, rows = script(tmp_path, 'baseline', '2026-10-28T04:40:00-07:00')
-    assert 'REFUSED' not in out.stderr
-    claimed(root, 'job-3', 'feature', '2026-10-28T04:41:00-07:00', 'failed')
-    out, _, rows = script(tmp_path, 'stage', '2026-10-28T04:45:00-07:00')
-    assert not [row for row in rows if row['action'].startswith('deploy ')]
-    assert out.returncode == 4
-    assert 'the controller claimed an automatic deployment today: feature job job-3' in out.stderr
-    assert "CRITICAL_FIX='<reason>'" in out.stderr
-    assert rows[-1]['action'] == 'batch-release stage' and rows[-1]['outcome'].startswith('refused')
-    out, _, _ = script(tmp_path, 'baseline', '2026-10-29T04:05:00-07:00')  # the next day's window
-    assert 'REFUSED' not in out.stderr
-
-
-@needs_bash4
-@pytest.mark.parametrize('job_kind, claimed_at', [
-    (None, '2026-10-28T00:00:00-07:00'),  # its job is gone: it counts, as for the controller
-    ('repair', '2026-10-29T01:00:00-07:00'),  # dated later than now: the clock went back
-])
-def test_the_daily_cap_counts_deployments_as_the_controller_does(tmp_path, job_kind, claimed_at):
-    controller = claimed(tmp_path/'srv/gene', 'job-1', job_kind, claimed_at)
-    out, _, _ = script(tmp_path, 'baseline', '2026-10-28T04:40:00-07:00')
-    controller.close()
-    assert out.returncode == 4
-    assert f'the controller claimed an automatic deployment today: {job_kind or "unrecorded"} job job-1' in out.stderr
-
-
-@needs_bash4
-@pytest.mark.parametrize('history', ['missing', 'not a database', 'no deployments table'])
-def test_missing_or_unreadable_deployment_history_holds_the_batch(tmp_path, history):
-    path = tmp_path/'srv/gene/data/controller/gene.sqlite3'
-    path.parent.mkdir(parents=True)
-    if history == 'not a database':
-        path.write_bytes(b'not a database, but long enough to be read as one' * 4)
-    elif history == 'no deployments table':
-        with sqlite3.connect(path) as db:
-            db.execute('CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
-    out, root, rows = script(tmp_path, 'baseline', '2026-10-28T04:40:00-07:00', db=False)
-    assert out.returncode == 4 and "the controller's deployment history could not be read" in out.stderr
-    assert not (root/'batch-release.lock').exists() and not (root/'staging').exists()
-    assert rows[-1]['action'] == 'batch-release baseline' and rows[-1]['outcome'].startswith('refused')
-    assert path.exists() is (history != 'missing')  # read-only: a missing DB is never created
 
 
 def pausing(tmp_path, owner_first):

@@ -285,6 +285,112 @@ def test_slow_red_operation_keeps_its_lifecycle_and_no_second_claim_starts():
     asyncio.run(scenario())
 
 
+class Polls:
+    """Runs the real loop on a made-up clock: each poll answers after its seconds; pauses are recorded, not slept."""
+
+    def __init__(self, *answers, results=(), cog=True):
+        self.answers, self.results = list(answers), list(results)
+        self.pauses, self.now, self.closed, self.busy, self.sent = [], 0.0, False, False, []
+        bot = SimpleNamespace(before_invoke=Mock(), wait_until_ready=AsyncMock(), is_closed=lambda: self.closed,
+                              get_command=lambda _: None, get_cog=lambda _: SimpleNamespace(api=self.api) if cog else None)
+        self.runner = ControlRunner(bot)
+        self.runner.execute = self.execute
+
+    def next(self, answers):
+        answer = answers.pop(0)
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+    async def api(self, method, path, body):
+        self.sent.append(path.rsplit('/', 1)[1])
+        if self.sent[-1] == 'finish':
+            assert not self.busy
+            return self.next(self.results)
+        seconds, claim = self.next(self.answers)
+        self.now += seconds
+        return claim
+
+    async def execute(self, cog, claim):
+        assert not self.busy
+        self.busy = True
+        await REAL_SLEEP(0)
+        self.busy = False
+        if isinstance(claim['result'], Exception):
+            raise claim['result']
+        return claim['result']
+
+    async def sleep(self, seconds):
+        self.pauses.append(seconds)
+        self.closed = not self.answers
+
+    def run(self):
+        with (patch('gene.runtime_controls.asyncio.sleep', new=self.sleep),
+              patch('gene.runtime_controls.time.monotonic', new=lambda: self.now)):
+            asyncio.run(self.runner.run())
+        return self.pauses
+
+
+REAL_SLEEP = asyncio.sleep
+
+
+def queued(result):
+    return 0, {'id': 'request', 'lease': 'a'*32, 'result': result}
+
+
+def test_two_commands_in_a_row_run_one_after_the_other_without_a_pause():
+    polls = Polls(queued({'output': 'Track enqueued'}), queued({'blocked': 'Choose a volume'}), (0, None),
+                  results=[{'ok': True}]*2)
+    assert polls.run() == [0, 0, 2]
+    assert polls.sent == ['poll', 'finish', 'poll', 'finish', 'poll']
+
+
+@pytest.mark.parametrize('seconds,pause', [(0, 2), (0.9, 2), (1, 0), (8, 0)])
+def test_only_a_poll_the_controller_held_open_is_repeated_at_once(seconds, pause):
+    assert Polls((seconds, None), (seconds, None)).run() == [pause, pause]
+
+
+@pytest.mark.parametrize('answers,results', [
+    ([commands.UserFeedbackCheckFailure('unavailable')], []), ([RuntimeError('broken')], []),
+    ([queued({'output': 'Done'})], [commands.UserFeedbackCheckFailure('unavailable')]),
+    ([queued(RuntimeError('broken'))], [{'ok': True}]), ([queued(ValueError('broken'))], [{'ok': True}]),
+    ([queued({'uncertain': 'Gene returned no confirmation'})], [{'ok': True}])],
+    ids=['controller away', 'poll broke', 'finish failed', 'command broke', 'command refused', 'unconfirmed'])
+def test_the_pause_stays_after_any_error(answers, results):
+    polls = Polls(*answers, results=results)
+    assert polls.run() == [2]
+    assert polls.sent.count('poll') == 1
+
+
+def test_the_pause_stays_without_the_gene_cog():
+    polls = Polls((0, None), cog=False)
+    async def sleep(seconds):
+        polls.pauses.append(seconds)
+        polls.closed = len(polls.pauses) == 3
+    polls.sleep = sleep
+    assert polls.run() == [2, 2, 2] and not polls.sent
+
+
+@pytest.mark.parametrize('held', [True, False], ids=['during a held poll', 'between instant commands'])
+def test_stopping_ends_the_loop_at_once(held):
+    async def scenario():
+        polls = Polls()
+        polls.runner.bot.remove_before_invoke_hook = Mock()
+        async def api(method, path, body):
+            polls.sent.append(path)
+            if held:
+                await asyncio.Event().wait()
+            return queued({'output': 'Done'})[1]
+        polls.api = api
+        polls.runner.bot.get_cog = lambda _: SimpleNamespace(api=api)
+        polls.runner.start()
+        while len(polls.sent) < (1 if held else 6):
+            await REAL_SLEEP(0)
+        await asyncio.wait_for(polls.runner.close(), 0.5)
+        assert polls.runner.task.cancelled()
+    asyncio.run(asyncio.wait_for(scenario(), 5))
+
+
 def test_dm_notification_routing_occurs_after_red_permission_checks():
     async def scenario():
         async with red(voice=False) as (bot, runner, cog, claim, member, channel, calls, _):

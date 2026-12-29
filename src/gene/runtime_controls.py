@@ -92,9 +92,10 @@ class ControlRunner:
     async def run(self):
         await self.bot.wait_until_ready()
         while not self.bot.is_closed():
-            cog = self.bot.get_cog('Gene')
+            cog, pause = self.bot.get_cog('Gene'), 2
             try:
                 if cog:
+                    asked = time.monotonic()
                     claim = await cog.api('POST', '/runtime/controls/poll', {'actions': self.catalog()})
                     if claim:
                         try:
@@ -109,11 +110,14 @@ class ControlRunner:
                             result = {'uncertain': 'Gene could not confirm the result. Do not retry automatically.'}
                         await cog.api('POST', '/runtime/controls/'+claim['id']+'/finish',
                                       {'lease': claim['lease'], **result})
+                        pause = 2 if 'uncertain' in result else 0
+                    elif time.monotonic()-asked >= 1:  # Held open; an older or restarting controller answers at once.
+                        pause = 0
             except (commands.CommandError, discord.HTTPException):
                 LOG.warning('Gene control delivery is temporarily unavailable')
             except Exception as exc:
                 LOG.error('Gene control delivery failed (%s); no command will be replayed', type(exc).__name__)
-            await asyncio.sleep(2)
+            await asyncio.sleep(pause)
 
     async def execute(self, cog, claim):
         action, argument = claim['action'], claim['argument']

@@ -693,6 +693,90 @@ def test_the_installed_youtube_extractor_reports_a_block_in_a_way_that_is_read(t
     yt_dlp.YoutubeDL.urlopen.assert_not_called()
 
 
+PLAYLIST = 'PLaBcDeFgH1234567'
+VIDEOS = [ID, f'https://www.youtube.com/watch?v={ID}', f'https://youtube.com/watch?v={ID}&t=30',
+          f'https://m.youtube.com/watch?v={ID}', f'https://music.youtube.com/watch?v={ID}&si=x',
+          f'https://www.youtube.com/watch?v={ID}&list={PLAYLIST}&index=2', f'https://youtu.be/{ID}',
+          f'https://youtu.be/{ID}?list={PLAYLIST}', f'https://www.youtube.com/shorts/{ID}',
+          f'https://www.youtube.com/live/{ID}?feature=share']
+SEARCHES = ['ytsearch:some song', 'ytmsearch:some song', f'ytsearch:https://youtu.be/{ID}', 'ytsearch:ytsearch3:a\nb']
+PLAYLISTS = [f'https://{host}/playlist?list={name}' for host in ('www.youtube.com', 'music.youtube.com')
+             for name in (PLAYLIST, 'RDCLAK5uy_aBcDeFgH', 'OLAK5uy_aBcDeFgH', 'UUaBcDeFgH123', 'watch_popup', '-_aBcDeFgH')]
+
+
+@pytest.fixture(scope='module')
+def every_reader():
+    return pytest.importorskip('yt_dlp').YoutubeDL({'quiet': True})
+
+
+@pytest.fixture
+def youtube(monkeypatch):
+    """The installed yt-dlp with stand-ins for what its YouTube readers fetch. Records the readers asked."""
+    yt_dlp = pytest.importorskip('yt_dlp')
+    from yt_dlp.extractor.youtube import YoutubeIE, YoutubeSearchIE, YoutubeTabIE
+    from yt_dlp.networking import Response
+    asked, clients, init = [], [], yt_dlp.YoutubeDL.__init__
+
+    def reader(answer):
+        def extract(self, url):
+            asked.append((self.ie_key(), url))
+            return answer(self, url)
+        return extract
+
+    def video(self, url):
+        if len(asked) == 1:  # As for a film that only has a trailer: handed on to the same reader.
+            return self.url_result(ID, 'Youtube', ID)
+        return {'id': ID, 'title': 'Song', 'uploader': 'Artist', 'duration': 174, 'ext': 'webm', 'vcodec': 'none',
+                'acodec': 'opus', 'url': 'https://rr1.googlevideo.com/audio'}
+
+    def playlist(self, url):
+        if len(asked) == 1:  # As for a regional redirect, and then for a list of which only one video is shown.
+            return self.url_result(url, 'YoutubeTab')
+        return self.url_result(f'https://www.youtube.com/watch?v={ID}', 'Youtube', ID)
+    monkeypatch.setattr(YoutubeIE, '_real_extract', reader(video))
+    monkeypatch.setattr(YoutubeTabIE, '_real_extract', reader(playlist))
+    monkeypatch.setattr(YoutubeSearchIE, '_real_extract', reader(lambda self, url: self.playlist_result([
+        self.url_result(f'https://www.youtube.com/watch?v={ID}', 'Youtube', ID, 'Song'),
+        self.url_result(f'https://www.youtube.com/playlist?list={PLAYLIST}', 'YoutubePlaylist')])))
+    for one in (YoutubeIE, YoutubeTabIE, YoutubeSearchIE):
+        monkeypatch.setattr(one, '_real_initialize', lambda self: None)
+    monkeypatch.setattr(yt_dlp.YoutubeDL, '__init__', lambda self, *args, **kwargs: (
+        clients.append(self), init(self, *args, **kwargs))[1])
+    monkeypatch.setattr(yt_dlp.YoutubeDL, 'urlopen', lambda self, request: Response(
+        io.BytesIO(b'complete audio'), request.url, {'Content-Length': '14'}))
+    return asked, clients
+
+
+@pytest.mark.parametrize('given,readers', [(given, readers) for shapes, readers in (
+    (VIDEOS, ['Youtube', 'Youtube']), (PLAYLISTS, ['YoutubeTab', 'YoutubeTab', 'Youtube']),
+    (SEARCHES, ['YoutubeSearch'])) for given in shapes])
+def test_each_accepted_link_gets_the_reader_the_full_list_gives_it(tmp_path, every_reader, youtube, given, readers):
+    asked, clients = youtube
+    url = canonical_query(given)[0]
+    assert next(key for key, one in every_reader._ies.items() if one.suitable(url)) == readers[0]
+    answer = ask(TestClient(create_app(TOKEN, cache_dir=tmp_path)), '/load', given)
+    assert answer.status_code == 200 and [row['identifier'] for row in answer.json()['tracks']] == [ID]
+    assert [key for key, _ in asked] == readers and asked[0][1] == url
+    assert len(clients) == 1 and len(clients[0]._ies) < 10
+
+
+def test_a_song_is_downloaded_without_any_reader(tmp_path, youtube):
+    asked, clients = youtube
+    assert ask(TestClient(create_app(TOKEN, cache_dir=tmp_path))).status_code == 200
+    assert [path.read_bytes() for path in tmp_path.glob(ID + '*.webm')] == [b'complete audio']
+    assert [key for key, _ in asked] == ['Youtube', 'Youtube']
+    assert len(clients) == 2 and not clients[1]._ies
+
+
+@pytest.mark.parametrize('given', [
+    'https://vimeo.com/76979871', 'https://soundcloud.com/a/b', 'https://www.youtube.com/@artist', 'scsearch:song',
+    f'http://www.youtube.com/watch?v={ID}', 'https://www.youtube.com/playlist?list=short', 'https://youtu.be/', 'song'])
+def test_an_unsupported_link_never_reaches_a_reader(tmp_path, youtube, given):
+    asked, clients = youtube
+    assert ask(TestClient(create_app(TOKEN, cache_dir=tmp_path)), '/load', given).status_code == 400
+    assert not asked and not clients
+
+
 @pytest.mark.parametrize('route,shortest', [('/prepare', 1), ('/load', 0.3)])
 def test_local_tries_stay_inside_the_limit_of_their_own_kind(tmp_path, route, shortest):
     release, calls = threading.Event(), []

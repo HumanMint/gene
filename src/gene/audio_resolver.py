@@ -35,6 +35,8 @@ REFUSAL_HEADER = 'X-Gene-Refusal'
 REFUSALS = {'too_long': 'Use a public track no longer than 30 minutes.',
             'too_large': 'This track exceeds the 64 MiB audio limit.',
             'unsupported': 'This source currently supports ordinary public YouTube tracks.'}
+# The yt-dlp readers that canonical_query()'s answers reach, directly or handed on. Loading all 1,700 slows every song.
+READERS = ('Youtube', 'YoutubeTab', 'YoutubePlaylist', 'YoutubeSearch')
 # With a relay: seconds for the local tries and for the whole answer. Red waits 95 s, the audio node 60 s.
 LIMITS = {'fast': 10, 'download': (30, 90), 'load': (15, 55)}
 # YouTube's words as yt-dlp passes them on. Those that block this host are looked for first.
@@ -251,7 +253,7 @@ def create_app(token: str | None = None, extractor=None, *, cache_dir=None, down
                    'outtmpl': str(folder / 'audio.%(ext)s'), 'socket_timeout': 10, 'retries': 1,
                    'max_filesize': max_bytes, 'progress_hooks': [progress], 'noplaylist': True,
                    'http_chunk_size': 1024 * 1024}
-        with YoutubeDL(options) as client:
+        with YoutubeDL(options, auto_init=False) as client:  # The lookup is done: no reader is needed.
             client.process_info(result)
             return Path(client.prepare_filename(result))
 
@@ -273,7 +275,10 @@ def create_app(token: str | None = None, extractor=None, *, cache_dir=None, down
             if extractor:
                 return extractor(identifier, options)
             from yt_dlp import YoutubeDL
-            with YoutubeDL(options) as client:
+            from yt_dlp.extractor import get_info_extractor
+            with YoutubeDL(options, auto_init=False) as client:
+                for name in READERS:
+                    client.add_info_extractor(get_info_extractor(name))
                 return client.extract_info(identifier, download=False)
         except Exception as exc:
             # Do not echo extractor traces, temporary stream URLs or authentication details.

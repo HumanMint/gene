@@ -139,11 +139,8 @@ def container():
 
 # The installer's service.
 def active():
-    return run('systemctl', 'show', '-p', 'ActiveState', '--value', SERVICE) in ('activating', 'active', 'deactivating')
-
-
-def invocation():
-    return run('systemctl', 'show', '-p', 'InvocationID', '--value', SERVICE)
+    """Also while it waits for its restart after a crash."""
+    return bool(asked and asked.poll() is None) or run('systemctl', 'show', '-p', 'ActiveState', '--value', SERVICE) in ('activating', 'active', 'deactivating')
 
 
 def log():
@@ -151,15 +148,15 @@ def log():
     return run('journalctl', '-u', SERVICE, '-o', 'cat', '--since', f'@{int(since)}', '--no-pager')
 
 
-since = time.time()
+since, asked = time.time(), None
 
 
 def start():
-    global since
-    since, last = time.time(), invocation()
-    run('systemctl', 'reset-failed', SERVICE)
-    run('systemctl', 'start', '--no-block', SERVICE)
-    wait('the service', lambda: invocation() != last)
+    global since, asked
+    since = time.time()
+    # A start per case may be more than systemd allows in ten seconds. It forgets an idle unit, and then there is no count.
+    subprocess.run(['systemctl', 'reset-failed', SERVICE], capture_output=True)
+    asked = subprocess.Popen(['systemctl', 'start', SERVICE], stderr=subprocess.DEVNULL)  # Lasts as long as the service.
 
 
 def ended(seconds=900):
@@ -387,11 +384,23 @@ def next_release():
     without, with_it = release('baseline', behind), release('baseline', ahead)
     must(without.returncode and 'is not shown to contain the live' in without.stderr, 'a release without the fix was let in')
     must(with_it.returncode == 0, 'a release with the fix was not let in')
+    shutil.rmtree(ROOT/'staging'/f'batch-{ahead}-{pin(FRI_ROOT/"release.env", "FRI_RELEASE_SHA")}')
 
 
-def release(phase, sha):
+def undone():
+    """The steps in docs/operations.md for a fix that stayed live."""
+    fixed = live()
+    folder = next((ROOT/'staging').glob(f'batch-{fixed}-*'))
+    fri('coding', on=False)
+    for phase in ('rollback-gene', 'resume-old'):
+        done = release(phase, fixed, BATCH_ATTEMPT=folder.name.split('-')[-1])
+        must(done.returncode == 0, f'{phase}: {done.stderr[-300:]}')
+    settled(FIRST, paused=True)
+
+
+def release(phase, sha, **options):
     return subprocess.run(['bash', ROOT/'source/ops/maintainer/batch-release.sh', phase, sha,
-                           pin(FRI_ROOT/'release.env', 'FRI_RELEASE_SHA')], capture_output=True, text=True)
+                           pin(FRI_ROOT/'release.env', 'FRI_RELEASE_SHA')], env=os.environ | options, capture_output=True, text=True)
 
 
 def breaks_at_start():
@@ -637,7 +646,8 @@ def each(cases):
 
 GROUPS = {
     'live': lambda: (settings(SETTINGS), case('1', 'a good fix, with the real timer and ten minutes', lambda: goes_live(True)),
-                     case('14', 'the next release without the live fix is refused, with it let in', next_release)),
+                     case('14', 'the next release without the live fix is refused, with it let in', next_release),
+                     case('1', 'the fix is undone by hand, as the docs say', undone)),
     'minute-five': lambda: (settings(SETTINGS), case('3', 'breaks in minute five of ten', breaks_in_minute_five)),
     'breaks': lambda: (case('2', 'breaks at start', breaks_at_start),
                        case('10', 'nothing holds a way back', way_back_comes_first)),

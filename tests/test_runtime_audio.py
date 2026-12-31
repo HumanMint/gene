@@ -500,7 +500,7 @@ async def fri_plays(stack, tracks, *, transport=None, found=None):
             command.reset_cooldown(SimpleNamespace(message=message, author=member, guild=None, channel=None))
             asks(claim, message, 'play', argument, 'fri play ' + argument)
             return await runner.execute(cog, claim)
-        red.ask, red.tracks = ask, tracks
+        red.ask, red.tracks, red.member = ask, tracks, member
         yield red
 
 
@@ -557,10 +557,11 @@ def test_a_newer_play_that_replaces_a_failing_song_leaves_the_result_alone(stack
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize('owner', [20, 21])  # The asking member's own earlier song, or another member's.
 @pytest.mark.parametrize('waiting', [False, True])
-def test_another_members_failed_song_is_not_blamed_on_this_command(stack, waiting):
+def test_an_earlier_songs_failure_is_not_blamed_on_this_command(stack, waiting, owner):
     async def found(red):
-        red.player.add(SimpleNamespace(id=21), song(LONG))
+        red.player.add(red.member if owner == 20 else SimpleNamespace(id=owner), song(LONG))
         if not waiting:  # They start it themselves meanwhile; otherwise this command starts it, being first in line.
             await asyncio.create_task(red.player.play())
             await settle_others()
@@ -581,7 +582,7 @@ def test_a_playlist_whose_first_song_fails_is_still_reported_as_queued(stack):
     async def scenario():
         async with fri_plays(stack, [song(LONG), song(SHORT)]) as red:
             red.adapter.prepare = failing(LONG)
-            result = await red.ask('https://www.youtube.com/playlist?list=PLaBcDeFgH123')
+            result = await red.ask(f'https://www.youtube.com/watch?v={LONG}&list=PLaBcDeFgH123')
             assert result['output'].startswith('Playlist Enqueued')
             await settle()
             assert plays(red.node) == ['encoded-' + SHORT]

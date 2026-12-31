@@ -236,9 +236,10 @@ class ControlRunner:
         if ctx.command_failed:
             return {'blocked': 'Gene rejected the command. Its normal permissions and cooldowns still apply.'}
         failed = FAILED_SONG.get()
-        # Red confirms the song even if it failed while starting. Not for a playlist, whose other songs are queued,
-        # nor for another member's song that was first in the queue.
-        if action == 'play' and failed and failed[0].requester == ctx.author and 'Track Enqueued' in ctx.outputs:
+        # Red confirms the song, with its link, even if it failed while starting. Not for a playlist, whose other songs
+        # are queued, nor for an earlier song that was first in the queue.
+        if (action == 'play' and failed and 'Track Enqueued' in ctx.outputs
+                and failed[0].uri in '\n'.join(ctx.outputs)):
             return {'blocked': "found it, but it didn't load: "+failed[1]}
         output = clean('\n'.join(ctx.outputs), 3000)
         return {'output': output} if output else {'uncertain': 'Gene returned no confirmation; do not claim the action succeeded.'}

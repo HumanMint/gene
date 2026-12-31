@@ -335,6 +335,34 @@ def test_a_client_that_never_reads_is_closed_too(monkeypatch):
     run(monkeypatch, work)
 
 
+def test_a_socket_whose_client_never_reads_the_rest_is_really_closed(monkeypatch):
+    monkeypatch.setattr(proxy, 'CLOSE_SECONDS', 0.2)
+    async def work():
+        accepted = asyncio.get_running_loop().create_future()
+        server = await asyncio.start_server(lambda reader, writer: accepted.set_result(writer), '127.0.0.1', 0)
+        with socket.create_connection(server.sockets[0].getsockname()):
+            writer = await accepted
+            writer.write(b'x' * 20_000_000)
+            await proxy.shut(writer)
+            await asyncio.sleep(0.05)
+            assert writer.get_extra_info('socket').fileno() == -1
+        server.close()
+    asyncio.run(asyncio.wait_for(work(), 10))
+
+
+def test_the_service_silences_asyncios_own_messages(monkeypatch, caplog, capfd):
+    async def serve(address, interface):
+        proxy.logging.getLogger('asyncio').critical('failed for %s', PUBLIC)
+    monkeypatch.setattr(proxy, 'serve', serve)
+    monkeypatch.setenv('GENE_SONG_PROXY_LISTEN', '192.0.2.1%br-test')
+    try:
+        proxy.main()
+    finally:
+        proxy.logging.disable(proxy.logging.NOTSET)
+    output = capfd.readouterr()
+    assert not caplog.records and not output.out + output.err
+
+
 def test_no_more_than_the_allowed_connections_at_once(monkeypatch):
     async def work(world):
         open_ones = [await world.tunnel() for _ in range(32)]

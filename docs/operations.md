@@ -95,6 +95,8 @@ to Deno without a pause.
 
 IPv6 and IPv4 have separate pauses: a failure of one never pauses the other. That is also why
 IPv4 isn't paused when it reaches the time limit after IPv6 used part of the time.
+With IPv6 switched on, a try that only waited in line behind a dropped one is logged as `busy` and
+pauses nothing either.
 
 HTTP 429 also counts when yt-dlp only warns of it and then fails with other words. A pause never
 gets shorter through a later failure. When the relay's machine doesn't answer the connection within

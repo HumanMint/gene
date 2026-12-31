@@ -1530,6 +1530,88 @@ def test_a_request_that_only_waited_for_the_lock_says_so(tmp_path, caplog):
     extraction.assert_not_called()
 
 
+class Stall:
+    """Extractions that hang, like a connection that stalls, until they are released."""
+    def __init__(self):
+        self.release, self.ended = threading.Event(), threading.Semaphore(0)
+
+    def __call__(self):
+        try:
+            assert self.release.wait(10)
+            raise ConnectionError('late')
+        finally:
+            self.ended.release()
+
+    def end(self):
+        self.release.set()
+        assert self.ended.acquire(timeout=5) and self.ended.acquire(timeout=5)
+        time.sleep(0.1)  # The slots and the Deno worker are free again.
+
+
+STALL_LIMITS = {'fast': 0.2, 'download': (0.5, 3), 'load': (0.5, 3)}
+
+
+def test_dropped_ipv6_tries_that_still_run_do_not_pause_ipv4(tmp_path, caplog):
+    stall = Stall()
+    extraction = Mock(side_effect=lambda url, options: stall() if 'proxy' in options else any_song(url, options))
+    client = host(tmp_path, unreachable, extraction, downloader=download, song_proxy=PROXY, limits=STALL_LIMITS)
+    try:
+        assert ask(client).status_code == 502
+        assert ask(client, '/prepare', SECOND).status_code == 502  # Both slots and the Deno worker are taken.
+        assert tries(extraction) == ['fast IPv6', 'deno IPv6']
+    finally:
+        stall.end()
+    assert ask(client, '/prepare', 'cBcDeFgH123').status_code == 200
+    assert tries(extraction) == ['fast IPv6', 'deno IPv6', 'fast']
+    assert failure_lines(caplog) == [
+        'Song failed: fast IPv6 timeout, deno IPv6 timeout, fast timeout, relay unreachable',
+        'Song failed: fast IPv6 paused, fast busy, deno busy, relay unreachable']
+
+
+def test_dropped_ipv4_tries_that_still_run_do_not_pause_ipv6(tmp_path, monkeypatch, caplog):
+    clock, stall = Clock(monkeypatch), Stall()
+    def extract(identifier, options):
+        if 'proxy' in options:
+            raise youtube_says(NETWORK, expected=False)
+        stall()
+    extraction = Mock(side_effect=extract)
+    client = host(tmp_path, unreachable, extraction, downloader=download, song_proxy=PROXY, limits=STALL_LIMITS)
+    try:
+        assert ask(client).status_code == 502
+        clock.shift = 121  # IPv6 may be tried again.
+        assert ask(client, '/prepare', SECOND).status_code == 502
+        assert tries(extraction) == ['fast IPv6', 'deno IPv6', 'fast', 'deno']
+    finally:
+        stall.end()
+    extraction.side_effect = any_song
+    assert ask(client, '/prepare', 'cBcDeFgH123').status_code == 200
+    assert tries(extraction)[4:] == ['fast IPv6']
+    assert failure_lines(caplog) == [
+        'Song failed: fast IPv6 error, deno IPv6 error, fast timeout, deno timeout, relay unreachable',
+        # Waiting in line is no reason to skip IPv4: only the time was over.
+        'Song failed: fast IPv6 busy, deno IPv6 busy, fast timeout, relay unreachable']
+
+
+def test_without_the_setting_waiting_behind_a_dropped_try_still_pauses(tmp_path, monkeypatch, caplog):
+    clock, stall = Clock(monkeypatch), Stall()
+    extraction = Mock(side_effect=lambda *args: stall())
+    client = host(tmp_path, unreachable, extraction, downloader=download, limits=STALL_LIMITS)
+    try:
+        assert ask(client).status_code == 502
+        clock.shift = 121  # The first song's pause is over.
+        assert ask(client, '/prepare', SECOND).status_code == 502
+    finally:
+        stall.end()
+    extraction.side_effect = any_song
+    clock.shift = 235
+    assert ask(client, '/prepare', SECOND).status_code == 502 and extraction.call_count == 2
+    clock.shift = 243
+    assert ask(client, '/prepare', SECOND).status_code == 200 and tries(extraction) == ['fast', 'deno', 'fast']
+    assert failure_lines(caplog) == ['Song failed: fast timeout, deno timeout, relay unreachable',
+                                     'Song failed: fast busy, deno busy, relay unreachable',
+                                     'Song failed: fast paused, relay unreachable']
+
+
 @pytest.mark.parametrize('route,line', [
     ('/prepare', 'Song failed: fast IPv6 error, deno IPv6 error, fast blocked, relay unreachable'),
     ('/load', 'Search failed: lookup IPv6 error, lookup blocked, relay unreachable')])

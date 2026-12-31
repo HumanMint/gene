@@ -110,6 +110,10 @@ class QuietLogger:
         self.blocked = self.blocked or bool(BLOCKED.search(message))
 
 
+class Queued(TimeoutError):
+    """The time ended before a worker was free: nothing was asked."""
+
+
 class Query(BaseModel):
     identifier: str = Field(min_length=1, max_length=1000)
 
@@ -224,8 +228,10 @@ def create_app(token: str | None = None, extractor=None, *, cache_dir=None, down
             call = pool.submit(work, *args)
             try:
                 return call.result(seconds)
-            finally:
-                call.cancel()
+            except TimeoutError:
+                if call.cancel():
+                    raise Queued from None
+                raise
 
         tried, cut = [], False  # Whether the IPv6 round took some of the time for IPv4.
         for proxy in [song_proxy, None] if song_proxy and not relay_only else [None]:
@@ -240,15 +246,17 @@ def create_app(token: str | None = None, extractor=None, *, cache_dir=None, down
                 except Exception as exc:
                     # yt-dlp may only warn of HTTP 429 and then fail with words that don't say so.
                     pause = max(local_pause(exc), 1800 * logger.blocked)
-                    reason = ('blocked' if pause > 120 else 'timeout' if isinstance(exc, TimeoutError)
+                    queued = isinstance(exc, Queued)  # Behind a dropped try, maybe of the other connection.
+                    reason = ('blocked' if pause > 120 else 'busy' if queued else 'timeout' if isinstance(exc, TimeoutError)
                               else 'error' if pause else 'busy' if getattr(exc, 'status_code', 0) == 429 else 'unavailable')
                     tried.append(f'{name} {reason}')
                     # Only a block ends the round after the fast way. Time the IPv6 round took is not IPv4's fault.
-                    if (way != 'fast' or pause > 120) and not (cut and reason == 'timeout'):
+                    if (way != 'fast' or pause > 120) and not (
+                            cut and reason == 'timeout' or queued and song_proxy):
                         paused_until[bool(proxy)] = max(paused_until[bool(proxy)], time.monotonic() + pause)
                     if pause > 120:
                         break
-            if reason in ('unavailable', 'busy'):
+            if reason == 'unavailable' or reason == 'busy' and not queued:
                 break  # Another address of this host changes nothing about that.
             cut = not tried[0].endswith('paused')
         try:

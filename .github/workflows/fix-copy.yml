@@ -25,7 +25,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [kill-before-1]
+        group: [live, minute-five, breaks, refused, waiting, song, holds,
+                kill-before-1, kill-before-2, kill-before-1-down, kill-before-2-down,
+                kill-switch-1, kill-switch-2, kill-switch-3, kill-switch-1-down, kill-switch-2-down, kill-switch-3-down,
+                kill-closing, kill-closing-down, kill-back, kill-back-down]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:

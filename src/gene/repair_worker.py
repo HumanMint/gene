@@ -158,8 +158,7 @@ class RepairWork(Work):
         output = (result.stdout or '')+(result.stderr or '')
         if result.returncode != 1 or not re.search(r'\b[1-9][0-9]* failed\b', output) or re.search(
                 r'\b[0-9]+ errors?\b|no tests ran|ERROR collecting', output):
-            raise NeedsAttention('no test failed on the current code, so the fault may already be fixed in the next '
-                                 'update.')
+            raise NeedsAttention('no test failed on the current code, so the fault could not be shown.')
         self.evidence['verification'] = self.decide('verify', '\nIndependently inspect the unchanged repository and '
             'the new regression test '+self.test_path+'. Confirm it exercises a genuine existing feature bug, not a '
             'new feature or fabricated requirement. Nothing can be fixed yet. Give specific code/contract evidence in '

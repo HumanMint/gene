@@ -75,8 +75,29 @@ def test_a_push_carries_the_token_in_its_environment_only(key):
 ])
 def test_the_hosted_checks_pass_only_when_both_required_ones_did(key, runs, passed):
     github, _ = app(key, lambda request: {'check_runs': [
-        dict(zip(('name', 'status', 'conclusion'), run)) for run in runs]})
+        {**dict(zip(('name', 'status', 'conclusion'), run)), 'check_suite': {'id': 1}} for run in runs]})
     assert github.checked(SHA) is passed
+
+
+GREEN = [('images', 'completed', 'success'), ('tests', 'completed', 'success')]
+
+
+@pytest.mark.parametrize('second,passed', [
+    ([], None),
+    ([('images', 'completed', 'success')], None),
+    ([('images', 'completed', 'success'), ('tests', 'queued', None)], None),
+    ([('images', 'completed', 'success'), ('tests', 'completed', 'skipped')], None),
+    ([('images', 'completed', 'success'), ('tests', 'completed', 'failure')], False),
+    (GREEN, True),
+])
+def test_a_repair_of_the_live_version_needs_both_runs_green(key, second, passed):
+    def runs(suites):
+        return {'check_runs': [{'name': name, 'status': status, 'conclusion': conclusion, 'check_suite': {'id': suite}}
+                               for suite, rows in suites for name, status, conclusion in rows]}
+    github, _ = app(key, lambda request: runs([(1, GREEN), (2, second)]))
+    assert github.checked(SHA, 2) is passed
+    github, _ = app(key, lambda request: runs([(1, GREEN), (1, GREEN)]))
+    assert github.checked(SHA, 2) is None  # The same run counted twice proves nothing more.
 
 
 def test_an_approval_names_the_exact_commit_once(key):
@@ -114,4 +135,6 @@ def test_the_text_on_github_is_a_template_of_names_and_checks():
     assert title == 'Automatic repair a1b2c3d4e5f6' and 'words of a report' not in body
     assert body.count('`cogs/a.py`') == 1 and '`tests/features/t.py` fails on the unchanged code' in body
     assert body.rstrip().endswith('-->') and 'type: fix' in body and PENDING in body
-    assert 'type: feature' in describe({'id': 'x'}, ['cogs/a.py'])[1]
+    feature = describe({'id': 'x'}, ['cogs/a.py'])[1]
+    assert 'type: feature' in feature and feature.splitlines()[0] == body.splitlines()[0]
+    assert 'Since 2026-12-31 a proven repair' in body and "need the owner's yes." in body

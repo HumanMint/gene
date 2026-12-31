@@ -758,6 +758,11 @@ again returns its existing job. The worker gets Fri's own assessment, not the me
 leave out names and quotes; an assessment with a mention, ID or Discord link goes to the owner, and so does a
 report nobody took within six hours.
 
+A repair starts from the live version, so its pull request is one commit on top of it and carries no unreleased
+work. While the files in `.github/workflows` differ between the live version and `main`, it starts from `main`,
+like every feature: GitHub may refuse the App's push otherwise. If the live version can't be fetched, or `main`
+has other packages, the worker takes no job and looks again after ten minutes.
+
 For an attempt that started by itself, the worker first:
 
 1. Runs the unchanged feature tests and lint.
@@ -774,8 +779,11 @@ Then, for every job:
 5. The change gets two tries. It must pass the scope check, the feature tests and lint, and a separate fresh
    agent's review of the exact commit. After a second refusal it is thrown away.
 6. The worker opens a pull request from `codex/request-<id>` and waits for the hosted checks, which run the full
-   suite. If they fail, the pull request is closed.
-7. Fri asks the owner about the exact commit. After a yes the pull request names that commit as approved, for the
+   suite. A repair of the live version needs them green twice: for its branch, which is what goes live, and for the
+   pull request, which is the repair merged with `main`. If they fail, the pull request is closed.
+7. Since 2026-12-31 a proven repair of an existing feature may go live after Fri's own yes to the exact commit,
+   through the installer. Features, and everything Fri is unsure of, need the owner's yes: Fri asks about the exact
+   commit. After a yes the pull request names that commit as approved, for the
    normal merge and a maintainer release. After a no it is closed. If the pull request or `main` changed so that
    it no longer fits, the owner hears that instead.
 
@@ -789,7 +797,7 @@ The owner hears why a job ended without a change, for example not a bug, already
 that still failed, or work for a maintainer. Faults in protected code and changes to dependencies, infrastructure,
 permissions or deployment always are a maintainer's work.
 
-Nothing releases an approved repair by itself: it goes live only in a maintainer release. Health
+The worker releases nothing. What the owner approved goes live in a maintainer release. Health
 alone does not prove audible music or every Discord UI path; the failing-then-passing functional
 regression provides the feature evidence. Problems that need live credentials, external-service
 changes or cannot be reproduced safely are deliberately escalated rather than guessed at.

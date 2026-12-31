@@ -11,7 +11,8 @@ Gene is the Discord bot and maintainer tooling behind
 - **Maintainer release tooling** (`ops/`, `src/gene/fri_release.py`): the batch release
   and rollback script and image retention.
 - **The coding worker** (`src/gene/worker.py`): prepares checked fixes and approved features as
-  pull requests for the owner to decide on. It isn't set up yet.
+  pull requests for the owner, or for a proven repair Fri, to decide on. Its service has been
+  running since 2026-12-31, with coding off.
 - **The legacy standalone controller** (`src/gene/`, FastAPI + SQLite). It stays for offline contract
   and integration tests.
 
@@ -101,9 +102,9 @@ model access on the Fri side. Installing on a server is [host installation](docs
   confirms the continuation and fences injected text (`src/gene/runtime_controls.py`). For
   music, join a voice channel before queuing a track.
 - Maintainer batch releases of Gene and Fri together with backups, evals and rollback.
-- Not running yet: a coding worker that tries to fix a fault in an existing feature by itself and
-  builds a feature after the owner's tap. Its sign-ins are done and one pull request has gone
-  through from start to end, but its service isn't running and coding is off.
+- A coding worker that tries to fix a fault in an existing feature by itself and builds a feature
+  after the owner's tap. One pull request has gone through from start to end. Its service has been
+  running since 2026-12-31, with coding off, so it takes no work until the owner turns that on.
 - Since 2026-12-31 a proven repair of an existing feature may go live after Fri's own yes to the
   exact commit, through the installer (`ops/maintainer/fix_installer.py`), which takes it back if
   Gene breaks. Features, and everything Fri is unsure of, need the owner's yes.

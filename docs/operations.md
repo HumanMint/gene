@@ -15,7 +15,7 @@ For a new installation, start with [setup](setup.md). Fri runs from
 ## Hosts and credentials
 
 The trusted checkout and service files live under `/srv/gene` on the live host. Docker
-containers run as UID 10001. The coding worker isn't set up; it needs its own user and service,
+containers run as UID 10001. The coding worker has its own user and service,
 without root. It is part of
 the control plane, never editable by its own jobs. Other applications
 on the live host are separate and aren't managed by this project.
@@ -432,7 +432,8 @@ Releases follow [the batch-release guide](../ops/maintainer/batch-release.md).
 
 ### The coding worker
 
-The worker isn't set up yet. It needs its own user and service and three sign-ins of its own: a Claude
+The worker's service has been running since 2026-12-31, with coding off: it takes no work until the owner turns
+coding on. It needs its own user and service and three sign-ins of its own: a Claude
 plan token, a GitHub App for this repository, and a key for Fri's controller. It always uses Claude
 Opus 5.6 at high effort; the coding model saved in Fri's settings has no effect on it. There is no API key
 route and no other provider: when the plan's limit is used up, the job goes back to the queue. Without a

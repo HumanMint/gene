@@ -9,7 +9,7 @@ As of `v1.1.0`, Fri's active runtime and its **embedded SQLite controller** live
 the maintainer batch-release and rollback tooling (`ops/`,
 `src/gene/fri_release.py`), and `src/gene/`, which still holds the legacy standalone
 controller, now started only for tests and local development, plus the coding worker
-(`src/gene/worker.py`), which isn't set up yet. The
+(`src/gene/worker.py`), whose service has been running since 2026-12-31, with coding off. The
 controller's deployment authority stays with the trusted maintainer path; nothing here
 weakens it. See `docs/architecture.md` and `docs/fri-migration.md`. Do not redirect Gene
 job approvals or expand feature-job paths to the Fri repository.
@@ -20,7 +20,7 @@ job approvals or expand feature-job paths to the Fri repository.
 - Local controller (and optional Red) for development: `scripts/dev.py`,
   documented in `docs/quickstart.md`. `docs/architecture.md` is the overview.
 - `cogs/`: live Red extensions; `src/gene/`: Red integration, the legacy standalone
-  controller (for tests and local development) and the coding worker (not set up yet).
+  controller (for tests and local development) and the coding worker.
 - `ops/` and `scripts/`: installation and operations. See `docs/operations.md`.
 - Keep Discord tokens, Codex auth, raw history, databases, and private user context
   out of Git. Use `.secrets/`, `.state/`, and `.env.local` locally.
@@ -65,7 +65,8 @@ job approvals or expand feature-job paths to the Fri repository.
 - An attempt at a fault in an existing feature (`existing-features-v1`) may start by itself
   while the coding switch is on, two a day at most (owner, 2026-12-28).
   Before feature code changes, require a baseline test pass, a new regression failing
-  on the unchanged `main`, and an independent existing-behavior review (fresh context, high or xhigh reasoning effort,
+  on the unchanged version it starts from (the live one, or `main` when the workflow files
+  differ between the two), and an independent existing-behavior review (fresh context, high or xhigh reasoning effort,
   from an agent or model separate from the implementer).
   Freeze that test; require it and the full suite/lint to pass on the candidate, and
   obtain a separate fresh independent review of the exact commit. Since 2026-12-31 a proven

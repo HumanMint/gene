@@ -8,7 +8,7 @@ coding worker has its own Claude plan sign-in.
 
 ## Next
 
-Start the coding worker and the installer of Fri's own fixes. Their boundaries: only an attempt at
+Turn coding on for the coding worker, and install the installer of Fri's own fixes. Their boundaries: only an attempt at
 a fault in an existing feature starts by itself, two a day at most; since 2026-12-31 a proven repair
 of an existing feature may go live after Fri's own yes to the exact commit, through the installer;
 features, and everything Fri is unsure of, need the owner's yes; the owner's tap comes before any

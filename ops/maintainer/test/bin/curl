@@ -1,4 +1,11 @@
 #!/usr/bin/env bash
+# GitHub's compare answers MOCK_COMPARE (default ahead; none: no answer), any other URL is the controller's health.
+if [[ $* == *https://* ]]; then
+  echo "$*" >> "$MOCK/github.log"
+  [[ ${MOCK_COMPARE:-ahead} != none ]] || { echo 'curl: (28) Operation timed out' >&2; exit 28; }
+  echo "{\"status\": \"${MOCK_COMPARE:-ahead}\"}"
+  exit
+fi
 python3 - "$@" <<'PY_CURL'
 import json, os, sys
 c = json.load(open(os.environ['MOCK']+'/docker.json'))['containers']

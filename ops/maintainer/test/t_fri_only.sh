@@ -1,10 +1,11 @@
 # shellcheck shell=bash
 # A release that changes only Fri, with Gene live at G: nothing of Gene's is uploaded, built or
-# stopped. Then rollback-fri after it shipped (an eval the owner didn't like, say), and resume-old.
-export MOCK_OLD_G=G
+# stopped, and GitHub isn't asked about Gene. Then rollback-fri after it shipped (an eval the owner didn't like, say), and resume-old.
+export MOCK_OLD_G=G MOCK_COMPARE=none
 . "$(dirname "$0")/common.sh"
 release
 expect new
+[[ ! -e $MOCK/github.log ]] || fail 'a Fri-only release asked GitHub'
 [[ ! -e $ST/gene.tar ]] || fail 'gene.tar was uploaded'
 ! grep -q -e '-t gene-' -e 'stop red' -e 'stop controller' -e 'controller red' "$MOCK/docker.log" || fail 'a Fri-only release touched Gene'
 run 1 rollback-gene 1

@@ -122,6 +122,8 @@ def run(rest):
         if '/audio.yml' not in mounts or command[:2] != ['python', '-']:
             refuse('unexpected audio probe')
         sys.stdin.read()
+        if os.environ.get('MOCK_AUDIO_EXIT'):  # The probe fails with this exit code.
+            sys.exit(int(os.environ['MOCK_AUDIO_EXIT']))
         players = int(os.environ.get('MOCK_PLAYERS', '0'))
         seq = os.environ.get('MOCK_PLAYERS_SEQ')
         if seq:

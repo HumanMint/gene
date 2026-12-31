@@ -10,7 +10,7 @@ at_batch() { G=$1 F=$2 ST=$BATCH_ROOT/staging/batch-$1-$2; JOURNAL=$ST/journal; 
 at_batch "$(git -C "$REPO" rev-parse HEAD~1)" "$live_fri"; stopped=$G
 run 0 baseline 0; upload; run 0 stage 0; run 0 rehearse 0
 job_in_flight job-t building
-run 1 drain 1
+run 1 drain 1; output_has 'still building or deploying'; journal_lacks drained
 job_fails job-t
 at_batch "$newer" "$live_fri"
 run 0 baseline 0; upload; run 0 stage 0; run 0 rehearse 0

@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# A release from baseline to cleanup: the production-action log says what each phase changed and when.
+# A release from baseline to cleanup: the production-action log says what each phase changed.
 . "$(dirname "$0")/common.sh"
 release
 expect new

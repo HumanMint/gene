@@ -23,6 +23,6 @@ run 0 verify-off 0
 MOCK_EVAL_FAIL=sass run 1 evals 0; run 1 verify-off 0; run 1 resume 0
 # Accepting the failed rerun does not bring that verify-off back.
 EVALS_ACCEPTED='synthetic accepted failure' run 0 accept-evals 0; run 1 resume 0
-run 0 evals 0; run 0 verify-off 0; run 0 resume 0; run 0 cleanup 0
+run 0 verify-off 0; run 0 resume 0; run 0 cleanup 0
 journal_has resumed; units down
 finish

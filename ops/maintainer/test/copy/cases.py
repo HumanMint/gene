@@ -687,6 +687,9 @@ def case(number, name, run_it):
 def diagnose():
     """All of it made up: the installer's lines, how each release command ended, and Gene's last words."""
     print('--- installer\n'+run('journalctl', '-u', SERVICE, '-o', 'short-iso', '--no-hostname', '-n', '60', '--no-pager'))
+    print('--- GitHub was asked\n'+run('journalctl', '-u', 'test-github', '-o', 'cat', '-n', '20', '--no-pager'))
+    asked_now = subprocess.run(['git', 'ls-remote', 'https://github.com/HumanMint/gene.git', 'HEAD'], capture_output=True, text=True)
+    print(f'--- and says to git now\n{asked_now.stdout}{asked_now.stderr}')
     actions = ROOT/'production-actions.jsonl'
     for line in actions.read_text().splitlines()[-12:] if actions.exists() else []:
         row = json.loads(line)

@@ -32,6 +32,8 @@ def answer(path, query):
 
 
 class Handler(BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'  # Every answer has a length: git refuses one that only ends with the connection.
+
     def do_GET(self):
         url = urlsplit(self.path)
         if url.path.startswith('/HumanMint/gene.git/'):
@@ -58,11 +60,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(int(headers.pop('Status', '200').split()[0]))
         for name, value in headers.items():
             self.send_header(name, value)
+        self.send_header('Content-Length', str(len(body)))
         self.end_headers()
         self.wfile.write(body)
-
-    def log_message(self, *args):
-        pass
 
 
 server = ThreadingHTTPServer(('127.0.0.1', 443), Handler)

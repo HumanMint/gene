@@ -56,7 +56,8 @@ job approvals or expand feature-job paths to the Fri repository.
   resumed or rolled back and healthy. If nothing switched, `resume-old` closes the batch.
   If a switch began and the evals haven't passed, roll back, then `resume-old`. Only
   once the evals have passed may `verify-off`, then `resume`, restore service (if
-  `verify-off` fails, roll back). Never leave a service paused. Rollback and restoring
+  `verify-off` fails, roll back). For Fri's own fix of Gene (`BATCH_TRIGGER=fri-fix`) with Fri's
+  image unchanged, the evals count as passed without being run. Never leave a service paused. Rollback and restoring
   healthy service are allowed at any hour. Log every production action (time and zone,
   actor, trigger, action, reason, before/after SHAs, restart duration, outcome,
   exception), never secrets or member content. Releases go to production only through

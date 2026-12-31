@@ -23,6 +23,17 @@ run 0 verify-off 0
 MOCK_EVAL_FAIL=sass run 1 evals 0; run 1 verify-off 0; run 1 resume 0
 # Accepting the failed rerun does not bring that verify-off back.
 EVALS_ACCEPTED='synthetic accepted failure' run 0 accept-evals 0; run 1 resume 0
+# Fri's look backs are rows in the reply-check table: they alone pass, one real reply check doesn't.
+runs_sql() {  # SQL: on the live DB, as its owner
+  as_owner "$GENE_PY" -c 'import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db: db.execute(sys.argv[2])' "$BATCH_ROOT/data/controller/gene.sqlite3" "$1"
+}
+add_run() {  # id model: a finished run, as Fri writes one
+  runs_sql "INSERT INTO fri_reply_check_runs VALUES ('$1', strftime('%s','now'), 1, 0, 'completed', '$2', '')"
+}
+add_run first 'look back'; add_run second 'look back'; run 0 verify-off 0
+add_run real synthetic-model; run 1 verify-off 0; output_has 'reply checks are not off'
+runs_sql "DELETE FROM fri_reply_check_runs WHERE id='real'"
 run 0 verify-off 0; run 0 resume 0; run 0 cleanup 0
 journal_has resumed; units down
 finish

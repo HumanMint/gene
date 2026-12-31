@@ -303,6 +303,9 @@ def while_waiting(step, **given):
     fri(step, **{key: getattr(fix, value) for key, value in given.items()})
     go()
     ended()
+    if step == 'erase':  # Fri's words in the row are gone too, so this run only stops. The next one refuses.
+        untouched(before, fix, 'yes', "Fri's yes is gone")
+        once()
     untouched(before, fix, 'refused', CHANGED)
 
 
@@ -668,7 +671,7 @@ for down in (False, True):
 
 
 def case(number, name, run_it):
-    began = time.monotonic()
+    began, at_clock = time.monotonic(), int(time.time())
     try:
         run_it()
         result = 'passed'
@@ -678,6 +681,8 @@ def case(number, name, run_it):
     print(line, flush=True)
     with open(os.environ.get('GITHUB_STEP_SUMMARY', '/dev/null'), 'a') as summary:
         summary.write(line+'\n')
+    said = run('journalctl', '-u', SERVICE, '-o', 'cat', '--since', f'@{at_clock}', '--no-pager').splitlines()
+    print('\n'.join('    '+text for text in said if text.startswith(('Fix ', 'Waiting: ')) or 'Killing' in text or 'killed' in text))
     if result != 'passed':
         print(result)
         diagnose()

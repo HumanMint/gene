@@ -1211,3 +1211,347 @@ def test_metadata_whose_file_vanishes_meanwhile_is_not_cached(tmp_path, monkeypa
         return found
     monkeypatch.setattr(cache, '_files', files)
     assert cache.metadata(ID) is None
+
+
+PROXY = 'http://192.0.2.1:2336'
+BLOCK, NETWORK = 'Sign in to confirm you’re not a bot', 'Unable to connect to proxy: Connection refused'
+
+
+def tries(extraction):
+    """The way and connection of each local try, in order."""
+    assert {call.args[1].get('proxy') for call in extraction.call_args_list} <= {None, PROXY}
+    return [way + ' IPv6' * ('proxy' in call.args[1])
+            for way, call in zip(ways(extraction), extraction.call_args_list, strict=True)]
+
+
+def failing(ipv6=None, ipv4=None):
+    """An extractor whose connections fail with these words, or work."""
+    def extract(identifier, options):
+        reason = ipv6 if 'proxy' in options else ipv4
+        if reason:
+            raise youtube_says(reason, expected='Unable' not in reason)
+        return any_song(identifier, options)
+    return extract
+
+
+def failure_lines(caplog):
+    return [record.getMessage() for record in caplog.records if ' failed: ' in record.getMessage()]
+
+
+@pytest.fixture
+def library(monkeypatch):
+    """A stand-in for yt-dlp itself, which records the options of every extraction and download."""
+    used = []
+
+    class YoutubeDL:
+        refuse_fast = False
+
+        def __init__(self, options, auto_init):
+            self.options = options
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def add_info_extractor(self, reader):
+            pass
+
+        def extract_info(self, url, download):
+            used.append(('extract', self.options))
+            if self.refuse_fast and not self.options['js_runtimes']:
+                raise youtube_says('Requested format is not available')
+            return any_song(url, self.options)
+
+        def process_info(self, result):
+            used.append(('download', self.options))
+            Path(self.prepare_filename(result)).write_bytes(b'complete audio')
+
+        def prepare_filename(self, result):
+            return self.options['outtmpl'] % {'ext': 'webm'}
+    monkeypatch.setitem(sys.modules, 'yt_dlp', SimpleNamespace(YoutubeDL=YoutubeDL))
+    monkeypatch.setitem(sys.modules, 'yt_dlp.extractor', SimpleNamespace(get_info_extractor=lambda name: name))
+    return YoutubeDL, used
+
+
+def library_host(tmp_path, calls, **kwargs):
+    return TestClient(create_app(TOKEN, cache_dir=tmp_path, relay_url='http://100.64.0.1:2334', relay_token='y' * 40,
+                                 transport=httpx.MockTransport(stand_in_relay(calls)), **kwargs))
+
+
+@pytest.mark.parametrize('refuse_fast', [False, True])
+@pytest.mark.parametrize('proxy', [PROXY, None])
+def test_the_download_takes_the_same_connection_as_its_extraction(tmp_path, caplog, library, refuse_fast, proxy):
+    (youtube_dl, used), calls = library, []
+    youtube_dl.refuse_fast = refuse_fast
+    client = library_host(tmp_path, calls, song_proxy=proxy)
+    assert Path(ask(client, '/resolve').json()['path']).read_bytes() == b'complete audio' and not calls
+    assert [kind for kind, _ in used] == ['extract'] * (1 + refuse_fast) + ['download']
+    if proxy:
+        assert all(options['proxy'] == PROXY for _, options in used)
+    else:
+        assert all('proxy' not in options for _, options in used)
+    assert f'Song fetched: {"deno" if refuse_fast else "fast"}{" IPv6" if proxy else ""}' in caplog.messages
+
+
+@pytest.mark.parametrize('route,way', [('/prepare', 'fast'), ('/load', 'lookup')])
+def test_when_ipv6_works_nothing_else_is_asked(tmp_path, caplog, route, way):
+    calls, extraction = [], Mock(side_effect=any_song)
+    client = host(tmp_path, stand_in_relay(calls), extraction, downloader=download, song_proxy=PROXY)
+    assert ask(client, route).status_code == 200
+    assert tries(extraction) == ['fast IPv6'] and not calls and not failure_lines(caplog)
+    assert ('Song fetched: fast IPv6' in caplog.messages) == (way == 'fast')
+
+
+@pytest.mark.parametrize('reason,pause', [(BLOCK, 1800), (NETWORK, 120)])
+@pytest.mark.parametrize('route', ['/prepare', '/load'])
+def test_after_a_failure_over_ipv6_ipv4_delivers_and_only_ipv6_pauses(tmp_path, monkeypatch, caplog, reason, pause, route):
+    clock, calls = Clock(monkeypatch), []
+    extraction = Mock(side_effect=failing(ipv6=reason))
+    client = host(tmp_path, stand_in_relay(calls), extraction, downloader=download, song_proxy=PROXY)
+    assert ask(client, route).status_code == 200
+    first = ['fast IPv6', 'deno IPv6'] if route == '/prepare' and pause == 120 else ['fast IPv6']
+    assert tries(extraction) == [*first, 'fast']
+    clock.shift = pause - 5
+    assert ask(client, '/prepare', SECOND).status_code == 200
+    assert ask(client, '/load', 'ytsearch:music').status_code == 200
+    assert tries(extraction) == [*first, 'fast', 'fast', 'fast']  # Both start at IPv4.
+    clock.shift = pause + 1
+    extraction.side_effect = any_song
+    assert ask(client, '/prepare', 'cBcDeFgH123').status_code == 200
+    assert tries(extraction)[-1] == 'fast IPv6' and not calls and not failure_lines(caplog)
+
+
+@pytest.mark.parametrize('route', ['/prepare', '/load'])
+def test_when_both_connections_are_blocked_the_relay_answers(tmp_path, route):
+    calls, extraction = [], Mock(side_effect=failing(BLOCK, BLOCK))
+    client = host(tmp_path, stand_in_relay(calls), extraction, downloader=download, song_proxy=PROXY)
+    assert ask(client, route).status_code == 200
+    assert tries(extraction) == ['fast IPv6', 'fast'] and len(calls) == 1
+    assert ask(client, route, SECOND).status_code == 200
+    assert extraction.call_count == 2 and len(calls) == 2  # Both are paused.
+
+
+@pytest.mark.parametrize('route', ['/prepare', '/load'])
+def test_a_block_over_ipv4_leaves_ipv6_usable(tmp_path, monkeypatch, route):
+    clock, calls = Clock(monkeypatch), []
+    extraction = Mock(side_effect=failing(NETWORK, BLOCK))
+    client = host(tmp_path, stand_in_relay(calls), extraction, downloader=download, song_proxy=PROXY)
+    assert ask(client, route).status_code == 200 and len(calls) == 1
+    clock.shift = 121  # IPv6's two minutes are over, IPv4's half hour is not.
+    extraction.reset_mock()
+    extraction.side_effect = failing(None, BLOCK)
+    assert ask(client, route, SECOND).status_code == 200
+    assert tries(extraction) == ['fast IPv6'] and len(calls) == 1
+    extraction.side_effect = failing(NETWORK, BLOCK)
+    assert ask(client, route, 'cBcDeFgH123').status_code == 200
+    assert 'fast' not in tries(extraction) and len(calls) == 2
+
+
+@pytest.mark.parametrize('route', ['/prepare', '/load'])
+def test_youtubes_answer_about_the_song_goes_to_the_relay_without_ipv4(tmp_path, route):
+    calls, extraction = [], Mock(side_effect=failing('Video unavailable'))
+    client = host(tmp_path, stand_in_relay(calls), extraction, downloader=download, song_proxy=PROXY)
+    first = ['fast IPv6', 'deno IPv6'] if route == '/prepare' else ['fast IPv6']
+    assert ask(client, route).status_code == 200
+    assert tries(extraction) == first and len(calls) == 1
+    extraction.side_effect = any_song
+    assert ask(client, route, SECOND).status_code == 200
+    assert tries(extraction) == [*first, 'fast IPv6'] and len(calls) == 1  # Nothing is paused.
+
+
+@pytest.mark.parametrize('route', ['/prepare', '/load'])
+def test_a_refusal_over_ipv6_is_final_and_logs_no_failure(tmp_path, caplog, route):
+    calls, extraction = [], Mock(side_effect=failing('Private video. Sign in'))
+    client = host(tmp_path, stand_in_relay(calls), extraction, downloader=download, song_proxy=PROXY)
+    response = ask(client, route)
+    assert response.status_code == 422 and response.headers['x-gene-refusal'] == 'unsupported'
+    assert tries(extraction) == ['fast IPv6'] and not calls and not failure_lines(caplog)
+
+
+def test_a_refusal_by_the_relay_logs_no_failure(tmp_path, caplog):
+    client = host(tmp_path, lambda r: httpx.Response(422, headers={'X-Gene-Refusal': 'too_long'}), song_proxy=PROXY)
+    assert ask(client).status_code == 422 and not failure_lines(caplog)
+
+
+@pytest.mark.parametrize('route,tried', [('/prepare', ['fast', 'deno']), ('/load', ['fast'])])
+def test_without_the_setting_there_is_one_round_and_no_proxy(tmp_path, route, tried):
+    calls, extraction = [], Mock(side_effect=failing(ipv4=NETWORK))
+    client = host(tmp_path, stand_in_relay(calls), extraction, downloader=download)
+    assert ask(client, route).status_code == 200
+    assert tries(extraction) == tried and len(calls) == 1
+    assert all('proxy' not in call.args[1] for call in extraction.call_args_list)
+
+
+def test_the_relay_itself_ignores_the_setting(tmp_path):
+    app = relay(tmp_path, song_proxy=PROXY)
+    with TestClient(app) as client:
+        assert ask(client, '/transfer').status_code == 200
+    extraction = extractor()
+    client = TestClient(create_app(TOKEN, extraction, cache_dir=tmp_path, relay_only=True, song_proxy=PROXY))
+    assert ask(client, '/load').status_code == 200 and tries(extraction) == ['deno']
+
+
+@pytest.mark.parametrize('value', [PROXY, '', None])
+def test_the_service_passes_its_setting_on(monkeypatch, value):
+    import uvicorn
+
+    from gene import audio_resolver
+    create = Mock()
+    monkeypatch.setattr(audio_resolver, 'create_app', create)
+    monkeypatch.setattr(uvicorn.Server, 'run', lambda server: None)
+    monkeypatch.delenv('GENE_RELAY_ONLY', raising=False)
+    monkeypatch.delenv('GENE_SONG_PROXY', raising=False)
+    if value is not None:
+        monkeypatch.setenv('GENE_SONG_PROXY', value)
+    audio_resolver.main()
+    assert create.call_args.kwargs['song_proxy'] == (value or None)
+
+
+def unreachable(request):
+    raise httpx.ConnectError('private failure at 100.64.0.1')
+
+
+def too_slow(request):
+    raise httpx.ReadTimeout('private failure at 100.64.0.1')
+
+
+def broken_transfer(request):
+    return httpx.Response(200, content=b'private failure')
+
+
+@pytest.mark.parametrize('ipv6,ipv4,answer,song,search', [
+    (BLOCK, BLOCK, lambda r: httpx.Response(502, text='private failure'),
+     'fast IPv6 blocked, fast blocked, relay status 502', 'lookup IPv6 blocked, lookup blocked, relay status 502'),
+    (NETWORK, BLOCK, unreachable, 'fast IPv6 error, deno IPv6 error, fast blocked, relay unreachable',
+     'lookup IPv6 error, lookup blocked, relay unreachable'),
+    ('Video unavailable', None, too_slow, 'fast IPv6 unavailable, deno IPv6 unavailable, relay timeout',
+     'lookup IPv6 unavailable, relay timeout'),
+    (BLOCK, NETWORK, broken_transfer, 'fast IPv6 blocked, fast error, deno error, relay error',
+     'lookup IPv6 blocked, lookup error, relay error')], ids=['blocked', 'unreachable', 'unavailable', 'error'])
+def test_one_line_says_why_a_request_failed_and_nothing_private(tmp_path, caplog, capfd, ipv6, ipv4, answer, song, search):
+    for route, line in (('/prepare', 'Song failed: ' + song), ('/load', 'Search failed: ' + search)):
+        caplog.clear()
+        client = host(tmp_path / route[1:], answer, Mock(side_effect=failing(ipv6, ipv4)), downloader=download,
+                      song_proxy=PROXY)
+        assert ask(client, route).status_code == 502
+        assert caplog.messages == [line] and caplog.records[0].levelname == 'WARNING'
+        assert caplog.records[0].exc_info is None
+    output = capfd.readouterr()
+    for text in (ID, 'private', 'googlevideo', '192.0.2.1', '100.64', 'not a bot', 'Connection refused'):
+        assert text not in caplog.text + output.out + output.err
+
+
+def test_the_failure_line_names_pauses_and_works_without_ipv6(tmp_path, caplog):
+    client = host(tmp_path / 'both', unreachable, Mock(side_effect=failing(BLOCK, BLOCK)), song_proxy=PROXY)
+    single = host(tmp_path / 'one', unreachable, Mock(side_effect=failing(ipv4=BLOCK)))
+    for one in (client, client, single, single):
+        assert ask(one).status_code == 502
+    assert caplog.messages == ['Song failed: fast IPv6 blocked, fast blocked, relay unreachable',
+                               'Song failed: fast IPv6 paused, fast paused, relay unreachable',
+                               'Song failed: fast blocked, relay unreachable', 'Song failed: fast paused, relay unreachable']
+
+
+def test_a_busy_resolver_is_named_and_goes_to_the_relay_without_ipv4(tmp_path, caplog):
+    release, entered = threading.Event(), threading.Semaphore(0)
+    def lookup(identifier, options):
+        entered.release()
+        assert release.wait(10)
+        return {'_type': 'playlist', 'entries': []}
+    client = host(tmp_path, unreachable, Mock(side_effect=lookup), song_proxy=PROXY)
+    with ThreadPoolExecutor(2) as pool:
+        searches = [pool.submit(ask, client, '/load', 'ytsearch:music') for _ in range(2)]
+        try:
+            assert entered.acquire(timeout=5) and entered.acquire(timeout=5)
+            assert ask(client).status_code == 502
+        finally:
+            release.set()
+        assert all(search.result().status_code == 200 for search in searches)
+    assert failure_lines(caplog) == ['Song failed: fast IPv6 busy, deno IPv6 busy, relay unreachable']
+
+
+@pytest.mark.parametrize('route,line', [
+    ('/prepare', 'Song failed: fast IPv6 timeout, deno IPv6 timeout, fast timeout, relay timeout'),
+    ('/load', 'Search failed: lookup IPv6 timeout, lookup timeout, relay timeout')])
+def test_both_rounds_share_the_limits_and_slow_ipv6_does_not_pause_ipv4(tmp_path, monkeypatch, caplog, route, line):
+    clock, release = Clock(monkeypatch), threading.Event()
+    def hang(*args):
+        assert release.wait(10)
+        raise ConnectionError('late')
+    extraction = Mock(side_effect=hang)
+    client = host(tmp_path, hang, extraction, downloader=download, song_proxy=PROXY,
+                  limits={'download': (0.6, 1), 'load': (0.6, 1)})
+    try:
+        started = time.monotonic()
+        assert ask(client, route).status_code == 502
+        assert 0.95 < time.monotonic() - started < 1.6 and failure_lines(caplog) == [line]
+        assert set(tries(extraction)) <= {'fast IPv6', 'deno IPv6'}  # No time was left to start IPv4.
+    finally:
+        release.set()
+    time.sleep(0.1)
+    extraction.reset_mock()
+    extraction.side_effect = any_song
+    clock.shift = 60
+    assert ask(client, '/prepare', SECOND).status_code == 200 and tries(extraction) == ['fast']
+
+
+def test_an_ipv4_try_cut_short_by_ipv6_pauses_nothing_but_a_full_one_does(tmp_path, caplog):
+    release = threading.Event()
+    def extract(identifier, options):
+        if 'proxy' in options:
+            time.sleep(0.1)
+            raise youtube_says(BLOCK)
+        assert release.wait(10)
+        raise ConnectionError('late')
+    client = host(tmp_path, unreachable, Mock(side_effect=extract), song_proxy=PROXY,
+                  limits={'download': (0.4, 2), 'load': (0.4, 2)})
+    try:
+        for _ in range(2):
+            assert ask(client, '/load', 'ytsearch:music').status_code == 502
+        release.set()
+        time.sleep(0.1)
+        assert ask(client, '/load', 'ytsearch:music').status_code == 502
+    finally:
+        release.set()
+    assert failure_lines(caplog) == ['Search failed: lookup IPv6 blocked, lookup timeout, relay unreachable',
+                                     'Search failed: lookup IPv6 paused, lookup timeout, relay unreachable',
+                                     'Search failed: lookup IPv6 paused, lookup paused, relay unreachable']
+
+
+def test_a_request_that_only_waited_for_the_lock_says_so(tmp_path, caplog):
+    extraction = Mock(side_effect=any_song)
+    client = host(tmp_path, unreachable, extraction, song_proxy=PROXY, limits={'download': (0.2, 0.3), 'load': (0.2, 0.3)})
+    cache = next(cell.cell_contents for route in client.app.routes if route.path == '/release'
+                 for cell in route.endpoint.__closure__ if isinstance(cell.cell_contents, MediaCache))
+    with cache.lock:
+        assert ask(client).status_code == 502
+    assert failure_lines(caplog) == ['Song failed: fast IPv6 timeout, fast timeout, relay timeout']
+    extraction.assert_not_called()
+
+
+@pytest.mark.parametrize('route,line', [
+    ('/prepare', 'Song failed: fast IPv6 error, deno IPv6 error, fast blocked, relay unreachable'),
+    ('/load', 'Search failed: lookup IPv6 error, lookup blocked, relay unreachable')])
+def test_the_installed_yt_dlp_reports_a_proxy_that_is_down_as_a_fault_of_the_connection(
+        tmp_path, monkeypatch, caplog, route, line):
+    yt_dlp = pytest.importorskip('yt_dlp')
+    import socket
+
+    from yt_dlp.networking import Response
+    from yt_dlp.networking.exceptions import HTTPError
+    real = yt_dlp.YoutubeDL.urlopen
+    with socket.socket() as unused:
+        unused.bind(('127.0.0.1', 0))
+        proxy = f'http://127.0.0.1:{unused.getsockname()[1]}'  # Nobody listens there: a connection is refused.
+
+    def urlopen(self, request):  # Only the refused proxy is really asked; IPv4 is a stand-in that is blocked.
+        if self.params.get('proxy') == proxy:
+            return real(self, request)
+        url = request if isinstance(request, str) else request.url
+        raise HTTPError(Response(io.BytesIO(), url, {}, status=429))
+    monkeypatch.setattr(yt_dlp.YoutubeDL, 'urlopen', urlopen)
+    client = TestClient(create_app(TOKEN, cache_dir=tmp_path, relay_url='http://100.64.0.1:2334',
+                                   relay_token='y' * 40, transport=httpx.MockTransport(unreachable), song_proxy=proxy))
+    assert ask(client, route).status_code == 502
+    assert failure_lines(caplog) == [line]

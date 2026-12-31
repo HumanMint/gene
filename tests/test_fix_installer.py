@@ -1,6 +1,7 @@
 """The program that puts Fri's own yes live: every reason to wait or refuse, and the way out from every point it can
 die at. The release script, Docker and GitHub are small fakes; the database, Git and the scope rules are real."""
 
+import datetime as dt
 import hashlib
 import json
 import os
@@ -11,6 +12,7 @@ import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -55,7 +57,7 @@ class World:
         self.units, self.docker, self.log, self.healthy = 'loaded\ninactive\n', 0, '', True
         self.container, self.at_sample = {'Image': OLD_IMAGE, 'RestartCount': 0,
                                           'State': {'Running': True, 'StartedAt': 'first'}}, {}
-        self.samples, self.github_down = 0, False
+        self.samples, self.github_down, self.silent, self.after = 0, False, (), None
         for folder in (self.data, self.gene/'data/red', self.gene/'staging', self.gene/'releases', self.fri):
             folder.mkdir(parents=True)
         self.commits()
@@ -112,6 +114,7 @@ class World:
         for query in ('CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
                       'CREATE TABLE audit (id INTEGER PRIMARY KEY, at REAL, actor TEXT, action TEXT, target TEXT, detail TEXT)',
                       'CREATE TABLE agent_state (key TEXT PRIMARY KEY, value TEXT)',
+                      'CREATE TABLE fri_reply_check_runs (id TEXT, model TEXT)',
                       'CREATE TABLE jobs (id TEXT PRIMARY KEY, guild_id TEXT, user_id TEXT, source_id TEXT, source_url TEXT,'
                       ' body TEXT, state TEXT, kind TEXT, proposal TEXT)',
                       'CREATE TABLE repair_jobs (job_id TEXT PRIMARY KEY, base_sha TEXT, policy TEXT, request_ref TEXT)',
@@ -182,12 +185,13 @@ class World:
         elif args[0] == 'sync':
             assert options['check'] and Path(args[1]).exists()
         elif args[0] == 'systemctl':
-            done.stdout = 'not-found\ninactive\n' if 'not-named.service' in args else self.units
+            units = args[args.index('--value')+1:]
+            done.stdout = 'not-found\ninactive\n' if 'not-named.service' in units else self.units if units else ''
         elif args[1] == 'info':
             done.returncode, done.stdout = self.docker, str(self.root)
         elif args[1] == 'inspect':
             self.look()
-            done.stdout = json.dumps(self.container)
+            done.returncode, done.stdout = (1, '') if self.samples in self.silent else (0, json.dumps(self.container))
         elif args[1] == 'logs':
             done.stderr = self.log
         elif args[1] == 'run' and '-' in args:
@@ -209,6 +213,8 @@ class World:
         if (self.gene/'release.env').read_text().startswith('GENE_RELEASE_SHA='+self.sha):
             self.samples += 1
             self.at_sample.get(self.samples, lambda: None)()
+            if self.after and self.clock.now-self.switched > self.after[0]:
+                self.after[1]()
         (self.gene/'data/red/gene-health.json').write_text(json.dumps({
             'sha': installer.pin(self.gene/'release.env', 'GENE_RELEASE_SHA'), 'guild_connected': self.healthy,
             'controls_running': True, 'at': self.clock.now}))
@@ -288,6 +294,7 @@ class World:
         self.pins(sha)
         self.container = {'Image': 'sha256:new', 'RestartCount': 0, 'State': {'Running': True, 'StartedAt': 'second'}}
         self.clock.sleep(40)
+        self.switched = self.clock.now
         if self.song_at == 'broken':
             self.rollback(mark)
             return 1, 'FAIL: Gene unhealthy'
@@ -346,7 +353,7 @@ def test_a_good_fix_goes_live_after_its_ten_minutes(world, capsys):
     world.start()
     world.settled('live', live=True, reason='it is small')
     assert world.row[2] == 40 and world.clock.now-began >= 640
-    assert world.calls == ['playing', 'baseline', 'stage', 'rehearse', 'playing', 'drain', 'gene', 'fri', 'evals',
+    assert world.calls == ['playing', 'baseline', 'stage', 'rehearse', 'drain', 'playing', 'gene', 'fri', 'evals',
                            'verify-off', 'resume', 'cleanup']
     assert world.sql('SELECT actor,action,target,detail FROM audit') == [('installer', 'repair_live', JOB, world.sha)]
     assert not (world.data/'fix-request').exists()
@@ -398,12 +405,15 @@ WAITS = {
     'coding is off': lambda w: w.sql("UPDATE settings SET value='true' WHERE key='paused'"),
     'a release holds coding': lambda w: w.sql("UPDATE settings SET value='batch-other' WHERE key='release_hold'"),
     'reply checks are on': lambda w: w.sql("INSERT INTO agent_state VALUES ('config','{\"reply_check_enabled\": true}')"),
+    'a reply check ran': lambda w: w.sql("INSERT INTO fri_reply_check_runs VALUES ('1','test-model')"),
+    'a reply check without a model ran': lambda w: w.sql("INSERT INTO fri_reply_check_runs VALUES ('1',NULL)"),
     'a song plays': lambda w: setattr(w, 'playing', 3),
     'no answer about a song': lambda w: setattr(w, 'playing', 1),
     'backup hours': lambda w: w.settings(backup_units=['test-backup.service'], closed_hours=['00:00', '24:00']),
     'the backup runs': lambda w: setattr(w, 'units', 'loaded\nactivating\n'),
     'an unknown backup service': lambda w: setattr(w, 'units', 'not-found\ninactive\n'),
     'no backup service named': lambda w: w.settings(closed_hours=['99', '99']),
+    'an empty list of backup services': lambda w: w.settings(backup_units=[], closed_hours=['99', '99']),
     'no settings': lambda w: (w.root/'settings.json').unlink(),
     'another open batch': lambda w: other_batch(w, 'baseline', 'intent:pause', age=5*3600),
     'another way back unfinished': lambda w: other_batch(w, 'resumed', 'intent:rollback'),
@@ -432,11 +442,39 @@ def test_it_waits(world, name):
 
 @pytest.mark.parametrize('ready', [
     lambda w: other_batch(w, 'intent:pause', 'resumed_old'), lambda w: other_batch(w, 'intent:pause', age=7*3600),
-    lambda w: switches(w, 3600, 90000)], ids=['closed batch', 'old batch', 'one switch today'])
+    lambda w: switches(w, 3600, 90000), lambda w: w.sql("INSERT INTO fri_reply_check_runs VALUES ('1','look back')")],
+    ids=['closed batch', 'old batch', 'one switch today', 'a look back'])
 def test_what_is_over_holds_nothing(world, ready):
     ready(world)
     world.start()
     world.settled('live', live=True)
+
+
+def pacific(world, clock):
+    """Move to the next such time in Los Angeles, with a fresh yes."""
+    hour, minute = map(int, clock.split(':'))
+    now = dt.datetime.fromtimestamp(world.clock.now, ZoneInfo('America/Los_Angeles'))
+    then = now.replace(hour=hour, minute=minute, second=0)
+    world.clock.now = (then if then > now else then+dt.timedelta(days=1)).timestamp()
+    world.settings(backup_units=['test-backup.service'])
+    world.sql('UPDATE repair_decisions SET at=?', world.clock.now-60)
+
+
+@pytest.mark.parametrize('clock,free', [('03:59', True), ('04:00', False), ('05:29', False), ('05:30', True)])
+def test_the_hours_around_the_backup_are_pacific(world, clock, free):
+    pacific(world, clock)
+    world.start()
+    world.settled('live' if free else 'yes', live=free)
+
+
+def test_the_database_container_never_runs_as_a_links_owner(world, monkeypatch):
+    (world.data/'gene.sqlite3').unlink()
+    (world.data/'gene.sqlite3').symlink_to('/etc/passwd')
+    asked = []
+    monkeypatch.setattr(installer, 'run', lambda *args, **options: asked.extend(args) or SimpleNamespace(returncode=1))
+    with pytest.raises(installer.Wait):
+        installer.database(installer.READ)
+    assert f'--user={os.getuid()}:{os.getgid()}' in asked and '--user=0:0' not in asked
 
 
 def test_the_limits_are_the_agreed_ones():
@@ -516,24 +554,37 @@ def test_a_missing_worker_image_is_no_verdict(world):
     (lambda w: w.sql("UPDATE settings SET value='true' WHERE key='paused'"), 'yes'),
     (lambda w: w.sql("UPDATE repair_decisions SET state='no'"), 'no'),
     (lambda w: w.sql("UPDATE jobs SET state='rejected'"), 'refused'),
-    (lambda w: w.pull.update(state='closed'), 'refused')],
-    ids=['song', 'GitHub', 'coding off', 'no yes any more', 'withdrawn', 'closed'])
-def test_everything_is_checked_again_before_the_switch(world, change, state):
+    (lambda w: w.pull.update(state='closed'), 'refused'), (lambda w: pacific(w, '04:00'), 'yes'),
+    (lambda w: setattr(w, 'units', 'loaded\nactive\n'), 'yes')],
+    ids=['song', 'GitHub', 'coding off', 'no yes any more', 'withdrawn', 'closed', 'backup hours', 'the backup runs'])
+def test_everything_is_checked_again_after_running_work_ended(world, change, state):
     release = world.release
 
     def changed(phase, *args):
-        if phase == 'rehearse':
+        result = release(phase, *args)
+        if phase == 'drain':  # It waited, and meanwhile this happened.
             change(world)
-        return release(phase, *args)
+        return result
     world.release = changed
     world.start()
-    assert world.row[0] == state and 'drain' not in world.calls and not list((world.gene/'staging').iterdir())
+    assert world.row[0] == state and 'gene' not in world.calls and world.calls[-2:] == ['resume-old', 'cleanup']
+    assert world.setting('release_hold') == '' and world.setting('active_sha') == world.base
     assert json.loads((world.state/'state.json').read_text()) == {'attempt': None, 'switches': []}
 
 
-@pytest.mark.parametrize('phase', ['baseline', 'stage', 'rehearse', 'drain'])
-def test_a_phase_that_fails_before_the_switch_is_tried_again(world, phase):
+@pytest.mark.parametrize('phase', ['stage', 'rehearse'])
+def test_a_fix_that_cannot_be_prepared_goes_to_the_owner(world, phase):
     world.fail[phase] = 1
+    world.start()
+    world.settled('refused', reason="it couldn't be built and tried out.")
+    assert not list((world.gene/'staging').iterdir()) and world.calls[-1] == phase
+
+
+@pytest.mark.parametrize('phase', ['baseline', 'drain', 'stage', 'rehearse'])
+def test_a_busy_or_unready_host_is_no_verdict(world, phase):
+    world.fail[phase] = 1
+    if phase in ('stage', 'rehearse'):  # Someone took the lock between the look at it and the phase.
+        world.fail['says'] = 'FAIL: another batch-release command, or one a killed run left behind, still is running'
     world.start()
     world.settled('yes')
     world.clock.sleep(300)
@@ -578,7 +629,7 @@ def test_a_fault_within_the_ten_minutes_takes_it_back(world, name):
     world.at_sample[10] = lambda: change(world)
     world.start()
     world.settled('taken_back', paused=True)
-    # One look reads the start before the ten minutes, one belongs to the way back.
+    # The way back looks once too.
     assert world.samples == 10+looks and world.paused_at_resume == 'true'
     assert world.calls[-3:] == ['rollback-gene', 'resume-old', 'cleanup']
 
@@ -600,9 +651,23 @@ def test_one_bad_look_is_a_hiccup(world):
 
 
 def test_a_bad_last_look_is_looked_at_again(world):
-    world.at_sample[21] = lambda: setattr(world, 'healthy', False)  # The first look only reads the start.
+    world.at_sample[20] = lambda: setattr(world, 'healthy', False)
     world.start()
     world.settled('taken_back', paused=True)
+    assert world.samples == 22
+
+
+@pytest.mark.parametrize('name', ['restarted', 'restart counted', 'traceback in the cog'])
+def test_a_fault_in_the_last_half_minute_counts(world, name):
+    world.after = (580, lambda: FAULTS[name][0](world))
+    world.start()
+    world.settled('taken_back', paused=True)
+
+
+def test_a_silent_docker_at_the_first_look_is_a_hiccup(world):
+    world.silent = (1,)
+    world.start()
+    world.settled('live', live=True)
 
 
 def test_a_changed_runtime_file_is_named_as_in_the_container():
@@ -612,7 +677,6 @@ def test_a_changed_runtime_file_is_named_as_in_the_container():
         trace.append(pattern)
         raise Killed
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(installer, 'red', lambda: {'State': {'StartedAt': 'x'}})
         patch.setattr(installer, 're', SimpleNamespace(compile=compiled, escape=installer.re.escape))
         with pytest.raises(Killed):
             installer.watch({}, {}, ['src/gene/runtime_controls.py', PATH])
@@ -662,7 +726,7 @@ def test_killed_during_the_way_back(world, mark):
     world.kill = mark
     with pytest.raises(Killed):
         installer.main()
-    world.clock.sleep(10 if mark != 'intent:rollback' else 1800)
+    world.clock.sleep(10)  # The new Gene may still run, so the way back starts at once.
     world.start()
     world.settled('taken_back', paused=True)
     assert len(world.sql('SELECT * FROM audit')) == 1

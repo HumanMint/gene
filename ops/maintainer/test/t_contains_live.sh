@@ -1,6 +1,6 @@
 # shellcheck shell=bash
-# baseline refuses a Gene that GitHub doesn't show to contain the live one, and changes nothing. ALLOW_BEHIND skips the
-# question and is logged. A rollback never asks.
+# baseline refuses a Gene that GitHub doesn't show to contain the live one, and changes nothing. ALLOW_BEHIND with a
+# reason of at least two words skips the question and is logged; anything shorter doesn't count. A rollback never asks.
 . "$(dirname "$0")/common.sh"
 for answer in diverged behind none unknown; do
   MOCK_COMPARE=$answer run 1 baseline 1
@@ -8,6 +8,13 @@ for answer in diverged behind none unknown; do
   [[ ! -e $ST ]] || fail 'the refused baseline created staging'
 done
 output_has 'GitHub: unknown'
+for reason in 0 false no ' '; do
+  asked=$(wc -l < "$MOCK/github.log")
+  ALLOW_BEHIND=$reason MOCK_COMPARE=behind run 1 baseline 1
+  output_has 'GitHub: behind.*a reason of at least two words'
+  (( $(wc -l < "$MOCK/github.log") == asked + 1 )) || fail "ALLOW_BEHIND='$reason' skipped the question"
+  [[ ! -e $ST ]] || fail "ALLOW_BEHIND='$reason' created staging"
+done
 rm "$MOCK/github.log"
 ALLOW_BEHIND='a made-up emergency' MOCK_COMPARE=none run 0 baseline 1
 output_has 'a made-up emergency'

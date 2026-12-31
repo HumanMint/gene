@@ -792,10 +792,10 @@ PY
 }
 contains_live() {  # A Gene without the live commit would take live work away. Only baseline asks: no way back may need GitHub
   local answer url=https://api.github.com/repos/HumanMint/gene/compare/$OLD_G...$G
-  if [[ -n ${ALLOW_BEHIND:-} ]]; then NOTE="not checked that Gene contains the live one: $ALLOW_BEHIND"; return; fi
+  if [[ ${ALLOW_BEHIND:-} =~ [^[:space:]][[:space:]]+[^[:space:]] ]]; then NOTE="not checked that Gene contains the live one: $ALLOW_BEHIND"; return; fi
   answer=$(curl -fsS -m 30 "$url?per_page=1&page=2" | python3 -c 'import json, sys; print(json.load(sys.stdin)["status"])') || answer='no answer'
   [[ $answer == ahead || $answer == identical ]] \
-    || die "Gene ${G:0:7} is not shown to contain the live ${OLD_G:0:7} (GitHub: $answer); add the live commit, or set ALLOW_BEHIND='<why>'"
+    || die "Gene ${G:0:7} is not shown to contain the live ${OLD_G:0:7} (GitHub: $answer); add the live commit, or set ALLOW_BEHIND to a reason of at least two words"
 }
 baseline() {
   local tool

@@ -142,6 +142,11 @@ that exact Gene commit.
 - **Maintainer releases** of Gene and Fri together use
   `ops/maintainer/batch-release.sh` ([its guide](../ops/maintainer/batch-release.md)).
   It needs a host whose controller runs inside Fri.
+- **Fri's own fixes.** Since 2026-12-31 a proven repair of an existing feature may go live after
+  Fri's own yes to the exact commit, through the installer (`ops/maintainer/fix_installer.py`). It
+  is a root timer on the host with its own copies of the release script and the scope rules. It
+  checks the commit again by itself, watches Gene for ten minutes and takes the fix back if Gene
+  breaks. Features, and everything Fri is unsure of, need the owner's yes.
 - **Fixes and features.** Fri's controller queues the work, the [coding worker](#coding-worker)
   prepares a pull request, and the owner decides about its exact commit. Without a worker a
   maintainer builds what the owner approved.

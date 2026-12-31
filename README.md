@@ -101,9 +101,12 @@ model access on the Fri side. Installing on a server is [host installation](docs
   confirms the continuation and fences injected text (`src/gene/runtime_controls.py`). For
   music, join a voice channel before queuing a track.
 - Maintainer batch releases of Gene and Fri together with backups, evals and rollback.
-- Not set up yet: a coding worker that tries to fix a fault in an existing feature by itself and
-  builds a feature after the owner's tap. Nothing it makes goes live without the owner's yes to the
-  exact commit.
+- Not running yet: a coding worker that tries to fix a fault in an existing feature by itself and
+  builds a feature after the owner's tap. Its sign-ins are done and one pull request has gone
+  through from start to end, but its service isn't running and coding is off.
+- Since 2026-12-31 a proven repair of an existing feature may go live after Fri's own yes to the
+  exact commit, through the installer (`ops/maintainer/fix_installer.py`), which takes it back if
+  Gene breaks. Features, and everything Fri is unsure of, need the owner's yes.
 - Optional audio services that search and download on the bot host, with an optional download
   relay as backup. The relay only downloads and transfers files when the host's own try fails,
   then deletes its temporary copies; playback and the bounded media cache stay on the bot host.
@@ -115,7 +118,7 @@ model access on the Fri side. Installing on a server is [host installation](docs
 | `cogs/` | Red extensions: the Gene panel and commands, meme highlights |
 | `src/gene/` | Red integration (`runtime*.py`), release helpers, audio adapters, the coding worker, and the legacy standalone controller |
 | `scripts/` | local development (`dev.py`), configuration, host install, audio and image-retention tools |
-| `ops/` | Dockerfiles, Compose files (including `fri-embedded.yml` and `red-embedded.yml`), systemd units, the maintainer release script |
+| `ops/` | Dockerfiles, Compose files (including `fri-embedded.yml` and `red-embedded.yml`), systemd units, the maintainer release script, the installer of Fri's own fixes |
 | `audio-plugin/` | the Lavalink source plugin and playback probes |
 | `tests/` | state, authorization, persistence, failure-recovery and feature tests |
 | `docs/` | guides, listed below |

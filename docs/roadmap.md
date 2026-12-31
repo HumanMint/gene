@@ -8,9 +8,11 @@ coding worker has its own Claude plan sign-in.
 
 ## Next
 
-Set up the coding worker. Its boundaries: only an attempt at a fault in an existing feature
-starts by itself, two a day at most; the owner's tap before any feature and their yes to each
-exact commit; changes limited to `cogs/`, `tests/features/`, `docs/features/` and function
+Start the coding worker and the installer of Fri's own fixes. Their boundaries: only an attempt at
+a fault in an existing feature starts by itself, two a day at most; since 2026-12-31 a proven repair
+of an existing feature may go live after Fri's own yes to the exact commit, through the installer;
+features, and everything Fri is unsure of, need the owner's yes; the owner's tap comes before any
+feature; changes limited to `cogs/`, `tests/features/`, `docs/features/` and function
 bodies in the two music files; and independent reviews. Then refine request clarification, proposed
 memories, issue grouping and regression reports. Keep shared context explicit and
 inspectable. Chat can prepare a request but cannot run commands or grant its own

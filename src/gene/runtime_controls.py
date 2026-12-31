@@ -13,6 +13,7 @@ from redbot.core import commands
 from .fri_pending import completion, has_text
 from .gene_controls import COMMANDS, arguments
 from .privacy import clean
+from .runtime_audio import FAILED_SONG
 
 LOG = logging.getLogger('gene.controls')
 
@@ -230,9 +231,15 @@ class ControlRunner:
                     return {'output': 'Playback is already '+('paused.' if paused else 'resumed.')}
             except (lavalink.NodeNotFound, lavalink.PlayerNotFound):
                 pass  # Let Red explain its ordinary no-player state.
+        FAILED_SONG.set(None)  # An earlier command's failure is not this one's.
         await self.bot.invoke(ctx)  # Includes global checks, command checks, permissions, cooldowns and hooks.
         if ctx.command_failed:
             return {'blocked': 'Gene rejected the command. Its normal permissions and cooldowns still apply.'}
+        failed = FAILED_SONG.get()
+        # Red confirms the song even if it failed while starting. Not for a playlist, whose other songs are queued,
+        # nor for another member's song that was first in the queue.
+        if action == 'play' and failed and failed[0].requester == ctx.author and 'Track Enqueued' in ctx.outputs:
+            return {'blocked': "found it, but it didn't load: "+failed[1]}
         output = clean('\n'.join(ctx.outputs), 3000)
         return {'output': output} if output else {'uncertain': 'Gene returned no confirmation; do not claim the action succeeded.'}
 

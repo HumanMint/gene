@@ -21,6 +21,8 @@ from redbot.cogs.audio.core.utilities.player import PlayerUtilities
 
 from gene import audio_resolver, runtime_audio
 from gene.runtime_audio import AudioPreparation
+from tests.test_runtime_controls import asks
+from tests.test_runtime_controls import red as controls
 
 TOKEN, RELAY_TOKEN = 'x' * 40, 'y' * 40
 create_resolver = audio_resolver.create_app
@@ -469,3 +471,118 @@ def test_host_relays_a_known_code_with_its_own_text(tmp_path):
     response = client.post('/prepare', headers={'Authorization': 'Bearer ' + TOKEN}, json={'identifier': LONG})
     assert response.status_code == 422 and response.headers['x-gene-refusal'] == 'too_long'
     assert response.json() == {'detail': audio_resolver.REFUSALS['too_long']}
+
+
+@contextlib.asynccontextmanager
+async def fri_plays(stack, tracks, *, transport=None, found=None):
+    """The real command runner, Red's own _enqueue_tracks and lavalink's Player around the download step."""
+    async with stack(transport=transport) as red, controls() as (bot, runner, cog, claim, member, _, _, message):
+        async def fetch_track(ctx, player, query):
+            if found:
+                await found(red)
+            return SimpleNamespace(tracks=list(tracks), playlist_info=SimpleNamespace(name='Mix')), False
+        async def send_embed_msg(ctx, embed=None, **kwargs):
+            return await ctx.send(embed=embed or discord.Embed(**kwargs))
+        audio = red.audio
+        audio.play_lock = {}
+        audio.update_player_lock = lambda ctx, value: audio.play_lock.update({ctx.guild.id: value})
+        audio.config.guild = lambda guild: SimpleNamespace(all=AsyncMock(return_value={
+            'maxlength': 0, 'shuffle': False, 'disconnect': False, 'repeat': False, 'notify': False, 'auto_play': False}))
+        audio.is_query_allowed, audio.queue_duration = AsyncMock(return_value=True), AsyncMock(return_value=0)
+        audio.format_time, audio.send_embed_msg = str, send_embed_msg
+        audio.api_interface.fetch_track = fetch_track
+        class Audio:  # discord.py expects `self` only in a class.
+            async def play(self, ctx, *, query):
+                await PlayerUtilities._enqueue_tracks(audio, ctx, query)
+        command = bot.get_command('play')
+        command.callback = Audio.play
+        async def ask(argument='daft punk'):
+            command.reset_cooldown(SimpleNamespace(message=message, author=member, guild=None, channel=None))
+            asks(claim, message, 'play', argument, 'fri play ' + argument)
+            return await runner.execute(cog, claim)
+        red.ask, red.tracks = ask, tracks
+        yield red
+
+
+def refusing(response):
+    return httpx.MockTransport(lambda request: response)
+
+
+@pytest.mark.parametrize('response,line', [
+    *((httpx.Response(422, headers={'x-gene-refusal': code}), line) for code, line in runtime_audio.REFUSALS.items()),
+    (httpx.Response(502, text='private relay failure'), GENERIC),
+])
+def test_a_first_song_that_fails_to_load_is_reported_as_failed(stack, response, line):
+    async def scenario():
+        async with fri_plays(stack, [song(LONG)], transport=refusing(response)) as red:
+            result = await red.ask()
+            assert result == {'blocked': "found it, but it didn't load: " + line}
+            assert len(result['blocked']) < 300 and not plays(red.node)
+            await settle()
+            assert track_error(red).startswith(line)  # Red's own report is unchanged.
+    asyncio.run(scenario())
+
+
+def test_a_first_song_that_loads_is_queued_and_an_old_failure_does_not_colour_it(stack):
+    async def scenario():
+        async with fri_plays(stack, [song(LONG)]) as red:
+            red.adapter.prepare = failing(LONG)
+            assert 'blocked' in await red.ask()
+            await settle()
+            red.tracks[:] = [song(SHORT)]
+            assert (await red.ask())['output'].startswith('Track Enqueued')
+            assert plays(red.node) == ['encoded-' + SHORT]
+            red.tracks[:] = [song(LONG)]  # Behind a playing song nothing is loaded yet.
+            assert (await red.ask())['output'].startswith('Track Enqueued')
+    asyncio.run(scenario())
+
+
+def test_a_newer_play_that_replaces_a_failing_song_leaves_the_result_alone(stack):
+    async def scenario():
+        async with fri_plays(stack, [song(LONG)]) as red:
+            entered, release = asyncio.Event(), asyncio.Event()
+            async def prepare(identifier):
+                if identifier == LONG:
+                    entered.set()
+                    await release.wait()
+                    raise TimeoutError
+            red.adapter.prepare = prepare
+            asked = asyncio.create_task(red.ask())
+            await asyncio.wait_for(entered.wait(), 5)
+            red.player.add(None, song(SHORT))
+            await red.player.play()
+            release.set()
+            assert (await asked)['output'].startswith('Track Enqueued')
+            assert plays(red.node) == ['encoded-' + SHORT] and not red.events
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('waiting', [False, True])
+def test_another_members_failed_song_is_not_blamed_on_this_command(stack, waiting):
+    async def found(red):
+        red.player.add(SimpleNamespace(id=21), song(LONG))
+        if not waiting:  # They start it themselves meanwhile; otherwise this command starts it, being first in line.
+            await asyncio.create_task(red.player.play())
+            await settle_others()
+    async def settle_others():
+        for _ in range(50):
+            await asyncio.sleep(0)
+    async def scenario():
+        async with fri_plays(stack, [song(SHORT)], found=found) as red:
+            red.adapter.prepare = failing(LONG)
+            assert (await red.ask())['output'].startswith('Track Enqueued')
+            await settle()
+            assert track_error(red).startswith(GENERIC)
+            assert plays(red.node) == ['encoded-' + SHORT]
+    asyncio.run(scenario())
+
+
+def test_a_playlist_whose_first_song_fails_is_still_reported_as_queued(stack):
+    async def scenario():
+        async with fri_plays(stack, [song(LONG), song(SHORT)]) as red:
+            red.adapter.prepare = failing(LONG)
+            result = await red.ask('https://www.youtube.com/playlist?list=PLaBcDeFgH123')
+            assert result['output'].startswith('Playlist Enqueued')
+            await settle()
+            assert plays(red.node) == ['encoded-' + SHORT]
+    asyncio.run(scenario())

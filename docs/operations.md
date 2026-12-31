@@ -57,11 +57,12 @@ wants the host to prove it isn't a bot. The Mac runs that relay. A song takes th
 
 1. Red asks its private Lavalink node to play a YouTube ID.
 2. The resolver checks `/srv/gene/data/audio/media` for a complete cached file.
-3. On a miss it downloads the audio with yt-dlp, without transcoding, into a temporary folder:
+3. On a miss it downloads the audio with yt-dlp, without transcoding, into a temporary folder,
+   over IPv6 if that is [switched on](#songs-over-ipv6), and over IPv4 if IPv6 fails. Each has two ways:
    first the fast way, without a JavaScript runtime, which takes about 2 seconds but is refused for
    some songs; then with Deno, which takes longer because YouTube asks that way to wait. A file
    within the limits and as long as announced is moved into the cache atomically.
-4. If both fail, the relay downloads the song and transfers the complete file over the private
+4. If all of that fails, the relay downloads the song and transfers the complete file over the private
    network, Tailscale. The resolver verifies the byte count and SHA-256 before it publishes the file.
    Partial or mismatched transfers cannot play.
 5. The relay deletes its temporary transfer directory after a completed or interrupted send.
@@ -76,39 +77,74 @@ included; the relay gets what the tries on the live host leave.
 | Download | 30 s, of which the fast way at most 10 s | 90 s (Red gives up at 95 s) |
 | Search or link lookup | 15 s | 55 s (the audio node gives up at 60 s) |
 
+The tries over IPv6 and IPv4 share these limits: IPv4 gets the time that IPv6 leaves.
 A try that reaches its limit is dropped: it ends by itself and its result is ignored.
 
 **What a failure on the live host means.** After the fast way, only a refusal (the first two rows)
 or a block (the 30-minute row) counts. Anything else, a missing audio stream included, goes on
 to Deno without a pause.
 
-| Failure | Relay asked | Tries on the live host |
-| --- | --- | --- |
-| Too long, too large, live or unsupported | no | go on |
-| Private, removed, members-only, terminated account or age-restricted | no, refused as `unsupported` | go on |
-| Not available, also "in your country" | yes | go on |
-| Bot check, captcha, rate limit, HTTP 429 or a blocked address | yes | paused for 30 minutes |
-| The resolver is busy | yes | go on |
-| Time limit, network fault, HTTP 403 or anything else | yes | paused for 2 minutes |
+| Failure | After IPv6, IPv4 is tried | Relay asked | Next song |
+| --- | --- | --- | --- |
+| Too long, too large, live or unsupported | no | no | no pause |
+| Private, removed, members-only, terminated account or age-restricted | no | no, refused as `unsupported` | no pause |
+| Not available, also "in your country" | no | yes | no pause |
+| Bot check, captcha, rate limit, HTTP 429 or a blocked address | yes | if IPv4 fails too | that connection paused for 30 minutes |
+| The resolver is busy | no | yes | no pause |
+| Time limit, network fault, HTTP 403, the IPv6 proxy down or anything else | yes | if IPv4 fails too | that connection paused for 2 minutes |
+
+IPv6 and IPv4 have separate pauses: a failure of one never pauses the other. That is also why
+IPv4 isn't paused when it reaches the time limit after IPv6 used part of the time.
 
 HTTP 429 also counts when yt-dlp only warns of it and then fails with other words. A pause never
 gets shorter through a later failure. When the relay's machine doesn't answer the connection within
 5 seconds, the request fails instead of keeping the next song waiting.
 
-During a pause every request goes straight to the relay. A restart of the resolver ends it.
+While both are paused, or IPv4 without IPv6 switched on, every request goes straight to the relay.
+A restart of the resolver ends the pauses.
 
 Some downloads need a JavaScript runtime. The resolver image holds a pinned Deno, and nothing is
 fetched at run time. One run needs over 300 MB beside Python, so the resolver has a 640 MB
 memory limit and runs one Deno download at a time. Lookups and the fast way run without Deno.
 
 The resolver logs one line for each song it fetches, naming only the way: `Song fetched: fast`,
-`deno` or `relay`.
+`deno` or `relay`, with ` IPv6` added for a song that came over IPv6: `Song fetched: fast IPv6`.
+When every way fails, one line gives a fixed reason for each, for example
+`Song failed: fast IPv6 blocked, fast blocked, relay status 502`. A search or link lookup starts with
+`Search failed:` and names its way `lookup`. The reasons are `paused`, `blocked`, `timeout`, `busy`,
+`unavailable` (YouTube's answer about the song) and `error`, for the relay also `unreachable` and
+`status <number>`. A block or pause ends the tries over that connection, so the ways after it aren't
+named. A refusal is an answer and logs nothing. No line holds titles, links, IDs or addresses.
 
 The resolver image and its limits are deployed separately from a Gene release: pin the image in
 `GENE_AUDIO_RESOLVER_SHA` and recreate only the resolver (`up -d --no-deps resolver`). The audio
 node and Red keep running. To go back to relay-only, pin the previous resolver image the same way;
 it asks the relay for everything. Without `GENE_RELAY_URL` there is no backup: the resolver only
 tries the live host, without these limits and pauses.
+
+#### Songs over IPv6
+
+YouTube may block the live host over IPv4 but not over IPv6, and the audio containers have IPv4
+only. The Compose service `ipv6` is a small proxy (`gene.audio_ipv6_proxy`) on the host's network
+that takes the resolver's connections to YouTube over IPv6. It serves only `youtube.com`,
+`googlevideo.com` and names below them on port 443, connects only to public IPv6 addresses, refuses
+the host itself and logs nothing about connections. Both settings go in `audio-release.env`:
+
+| Setting | Value |
+| --- | --- |
+| `GENE_SONG_PROXY_LISTEN` | `<IPv4 address>%<interface>`: the host's own address on the Docker network of the audio containers, and that network's interface. The proxy listens only there, on port 2336. |
+| `GENE_SONG_PROXY` | `http://<the same IPv4 address>:2336`. Empty or missing: the resolver doesn't use IPv6. |
+
+The service has the profile `ipv6`, so a plain `up -d` leaves it out. Start it with
+`--profile ipv6 up -d --no-deps ipv6`, then recreate the resolver so that it reads its setting. A
+host firewall must let the containers reach that port. The proxy needs the resolver image of a
+release that includes it. The IPv6 tries need the backup relay to be configured.
+
+To turn it off, empty `GENE_SONG_PROXY`, recreate the resolver (`up -d --no-deps resolver`), then
+stop the proxy (`--profile ipv6 stop ipv6`). Songs then take IPv4 and the relay as before. If the
+proxy is only stopped, songs still play: IPv6 fails at once and is paused for 2 minutes each time.
+
+#### The relay on the Mac
 
 Only the download relay runs on the Mac. It runs at background priority and is idle
 between requests. Its server waits for socket events instead of running Uvicorn's normal

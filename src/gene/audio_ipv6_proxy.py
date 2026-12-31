@@ -23,6 +23,14 @@ def listener(address, interface):
     sock.bind((address, PORT))
     return sock
 
+def is_host(address):  # Only an address of this host itself can be bound. Any surprise counts as one.
+    with suppress(Exception), socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        try:
+            sock.bind((address, 0))
+        except OSError:
+            return False
+    return True
+
 async def connect(host):
     found = await asyncio.get_running_loop().getaddrinfo(host, 443, family=socket.AF_INET6, type=socket.SOCK_STREAM)
     for address in (ip_address(row[4][0]) for row in found):
@@ -49,7 +57,7 @@ async def serve(address, interface):
     clients = set()
     async def handle(reader, writer):
         peer, upstream, request = writer.get_extra_info('peername'), None, None
-        if not peer or peer[0] == address or len(clients) >= CONNECTIONS:  # That address is the host itself.
+        if not peer or len(clients) >= CONNECTIONS or is_host(peer[0]):  # Only containers are served.
             return writer.transport.abort()
         clients.add(writer)
         try:

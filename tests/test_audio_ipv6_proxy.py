@@ -55,7 +55,7 @@ REAL_OPEN = asyncio.open_connection
 
 
 @asynccontextmanager
-async def running(monkeypatch, own='192.0.2.1'):
+async def running(monkeypatch, own='192.0.2.1', from_host=False):
     world, loop = World(), asyncio.get_running_loop()
     async def behind(reader, writer):
         await world.upstream(reader, writer)
@@ -81,6 +81,8 @@ async def running(monkeypatch, own='192.0.2.1'):
         world.port = sock.getsockname()[1]
         return sock
     monkeypatch.setattr(proxy, 'listener', listener)
+    # Every client here comes from loopback, so whether it counts as the host is set by the test.
+    monkeypatch.setattr(proxy, 'is_host', lambda address: from_host, raising=False)
     monkeypatch.setattr(loop, 'getaddrinfo', getaddrinfo)
     monkeypatch.setattr(proxy.asyncio, 'open_connection', open_connection)
     serving = asyncio.create_task(proxy.serve(own, 'br-test'))
@@ -209,14 +211,37 @@ def test_a_client_that_leaves_before_its_head_is_complete_frees_its_place(monkey
     run(monkeypatch, work)
 
 
-def test_the_host_itself_is_dropped(monkeypatch):
+@pytest.mark.parametrize('listening', ['127.0.0.1', '192.0.2.1'], ids=['listening-address', 'another-address'])
+def test_the_host_itself_is_dropped_whichever_of_its_addresses_it_uses(monkeypatch, listening):
     async def work(world):
         try:
             assert await world.ask(request()) == b''
         except ConnectionError:
             pass
         assert not world.looked_up
-    run(monkeypatch, work, own='127.0.0.1')
+    run(monkeypatch, work, own=listening, from_host=True)
+
+
+@pytest.mark.parametrize('address,problem,own', [
+    ('127.0.0.1', None, True), ('192.0.2.1', None, False),
+    ('192.0.2.1', 'bind', True), ('192.0.2.1', 'socket', True)])
+def test_an_address_is_the_hosts_own_if_it_can_be_bound(monkeypatch, address, problem, own):
+    opened, real = [], socket.socket
+
+    class Socket(real):
+        def __init__(self, *kind):
+            if problem == 'socket':
+                raise OSError('Too many open files')
+            super().__init__(*kind)
+            opened.append(self)
+
+        def bind(self, where):
+            if problem == 'bind':
+                raise RuntimeError('surprise')
+            super().bind(where)
+    monkeypatch.setattr(proxy.socket, 'socket', Socket)
+    assert proxy.is_host(address) is own
+    assert [one.fileno() for one in opened] == ([] if problem == 'socket' else [-1])
 
 
 @pytest.mark.parametrize('first', ['client', 'server'])

@@ -6,7 +6,6 @@ After=docker.service
 Type=oneshot
 ExecStart=/usr/bin/python3 -B /opt/gene-installer/fix_installer.py
 Environment=HOME=/root
-UMask=0077
 # After a crash at once: a switch may be half done.
 Restart=on-failure
 RestartSec=10

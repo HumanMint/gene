@@ -33,8 +33,7 @@ SANDBOX = ['docker', 'run', '--rm', '--network=none', '--read-only', '--cap-drop
 FAILED = 1, r'\b[1-9][0-9]* failed\b', r'\b[0-9]+ errors?\b|no tests ran|ERROR collecting'
 PASSED = 0, r'\b[1-9][0-9]* passed\b', r'\b[0-9]+ (skipped|xfailed|xpassed)\b'
 # Both run as the database's owner in a container, so no root SQLite client leaves files the controller can't open.
-READ = '''
-import json, sqlite3
+READ = '''import json, sqlite3
 with sqlite3.connect('file:/data/gene.sqlite3?mode=ro', uri=True, timeout=30) as db:
     db.row_factory = sqlite3.Row
     def one(query, *values):
@@ -44,13 +43,12 @@ with sqlite3.connect('file:/data/gene.sqlite3?mode=ro', uri=True, timeout=30) as
         "SELECT 1 FROM sqlite_master WHERE name='repair_decisions'") else []
     print(json.dumps({'rows': [{'row': dict(row), 'job': one('SELECT * FROM jobs WHERE id=?', row['job_id']),
                                 'record': one('SELECT * FROM repair_jobs WHERE job_id=?', row['job_id'])} for row in rows],
-        'reply_checks': one("SELECT json_extract(value,'$.reply_check_enabled') AS value FROM agent_state "
-                            "WHERE key='config'"),
+        'reply_checks': one("SELECT 1 WHERE EXISTS (SELECT 1 FROM agent_state WHERE key='config' AND "  # As verify-off asks.
+                            "json_extract(value,'$.reply_check_enabled')) OR EXISTS "
+                            "(SELECT 1 FROM fri_reply_check_runs WHERE model IS NOT 'look back')"),
         **{row['key']: row['value'] for row in db.execute("SELECT key,value FROM settings "
-           "WHERE key IN ('active_sha','paused','release_hold')")}}))
-'''
-WRITE = '''
-import json, sqlite3, sys, time
+           "WHERE key IN ('active_sha','paused','release_hold')")}}))'''
+WRITE = '''import json, sqlite3, sys, time
 new = json.loads(sys.argv[1])
 db = sqlite3.connect('/data/gene.sqlite3', timeout=30, isolation_level=None)
 db.execute('BEGIN IMMEDIATE')
@@ -63,8 +61,7 @@ if new['state'] == 'taken_back':
     db.execute("INSERT INTO settings VALUES ('paused','true') ON CONFLICT(key) DO UPDATE SET value=excluded.value")
 db.execute('INSERT INTO audit(at,actor,action,target,detail) VALUES (?,?,?,?,?)',
            (time.time(), 'installer', 'repair_'+new['state'], new['job'], new['sha'] or ''))
-db.execute('COMMIT')
-'''
+db.execute('COMMIT')'''
 
 
 class Wait(Exception):
@@ -100,7 +97,7 @@ def pin(path, key):
 
 def database(code, *args):
     data = ROOT/'data/controller'
-    owner = (data/'gene.sqlite3').stat()
+    owner = data.stat()  # Its own container could put a link in the file's place, but not in the folder's.
     result = run(*SANDBOX, '-i', '--tmpfs=/tmp', f'--user={owner.st_uid}:{owner.st_gid}', '-v', f'{data}:/data',
                  pin(ROOT/'release.env', 'GENE_RUNTIME_IMAGE'), 'python', '-', *args, input=code)
     if result.returncode:
@@ -124,14 +121,18 @@ def locked(path, busy='another release command is running'):
 
 
 def step(a, phase, **options):
-    """One phase of the release script. Only `playing` ends with 3."""
+    """One phase of the release script. Only `playing` ends with 3. A fix that can't be built or rehearsed is refused."""
     with locked(ROOT/'batch-release.lock'):
         pass  # Busy is no failure of this phase.
     result = run('bash', HERE/'batch-release.sh', phase, a['sha'], a['fri'], timeout=None, env=os.environ | {
         'BATCH_TRIGGER': 'fri-fix', 'BATCH_ATTEMPT': str(a['number'])} | options)
     if result.returncode:
         said = [line for line in result.stderr.splitlines() if line.startswith(('FAIL: ', 'REFUSED: ', CHECKS_ON))]
-        raise Wait('a song is playing' if result.returncode == 3 else f'{phase} did not finish. '+' '.join(said[-1:]))
+        text = f'{phase} did not finish. '+' '.join(said[-1:])
+        if phase in ('stage', 'rehearse') and 'another batch-release command' not in text:
+            print(text)
+            raise Refuse("it couldn't be built and tried out.")
+        raise Wait('a song is playing' if result.returncode == 3 else text)
 
 
 def stage(a):
@@ -139,10 +140,7 @@ def stage(a):
 
 
 def journal(folder):
-    try:
-        return (folder/'journal').read_text().splitlines()
-    except FileNotFoundError:
-        return []
+    return (folder/'journal').read_text().splitlines() if (folder/'journal').exists() else []
 
 
 def remove(folder):
@@ -219,13 +217,14 @@ def recover(state):
 def quiet(state, seen, a):
     """Raise Wait unless this is a moment for a switch. The song comes last: asking starts a container."""
     limits, now, own = settings(), time.time(), stage(a).name
-    if seen.get('paused') == 'true' or seen.get('release_hold') or seen['reply_checks'].get('value'):
+    if seen.get('paused') == 'true' or seen.get('release_hold') not in (None, '', own) or seen['reply_checks']:
         raise Wait("coding is off or held by a release, or Fri's reply checks are on")  # Those would block the closing.
     from zoneinfo import ZoneInfo
-    if limits['closed_hours'][0] <= f'{dt.datetime.now(ZoneInfo("America/Los_Angeles")):%H:%M}' < limits['closed_hours'][1]:
+    clock = f'{dt.datetime.fromtimestamp(now, ZoneInfo("America/Los_Angeles")):%H:%M}'
+    if limits['closed_hours'][0] <= clock < limits['closed_hours'][1]:
         raise Wait('it is close to the daily backup')
     shown = run('systemctl', 'show', '-p', 'LoadState', '-p', 'ActiveState', '--value', *limits['backup_units'])
-    if shown.returncode or not set(shown.stdout.split()) <= {'loaded', 'inactive', 'failed'}:
+    if not limits['backup_units'] or shown.returncode or not set(shown.stdout.split()) <= {'loaded', 'inactive', 'failed'}:
         raise Wait('a backup is running, or its service is unknown')
     for folder in (ROOT/'staging').glob('batch-*'):
         ends = [mark for mark in journal(folder) if mark in ('intent:pause', 'intent:rollback', 'resumed', 'resumed_old')]
@@ -316,11 +315,12 @@ def tested(wanted, image, path, *mount):
     return result.returncode == code and re.search(needed, output) and not re.search(spoiled, output)
 
 
-def sample(a, started, trace):
+def sample(a, trace):
     """'good', 'bad' (one may be a hiccup) or 'broken' for one look at the new Gene."""
     try:
         gene = red()
-        if gene['State'].get('StartedAt', started) != started or gene.get('RestartCount'):
+        started = gene['State']['StartedAt']
+        if a.setdefault('started', started) != started or gene['RestartCount']:
             return 'broken'
         logs = run('docker', 'logs', RED)
         text = logs.stdout+logs.stderr
@@ -336,16 +336,16 @@ def sample(a, started, trace):
 
 
 def watch(state, a, paths):
-    limits, started, last = settings(), red()['State'].get('StartedAt'), 'good'
+    limits, last = settings(), 'good'
     # As the container names them: /app/cogs/..., and /gene/... wherever the package is installed.
     names = '|'.join(re.escape(path.removeprefix('src')) if path.startswith('src/') else re.escape('/app/'+path)
                      for path in paths if not path.startswith('tests/'))
     trace, until = re.compile(rf'(?:{names})(?:", line |:\d+ in )'), time.monotonic()+limits['watch']
     while time.monotonic() < until or last == 'bad':
-        before, last = last, sample(a, started, trace)
+        time.sleep(limits['sample'])
+        before, last = last, sample(a, trace)
         if last == 'broken' or before == last == 'bad':
             raise Wait("Gene didn't take the fix well, so it goes back")
-        time.sleep(limits['sample'])
     a['passed'] = True
     save(state)
 
@@ -382,8 +382,8 @@ def attempt(state, found):
     if not tested(PASSED, 'gene-worker:'+a['sha'], path):
         raise Refuse("its new test doesn't pass on the fixed gene.")
     step(a, 'rehearse')
-    check()
     step(a, 'drain')
+    check()  # Only now: drain may wait half an hour for running work.
     step(a, 'gene', WAIT_WINDOW='0')
     print(f'Fix {a["job"]}: switched, watching')
     watch(state, a, paths)

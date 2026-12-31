@@ -14,6 +14,7 @@ from discord.ext import tasks
 from packaging.version import Version
 from redbot import __version__ as red_version
 from redbot.core import commands
+from redbot.core.utils.chat_formatting import humanize_timedelta
 
 from .audio_diagnostics import log_track_stuck
 from .panel import HomeView, card, reply, sessions
@@ -151,9 +152,12 @@ class Gene(commands.Cog):
 
     @gene.command(name='status')
     async def status(self, ctx):
-        """Show the current functional bot release."""
+        """Show the current release and how long Gene has been running."""
         state = await self.api('GET', '/status')
-        await self.say(ctx, f"Gene release: `{state['active_sha']}`. Music and server tools are ready.")
+        # Words, not a Discord timestamp: Fri reads this answer as plain text. At least a second, as zero has no words.
+        running = humanize_timedelta(seconds=max(1, time.time() - self.started), maximum_units=2)
+        await self.say(ctx, f"Gene release: `{state['active_sha']}`. Music and server tools are ready. "
+                            f'Running for {running}.')
 
     @gene.command(name='version')
     async def version(self, ctx):

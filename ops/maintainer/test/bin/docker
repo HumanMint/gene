@@ -130,7 +130,7 @@ def run(rest):
             open(count_file, 'w').write(str(n+1))
             values = seq.split(',')
             players = int(values[min(n, len(values)-1)])
-        print(json.dumps({'players': players, 'playing': int(os.environ.get('MOCK_PLAYING', '0'))}))
+        print(json.dumps({'players': players, 'playing': min(players, int(os.environ.get('MOCK_PLAYING', '0')))}))
         return 0
     if network != 'none':
         refuse('unmodelled network '+network)

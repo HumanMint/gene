@@ -368,6 +368,7 @@ def goes_live(real=False):
     else:
         start()
     held('mark gene_recorded')
+    must(f'Fix {fix.id}: preparing' in log(), 'its log stays empty while it works')
     go()
     switched = time.monotonic()
     while active():

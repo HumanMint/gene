@@ -1,7 +1,7 @@
 # shellcheck shell=bash
-# gene #63: stage is cut off twice. The first time after recording its images, during the import checks; the
+# gene #63: stage is killed twice. The first time after recording its images, during the import checks; the
 # second time after rebuilding the runtime image to a new ID, before the worker build. The records an unfinished
-# stage left are provisional: the third window's stage builds, records and checks every image again, and from
+# stage left are provisional: the third stage builds, records and checks every image again, and from
 # staged on the manifest check is strict again.
 . "$(dirname "$0")/common.sh"
 ids() { python3 -c 'import json, sys; i = json.load(open(sys.argv[1]))["images"]; print(" ".join(i[t]["id"] for t in sys.argv[2:]))' \
@@ -9,22 +9,20 @@ ids() { python3 -c 'import json, sys; i = json.load(open(sys.argv[1]))["images"]
 recorded() { python3 -c 'import json, sys; m = json.load(open(sys.argv[1]))["new"]; print(" ".join(m[k]["id"] for k in ("runtime", "worker", "fri")))' \
   "$ST/manifest.json"; }
 run 0 baseline 0; upload
-at 2026-10-28T07:29:00-07:00
-close_on docker '$1 == run && $* == *"gene imports ok"*'
-run 1 stage 2
-output_has 'the window closed before the next stage container'
-! grep -q 'codex --version' "$MOCK/docker.log" || fail 'the worker check started after the close'
+mkdir -p "$MOCK/killbin"
+killed_at() {  # text: stage, killed at the docker call that has it
+  printf '#!/usr/bin/env bash\ncase "$*" in *"%s"*) kill -9 $PPID; exit 1 ;; esac\nexec "%s/bin/docker" "$@"\n' "$1" "$H" > "$MOCK/killbin/docker"
+  chmod +x "$MOCK/killbin/docker"
+  PATH=$MOCK/killbin:$PATH run 137 stage 2
+}
+killed_at 'codex --version'
 first=$(ids)
 [[ $(recorded) == "$first" ]] || fail 'the first stage did not record its images'
-at 2026-10-29T07:29:00-07:00
 : > "$MOCK/docker.log"
-close_on docker '$1 == build'
-run 1 stage 2
-output_has 'the window closed before the Gene worker build'
-[[ $(grep -c '^build ' "$MOCK/docker.log") == 1 ]] || fail 'a build started after the close'
+killed_at '--target worker'
+[[ $(grep -c '^build ' "$MOCK/docker.log") == 1 ]] || fail 'the second stage did not stop at the worker build'
 journal_lacks staged
 [[ $(ids | cut -d' ' -f1) != $(recorded | cut -d' ' -f1) ]] || fail 'the rebuilt runtime image kept its ID; the test needs a new one'
-at 2026-10-30T04:05:00-07:00
 : > "$MOCK/docker.log"
 run 0 stage 2
 journal_has staged

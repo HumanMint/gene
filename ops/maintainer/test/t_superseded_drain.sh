@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# A batch stops during its drain and nobody closes it. The next day another batch can't drain: it names the one that holds
+# A batch stops during its drain and nobody closes it. Another batch can't drain: it names the one that holds
 # coding and leaves no trace. Once resume-old has closed that one, it goes on. Then the live release turns unhealthy while a
 # third batch has drained, which now can't close: the rollback takes the hold over. The third batch then goes no
 # further, but it still closes. Once the live release is rolled back, its rollback takes no other batch's hold over.
@@ -10,9 +10,8 @@ at_batch() { G=$1 F=$2 ST=$BATCH_ROOT/staging/batch-$1-$2; JOURNAL=$ST/journal; 
 at_batch "$(git -C "$REPO" rev-parse HEAD~1)" "$live_fri"; stopped=$G
 run 0 baseline 0; upload; run 0 stage 0; run 0 rehearse 0
 job_in_flight job-t building
-run 1 drain 1
+run 1 drain 1; output_has 'still building or deploying'; journal_lacks drained
 job_fails job-t
-next_day
 at_batch "$newer" "$live_fri"
 run 0 baseline 0; upload; run 0 stage 0; run 0 rehearse 0
 refuses drain "coding is held by another batch, batch-$stopped-$live_fri"; hold_is "batch-$stopped-$live_fri"

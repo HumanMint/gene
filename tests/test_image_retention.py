@@ -8,7 +8,7 @@ import pytest
 
 from scripts import gene_image_retention as retention
 
-NOW = 1793185800.0  # 2026-10-28 04:10 America/Los_Angeles, inside the maintenance window
+NOW = 1793185800.0  # 2026-10-28 04:10 America/Los_Angeles
 PAST = NOW - retention.GRACE - 1
 
 

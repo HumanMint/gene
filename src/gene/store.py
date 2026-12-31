@@ -9,7 +9,6 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import maintenance
 from .fri_agent_store import initialize
 from .fri_context import ChatSource
 from .fri_memory import CONVERSATION_ONLY, TTL, personal_note
@@ -620,15 +619,10 @@ class Store:
             if db.execute('SELECT 1 FROM jobs WHERE state IN ("deploying","building")').fetchone():
                 return None
             rows = db.execute('SELECT * FROM jobs WHERE state="approved" ORDER BY updated').fetchall()
-            # Outside the maintenance window approved work waits for the next one, untouched; an owner's
-            # rollback restores service at any hour. Claims stop early enough for the switch to start in time.
-            window = maintenance.is_open(margin=maintenance.CLAIM_MARGIN)
             from .runtime_state import current as runtime_unknown
             unknown = runtime_unknown(db)
             for row in rows:
                 job = self._job(row)
-                if not window and job['kind'] != 'rollback':
-                    continue
                 # Nothing proves which release is running, so approved work waits for a maintainer, untouched.
                 # A rollback still restores service: it proves its release healthy or puts the last one back.
                 if unknown and job['kind'] != 'rollback':

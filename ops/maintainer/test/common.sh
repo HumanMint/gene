@@ -7,15 +7,6 @@ H=$(cd "$(dirname "$0")" && pwd)
 "$H/setup.sh" > "$MOCK.setup.log" 2>&1 || { cat "$MOCK.setup.log"; echo 'RESULT: FAIL (mock host setup)'; exit 1; }
 FAILED=0 RUNS=0
 JOURNAL=$ST/journal
-at() {  # local time with offset, e.g. 2026-10-28T04:05:00-07:00: the mock host's maintenance-window clock
-  echo "$(/bin/date -d "$1" +%s) $(/bin/date +%s)" > "$MOCK/clock"
-}
-next_day() {  # The same wall-clock time a day later, in the window's zone.
-  local base
-  read -r base _ < "$MOCK/clock"
-  at "$(TZ=America/Los_Angeles /bin/date -d "$(TZ=America/Los_Angeles /bin/date -d "@$base" '+%F %T') tomorrow" --iso-8601=seconds)"
-}
-at 2026-10-28T04:05:00-07:00  # Inside the window unless a test says otherwise.
 fail() { echo "ASSERT FAILED: $*"; FAILED=1; }
 run() {  # expected_rc phase [lines of output to show]
   local want=$1 phase=$2 lines=${3:-3} rc=0 out
@@ -100,7 +91,7 @@ with sqlite3.connect(path) as db:
 PY
 }
 on_sleep() {  # < commands: run once at the script's next sleep (the fence's wait), with the helpers above
-  { echo '#!/usr/bin/env bash'; declare -f at as_owner job_fails deployment_in_flight; cat; } > "$MOCK/on-sleep"
+  { echo '#!/usr/bin/env bash'; declare -f as_owner job_fails deployment_in_flight; cat; } > "$MOCK/on-sleep"
   chmod +x "$MOCK/on-sleep"
 }
 units() {  # up|down: whether the worker and deployer are running
@@ -110,11 +101,6 @@ units() {  # up|down: whether the worker and deployer are running
 }
 prep() { run 0 baseline 0; upload; run 0 stage 0; run 0 rehearse 0; run 0 drain 0; }
 release() { prep; run 0 gene 0; run 0 fri 0; run 0 evals 0; run 0 verify-off 0; run 0 resume 0; }
-close_on() {  # tool condition: the next call of the mock tool (docker, sync, tar) whose "$@" satisfies the bash condition moves the window clock past the close
-  local day; read -r day _ < "$MOCK/clock"; day=$(TZ=America/Los_Angeles /bin/date -d "@$day" +%F)
-  printf '#!/usr/bin/env bash\n[[ %s ]] || exit 1\necho "$(TZ=America/Los_Angeles /bin/date -d "%s 07:30:05" +%%s) $(/bin/date +%%s)" > "%s/clock"\n' "$2" "$day" "$MOCK" > "$MOCK/on-$1"
-  chmod +x "$MOCK/on-$1"
-}
 host_is() {  # gene fri [fri-container]: the host runs this pair embedded: Red on the embedded URL, no standalone controller
   python3 - "$(bash "$S" status "$G" "$F" 2>/dev/null | head -1)" "$MOCK/docker.json" "$BATCH_ROOT" "$1" "$2" "${3:-}" <<'PY' || fail "the host is not embedded on Gene ${1:0:7}, Fri ${2:0:7}"
 import json, sys

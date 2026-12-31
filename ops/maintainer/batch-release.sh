@@ -675,9 +675,7 @@ for package in lock['package']:
     if not artifacts or any(not item.get('hash', '').startswith('sha256:') for item in artifacts):
         sys.exit('host venv dependencies need SHA256 hashes in uv.lock')
 PYLOCK
-  open_for 'the host venv build'
   "$uv" lock --check --project "$STAGE/gene-src" --python "$ROOT/venv/bin/python"
-  open_for 'the locked host venv sync'
   UV_PROJECT_ENVIRONMENT=$target "$uv" sync --project "$STAGE/gene-src" --frozen --no-dev --no-default-groups --extra red --no-cache --python "$ROOT/venv/bin/python"
   # uv verifies registry artifacts against uv.lock hashes. Hatch's editable .pth must refer to the
   # final source location; direct_url is updated too so tooling reports the same editable source.
@@ -737,7 +735,7 @@ check_manifest() {  # Every phase after baseline runs against the same G, F and 
       python3 -c 'import json, sys; m = json.load(open(sys.argv[1])); sys.exit(0 if sys.argv[3] in m.get(sys.argv[2], {}) else 1)' \
         "$MANIFEST" "$kind" "$name" || continue
       [[ $(image_id "$(jget "$MANIFEST" "$kind.$name.tag")") == "$(jget "$MANIFEST" "$kind.$name.id")" ]] && continue
-      # The new images are provisional until stage's checks pass: a stage the close cut off may have rebuilt one
+      # The new images are provisional until stage's checks pass: a stage that was cut off may have rebuilt one
       # after recording it, and the next stage builds, records and checks them all again (gene #63).
       if [[ $kind == new ]] && ! has staged; then
         log "image $(jget "$MANIFEST" "$kind.$name.tag") changed since an unfinished stage recorded it; stage records it again"
@@ -895,16 +893,13 @@ PYARCHIVE
     find "$STAGE/cogs-ready" -type f -exec chmod 444 {} +
     mset cogs "$(tree_hash "$STAGE/cogs-ready")"
     log 'building Gene images'
-    open_for 'the Gene runtime build'
     docker build -q -f "$STAGE/gene-src/ops/Dockerfile" --target runtime \
       --label org.opencontainers.image.revision="$G" -t "gene-runtime:$G" "$STAGE/gene-src"
-    open_for 'the Gene worker build'
     docker build -q -f "$STAGE/gene-src/ops/Dockerfile" --target worker \
       --label org.opencontainers.image.revision="$G" -t "gene-worker:$G" "$STAGE/gene-src"
   fi
   if fri_changes; then
     log 'building the Fri image'
-    open_for 'the Fri build'
     docker build -q -f "$STAGE/fri-src/ops/Dockerfile" --build-arg FRI_RELEASE_SHA="$F" \
       -t "fri-runtime:$F" "$STAGE/fri-src"
   fi
@@ -919,9 +914,8 @@ PYARCHIVE
       mset "new.$kind.tag" "$(jget "$MANIFEST" "old.$kind.tag")"; mset "new.$kind.id" "$(jget "$MANIFEST" "old.$kind.id")"
     fi
   done
-  open_for 'the isolated import checks'
   log 'isolated import checks'
-  local isolated=(forward_docker run --rm --network none --user 10001:10001 "${SANDBOX[@]}")
+  local isolated=(docker run --rm --network none --user 10001:10001 "${SANDBOX[@]}")
   if gene_changes; then
     "${isolated[@]}" "gene-runtime:$G" python -c 'import gene.runtime, gene.logging, gene.fri_conversation, gene.fri_release, gene.fri_reply_checks, gene.profile_downgrade, gene.fri_member_summary; print("gene imports ok")'
     "${isolated[@]}" "gene-worker:$G" codex --version
@@ -929,13 +923,11 @@ PYARCHIVE
   if fri_changes; then
     "${isolated[@]}" "fri-runtime:$F" python -c 'import fri.fri, fri.fri_eval, fri.fri_request_eval; print("fri imports ok")'
   fi
-  open_for 'the controller contract check'
   log 'controller contract'
   "${isolated[@]}" "$(jget "$MANIFEST" new.fri.tag)" python -c 'from fri.fri_protocol import compatible, contract
 assert compatible(contract()), "Fri rejects its own controller contract"
 print("fri accepts the contract")'
   if gene_changes; then
-    open_for 'the audio player check'
     log 'audio player snapshot works'
     player_snapshot
   fi
@@ -948,9 +940,8 @@ w5_rehearse() {  # Fri opens a copy of the live DB and answers every call Red ma
   trap "rm -rf '$test'" EXIT
   owner=$(db_owner)
   install -d -m 700 -o "${owner%:*}" -g "${owner#*:}" "$test"
-  open_for 'the database copy'
   db_copy "$test" forward.sqlite3
-  run=(forward_docker run --rm --network none --user "$owner" "${SANDBOX[@]}" -v "$test:/controller-data")
+  run=(docker run --rm --network none --user "$owner" "${SANDBOX[@]}" -v "$test:/controller-data")
   env=(-e GENE_DB=/controller-data/forward.sqlite3 -e FRI_DATA=/data
     -e GENE_RUNTIME_TOKEN=synthetic-runtime-token-0000000000000000 -e GENE_FRI_TOKEN=synthetic-fri-token-0000000000000000000000
     -e GENE_GUILD_ID=444 -e GENE_OWNER_ID=555)
@@ -1036,10 +1027,6 @@ drain() {
   need baseline; check_manifest
   fence
   if ! has drained; then mark drained; fi
-  if closed_during 'the drain'; then
-    resume_old
-    die 'the window closed during the drain; development resumed at the old release, and this pair waits for a later window'
-  fi
 }
 
 on_gene_error() {
@@ -1106,12 +1093,8 @@ gene() {
   mset backup "$B"
   rename_preflight "$B"
   # Nothing has changed yet. From here on every failure rolls back from this complete backup.
-  if closed_during 'the Gene backup'; then
-    resume_old
-    die 'the window closed before the Gene switch; nothing switched, development resumed at the old release'
-  fi
   mark gene_attempted
-  claim_embedded_owner; if closed_during 'the embedded owner claim'; then eval_window_recover 'the window closed before the Gene switch; nothing switched, development resumed at the old release'; fi
+  claim_embedded_owner
   SWITCHING=1
   trap on_gene_error ERR
   gene_disk
@@ -1121,7 +1104,6 @@ gene() {
   mark intent:red_stop
   local stopped
   stopped=$(date +%s 2>/dev/null || true)
-  if closed_during 'the Gene pre-stop wait'; then eval_window_recover 'the window closed before the Gene switch; rolled back and development resumed at the old release'; fi
   compose_gene stop red
   ! container_running "$RED" || die 'Red did not stop'
   tar -C "$ROOT/data" -czf "$B/red.tar.gz" red
@@ -1141,7 +1123,6 @@ gene() {
   started=$(epoch)
   repair_sidecars
   mark intent:start_new
-  if closed_during 'the Gene preparation'; then eval_window_recover 'the window closed before the new Gene started; rolled back and development resumed at the old release'; fi
   compose_gene up -d --no-deps --force-recreate red  # the controller is Fri's, and stays up
   probe_gene "$G" "$started" "$(jget "$MANIFEST" new.runtime.id)" "$(jget "$MANIFEST" old.fri.id)"
   RESTART_S=$(since "$stopped")
@@ -1289,15 +1270,11 @@ embedded_fri_switch() {  # Fri only, controller inside it: stop it, repin, start
   [[ $(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$new") == "$F" ]] || die 'new Fri revision changed'
   D=$FRI_ROOT/backups/$(date +%s%N)-$F  # a disaster-recovery snapshot, never restored automatically
   mkdir -m 700 "$D"; backup_db "$D"
-  if closed_during 'the Fri backup'; then fri_window_recover; fi  # the backup can outlast the window; nothing has switched yet
   mark intent:fri; claim_embedded_owner
-  if closed_during 'the embedded owner claim'; then eval_window_recover 'the window closed before the Fri switch; development resumed at the old release'; fi  # Fri is still running
   fri_compose stop runtime
   ! container_running "$FRI" || die 'Fri did not stop'
   tar -C "$ROOT/data" -czf "$D/fri-data.tar.gz" fri
-  if closed_during 'the Fri data copy'; then eval_window_recover 'the window closed before the Fri switch; development resumed at the old release'; fi  # the old Fri comes back; the new one never starts
   fri_write env
-  if closed_during 'the Fri repin'; then eval_window_recover 'the window closed before the Fri switch; development resumed at the old release'; fi
   fri_compose up -d --no-deps --pull never --force-recreate runtime
   probe_fri "$F" "$new"
   embedded_check "$G" || die 'embedded Fri isolation failed; the journal owns recovery'
@@ -1410,13 +1387,6 @@ rollback_gene() {
   log 'Gene rolled back. Workers stay stopped and coding waits until resume-old; run it when settled.'
 }
 
-eval_window_recover() {  # [message]: the window closed mid-switch or mid-evals: roll back, then resume development at the old release
-  if gene_changes; then rollback_gene; else rollback_fri; fi
-  resume_old
-  die "${1:-the window closed before the evals finished; the release was rolled back and development resumed at the old release}"
-}
-fri_window_recover() { if gene_changes; then rollback_gene; fi; resume_old; die 'the window closed before the Fri switch; development resumed at the old release'; }
-
 fri() {
   need gene_recorded; check_manifest
   no_rollback
@@ -1442,7 +1412,6 @@ fri() {
       mark fri_backup
     fi
   fi
-  if closed_during 'the Fri preparation'; then fri_window_recover; fi
   local switching
   switching=$(date +%s 2>/dev/null || true)
   embedded_fri_switch
@@ -1456,7 +1425,6 @@ evals() {
   mark evals_started  # Whatever an earlier run passed or had accepted no longer counts.
   local suite failed=()
   for suite in requests sass controls; do
-    if closed_during "the evals (before $suite)"; then eval_window_recover; fi
     log "eval suite $suite"
     if docker exec "$FRI" python -m fri.fri_eval --suite "$suite" > "$STAGE/eval-$suite.jsonl" 2>&1; then
       echo "suite $suite passed"
@@ -1476,7 +1444,6 @@ for line in open(sys.argv[1]):
           (row.get('error') or '')[:200], '|', (row.get('reply') or '')[:160].replace('\n', ' '))
 PY
   done
-  if closed_during 'the evals (after the last suite)'; then eval_window_recover; fi
   log 'fri health: heartbeat stages and rejected usage receipts'
   python3 - "$FRI_HEALTH" <<'PY'
 import json, sys
@@ -1761,81 +1728,21 @@ cleanup() {
   done
 }
 
-# Production maintenance window (owner policy, 2026-10-27; widened 2026-10-28). Forward phases start
-# only in WINDOW, following daylight saving. A wait that crosses the close takes the batch's safe
-# path instead of switching. Recovery runs at any hour, and an unknown clock or zone counts as
-# closed. MAINTENANCE_EXCEPTION carries the owner's explicit exception, and the log records it.
-# src/gene/maintenance.py holds the same window for the controller; tests/test_maintenance.py keeps
-# WINDOW_OPENS and WINDOW_CLOSES equal to its OPENS and CLOSES.
-WINDOW_OPENS=03:30
-WINDOW_CLOSES=07:30
-WINDOW="[$WINDOW_OPENS, $WINDOW_CLOSES) America/Los_Angeles"
 ACTIONS=$ROOT/production-actions.jsonl
-EXCEPTION=${MAINTENANCE_EXCEPTION:-}
 STARTED_AT=$(date +%s 2>/dev/null || true)  # Instrumentation only: an unreadable clock never blocks recovery.
 RESTART_S='' REFUSED='' NOTE=''  # NOTE: said last and in the log line
-now_epoch() { TZ=UTC date +%s; }  # The window's clock; the offline tests shift only this call.
-window() {  # epoch: "open|closed <local date> <local time>"; fails on an unknown zone or clock
-  python3 - "$1" "$WINDOW_OPENS" "$WINDOW_CLOSES" <<'PY'
-import datetime as dt, sys
-from zoneinfo import ZoneInfo
-stamp, opens, closes = int(sys.argv[1]), dt.time.fromisoformat(sys.argv[2]), dt.time.fromisoformat(sys.argv[3])
-if stamp < 1793059200:  # 2026-10-27T00:00Z: a clock that reads earlier than the policy is wrong
-    sys.exit('the clock reads before 2026-10-27')
-local = dt.datetime.fromtimestamp(stamp, ZoneInfo('America/Los_Angeles'))
-print('open' if opens <= local.time() < closes else 'closed', local.date().isoformat(), local.isoformat())
-PY
-}
-window_open() {
-  local now state
-  now=$(now_epoch) && [[ $now =~ ^[0-9]+$ ]] || return 1
-  state=$(window "$now") || return 1
-  [[ $state == open\ * ]]
-}
-forward_docker() {  # docker for stage and rehearse: each container starts inside the window or not at all
-  open_for "the next $PHASE container"
-  docker "$@"
-}
-clear_interrupted() {  # path: a tree stage generates, left by a stage the close cut off; nothing live uses it yet
+clear_interrupted() {  # path: a tree stage generates, left by a stage that was cut off; nothing live uses it yet
   [[ -e $1 ]] || return 0
   has staged && die "$1 exists after staging; inspect it"
   log "removing ${1##*/}, left by an interrupted stage"
   rm -rf -- "$1"
 }
-open_for() {  # what: before a step that changes nothing live (a build), stop once the window has closed
-  [[ -n $EXCEPTION ]] || window_open || die "the window closed before $1; production is untouched, so repeat this phase in the next window"
-}
-closed_during() {  # what: true, with a note, when the window closed during this phase's wait
-  [[ -z $EXCEPTION ]] && ! window_open || return 1
-  log "the maintenance window closed during $1: no switch starts now; taking this batch's safe path"
-}
 touched() { has drained || has intent:pause; }  # This batch has fenced development, or begun to.
-safe_path() {  # What this batch may do outside the window, from its journal.
-  if ! touched; then echo 'Production is untouched; start again in the next window.'
-  elif has resumed || has resumed_old; then echo 'This batch has resumed; cleanup waits for the next window.'
-  elif latest evaluated; then echo 'Its evals passed: verify-off, then resume, run at any hour (or roll back).'
-  elif latest evals_ran; then echo 'Its evals ran with failures: under the eval rule, accept-evals (EVALS_ACCEPTED=<why>), verify-off and resume, or roll back.'
-  elif gene_changes_now && has gene_attempted && ! has gene_rolled_back; then echo 'Run rollback-gene, then resume-old.'
-  elif has intent:fri && ! has fri_rolled_back; then echo 'Run rollback-fri, then resume-old.'
-  else echo 'Run resume-old.'; fi
-}
-gene_changes_now() {  # gene_changes before OLD_G is known: from the manifest, if there is one
-  [[ -f $MANIFEST ]] && [[ $G != "$(jget "$MANIFEST" old_gene)" ]]
-}
-refuse() { REFUSED=$1; echo "REFUSED: $1. $(safe_path)" >&2; exit 4; }
+refuse() { REFUSED=$1; echo "REFUSED: $1" >&2; exit 4; }
 gate() {
-  case $PHASE in
-    rollback-gene|rollback-fri|resume-old|free-hold) return 0 ;;  # Recovery runs at any hour.
-    status) touched && return 0 ;;
-    verify-off) latest evaluated && return 0 ;;  # Read checks on a release that passed its gates.
-    accept-evals) latest evals_ran && return 0 ;;  # The eval rule's decision on the last run; it changes no service.
-    resume) w5_verified_off && return 0 ;;  # Service resumes on a release that passed its gates.
-  esac
   if has resumed_old && [[ $PHASE =~ ^(drain|gene|fri|evals|resume)$ ]]; then
     refuse 'this batch already resumed the old release; a retry is a new batch (BATCH_ATTEMPT)'
   fi
-  if [[ -n $EXCEPTION ]]; then log "maintenance exception: $EXCEPTION"; return 0; fi
-  window_open || refuse "outside the maintenance window $WINDOW, or the clock or zone is unknown"
 }
 live_sha() { sed -n "s/^$2=//p" "$1" 2>/dev/null | head -n 1 || true; }
 since() {  # epoch: seconds from then to now, or nothing when either clock read failed
@@ -1848,13 +1755,13 @@ log_action() {  # rc: this command's line in the production-action log; it never
   local rc=$1 outcome=ok
   [[ $PHASE == status ]] && return 0
   if [[ -n $REFUSED ]]; then outcome="refused: $REFUSED"; elif (( rc )); then outcome="failed: exit $rc"; fi
-  python3 - "$ACTIONS" "$(now_epoch)" "$PHASE" "$(basename "$STAGE")" "$BEFORE_G" "$BEFORE_F" \
+  python3 - "$ACTIONS" "$(date +%s)" "$PHASE" "$(basename "$STAGE")" "$BEFORE_G" "$BEFORE_F" \
     "$(live_sha "$ROOT/release.env" GENE_RELEASE_SHA)" "$(live_sha "$FRI_ROOT/release.env" FRI_RELEASE_SHA)" \
-    "$(since "$STARTED_AT")" "$RESTART_S" "$outcome" "$EXCEPTION" "${SUDO_USER:-$(id -un)}" \
+    "$(since "$STARTED_AT")" "$RESTART_S" "$outcome" "${SUDO_USER:-$(id -un)}" \
     "${BATCH_TRIGGER:-maintainer}" "$G" "$F" "$NOTE" <<'PY' || echo 'WARN: the production-action log was not written' >&2
 import datetime as dt, fcntl, json, os, sys
-(path, now, phase, stage, before_g, before_f, after_g, after_f, duration, restart, outcome, exception, actor,
- trigger, g, f, note) = sys.argv[1:18]
+(path, now, phase, stage, before_g, before_f, after_g, after_f, duration, restart, outcome, actor,
+ trigger, g, f, note) = sys.argv[1:17]
 try:
     from zoneinfo import ZoneInfo
     local, tz = dt.datetime.fromtimestamp(int(now), ZoneInfo('America/Los_Angeles')), 'America/Los_Angeles'
@@ -1864,7 +1771,7 @@ row = {'at': local.isoformat(), 'local_date': local.date().isoformat(), 'tz': tz
        'action': 'batch-release '+phase, 'reason': 'maintainer batch release Gene '+g+' Fri '+f, 'stage': stage,
        'before': {'gene': before_g or None, 'fri': before_f or None}, 'after': {'gene': after_g or None, 'fri': after_f or None},
        'duration_s': int(duration) if duration else None, 'restart_s': int(restart) if restart else None, 'outcome': outcome,
-       'exception': exception or None, 'note': note or None}
+       'exception': None, 'note': note or None}
 line, limit = json.dumps(row, sort_keys=True)+'\n', 1 << 20  # Past 1 MiB the log keeps its newest half.
 while True:
     with open(path, 'a') as log:

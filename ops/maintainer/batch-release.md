@@ -12,7 +12,7 @@
 >   latest eval decision.
 > - Image retention checks the owner file and the chain of releases before it plans any removal.
 
-`batch-release.sh` installs a reviewed Gene main (control plane plus cogs) and then a reviewed Fri main on the host, one phase at a time. It is the daily release's tool. Run it as root:
+`batch-release.sh` installs a reviewed Gene main (control plane plus cogs) and then a reviewed Fri main on the host, one phase at a time. It is the release's tool. Run it as root:
 
 ```sh
 batch-release.sh <phase> <full gene sha G> <full fri sha F>
@@ -27,26 +27,16 @@ Only one batch command runs at a time on the host: each takes `/srv/gene/batch-r
 
 It never prints secrets: env files are passed to Docker, copied or compared, never echoed. Fri runs in its separate Compose project.
 
-## Maintenance window
-Owner policy, 2026-10-27, widened 2026-10-28: production changes start only in [03:30, 07:30) America/Los_Angeles, following daylight saving, with no daily limit since 2026-12-25: releases may follow one another once the one before is resumed or rolled back and healthy. The script checks before anything else, so a refused command takes no lock, creates no staging dir and writes nothing but its log line. It exits 4 and names the batch's safe path.
-- **Inside the window only:** `baseline`, `stage`, `rehearse`, `drain`, `gene`, `fri`, `evals`, `cleanup`.
-- **At any hour:**
-  - `rollback-gene`, `rollback-fri`, `resume-old` and `free-hold`. `resume-old` also closes a batch whose `drain` held coding but stopped before `drained`.
-  - `status`, once this batch has begun to hold coding, and `verify-off`, once the last `evals` run passed (`evaluated`). Each starts a throwaway read-only DB container. `verify-off` records `verified_off`.
-  - `accept-evals`, once `evals` has run. With `EVALS_ACCEPTED='<why>'` it records the eval rule's decision to keep a release whose suites had failures.
-  - `resume`, once the last `evals` run passed (`evaluated`, from a clean run or `accept-evals`) and `verify-off` passed after it (`verified_off`). Each `evals` run starts over (`evals_started`), so a failed rerun cancels an earlier pass.
-- **A batch that has resumed the old release** doesn't go forward again.
-- **Waits that cross 07:30:** the script checks again before each switch, image build, and every container `stage` and `rehearse` start (checks and DB copies), before each eval suite, and after the drain's wait.
-  - Before `drained` or a switch, a closed window means `drain`, `gene` and `fri` switch nothing and take the safe path themselves: `resume-old`, or `rollback-gene` then `resume-old` once Gene switched.
-  - A closed window stops `evals` before its next suite. The release is rolled back and the old one resumed.
-  - A closed window stops `stage` or `rehearse` before its next build or container. Production is untouched, so the phase is repeated in a later window: `stage` removes the trees an interrupted stage left (never after `staged`), and `rehearse` never leaves its DB copies. Until `staged`, the manifest's new image records are provisional: one a cut-off stage rebuilt after recording it doesn't stop the retry, which builds, records and checks every new image again. The old images, and the new ones from `staged` on, must still match their records exactly.
-
-  Each of these then exits 1.
-- **Unknown clock or zone** counts as closed for forward phases: a clock before 2026-10-27, an unreadable clock, or no zone database. Recovery never reads the clock to decide, and its health probes time out on bash's `SECONDS`, so a failing `date` can't stop a rollback.
-- **Exception:** `MAINTENANCE_EXCEPTION='<who, when, why>'` lets a refused phase run outside the window. Set it only on the owner's explicit words for that change. The log records it.
-- **Action log:** `/srv/gene/production-actions.jsonl` (root, 0600). Each command appends one line, except `status`: local time and zone, `local_date`, actor (`SUDO_USER`), trigger (`BATCH_TRIGGER`, default `maintainer`), action, reason, staging dir, live Gene/Fri SHAs before and after, duration, the `gene`/`fri` restart time, outcome (`ok`, `failed: exit N` or `refused: …`), exception, and a `note` that the worker and deployer stay masked. It holds no secrets or member content. Past 1 MiB it keeps its newest half.
-
-The controller's `/deploy/claim`, which nothing calls since the deployer was removed, still hands out approved feature and repair jobs only in [03:30, 07:20). `src/gene/maintenance.py` holds the window for it. This script and `scripts/gene_image_retention.py` run without that package, so each keeps its own copy (`WINDOW_OPENS`, `WINDOW_CLOSES`); `tests/test_maintenance.py` keeps every copy, and every window these docs name, equal to it.
+## Order and decisions
+Production changes go live when they are ready and agreed, at any hour, but not close to the daily backup (since 2026-12-31). Releases may follow one another once the one before is resumed or rolled back and healthy.
+- **`resume-old`** also closes a batch whose `drain` held coding but stopped before `drained`.
+- **`verify-off`** needs the last `evals` run to have passed (`evaluated`). It starts a throwaway read-only DB container and records `verified_off`.
+- **`accept-evals`** needs a finished `evals` run. With `EVALS_ACCEPTED='<why>'` it records the eval rule's decision to keep a release whose suites had failures.
+- **`resume`** needs the last `evals` run to have passed (`evaluated`, from a clean run or `accept-evals`) and `verify-off` to have passed after it (`verified_off`). Each `evals` run starts over (`evals_started`), so a failed rerun cancels an earlier pass.
+- **A batch that has resumed the old release** doesn't go forward again: the script refuses with exit 4 before it takes the lock.
+- **A `stage` or `rehearse` that was cut off** is repeated: production is untouched. `stage` removes the trees an interrupted stage left (never after `staged`). `rehearse` removes its DB copy unless it was killed outright; then the repeat refuses until `dbtest` is removed from the staging dir by hand. Until `staged`, the manifest's new image records are provisional: one a cut-off stage rebuilt after recording it doesn't stop the retry, which builds, records and checks every new image again. The old images, and the new ones from `staged` on, must still match their records exactly.
+- **Clock:** no phase reads it to decide whether to run, and health probes time out on bash's `SECONDS`, so a failing `date` can't stop a rollback.
+- **Action log:** `/srv/gene/production-actions.jsonl` (root, 0600). Each command appends one line, except `status`: local time and zone, `local_date`, actor (`SUDO_USER`), trigger (`BATCH_TRIGGER`, default `maintainer`), action, reason, staging dir, live Gene/Fri SHAs before and after, duration, the `gene`/`fri` restart time, outcome (`ok`, `failed: exit N` or `refused: …`), an `exception` that is always empty now, and a `note` that the worker and deployer stay masked. It holds no secrets or member content. Past 1 MiB it keeps its newest half.
 
 ## Before running
 Run `baseline` only once the batch before has resumed, or resumed the old release, and its `cleanup` has run. The script itself refuses a new batch from the claim of a switch or rollback until that resume, and a new batch's `drain` while another one holds coding. The rest is up to you:
@@ -62,7 +52,7 @@ Run `baseline` only once the batch before has resumed, or resumed the old releas
 4. Upload the script itself to a root-owned path.
 5. Before `stage`, check that the live host has at least 20 GB free (`df -h`). The script checks the room it needs itself, but on a shared host it can't see what else is building.
 
-Retrying the same G and F after a rollback is a new batch, which can run in the same window. It needs a fresh staging dir and result file: set `BATCH_ATTEMPT=2` (any number) on every phase, and, when the failed attempt changed Gene, move its `releases/$G` aside first. A Fri-only attempt never created `releases/$G`: that tree is the running Gene's cogs, so leave it in place. The retry stages in `batch-$G-$F-2` and writes `maintainer-$G-$F-2-result.json`.
+Retrying the same G and F after a rollback is a new batch. It needs a fresh staging dir and result file: set `BATCH_ATTEMPT=2` (any number) on every phase, and, when the failed attempt changed Gene, move its `releases/$G` aside first. A Fri-only attempt never created `releases/$G`: that tree is the running Gene's cogs, so leave it in place. The retry stages in `batch-$G-$F-2` and writes `maintainer-$G-$F-2-result.json`.
 
 If Gene deployed a member's request since the last maintainer release, `release.env` names that request's SHA while the runtime image and worker pin still carry the maintainer release, and `baseline` refuses (`runtime_label`, `worker_pin`). Make sure the request is in G, then reconcile by hand.
 
@@ -88,7 +78,7 @@ If Gene deployed a member's request since the last maintainer release, `release.
 ## How it touches state
 - **Controller DB.** Every read and write runs as the DB's owner in a throwaway container of the old runtime image, with only the data dir mounted. So no root SQLite client leaves journal files the controller can't open, and holding coding, recording and checking work while the controller is down. SQLite normally hands new journal files to the DB owner anyway, but every DB access first gives back any it didn't. The diagnostics go to stderr, so captured output stays clean. The read-only `baseline` and `status` only report them. Every state read that decides something, such as who holds coding, has to succeed.
 - **Hold.** While a batch works, the controller's `release_hold` setting carries its name (its staging folder's), and coding waits. The journal line `intent:pause` comes first, then the hold, in one transaction. The forward phases check that the batch's old pair is live before they hold, and refuse another batch's hold; `rollback-gene` and `rollback-fri` take it over while a Gene or Fri their batch installed is still live, and the log and the audit row name both batches. `resume` and `resume-old` mark the batch closed and then empty it, only where it is still their own batch's; if either is killed in between, a repeat empties it. Each change adds an audit row that names the batch (`coding_held`, `coding_freed`). The owner's own switch for coding, `paused`, is never changed and decides nothing here: `status` only shows it. A Fri that doesn't know `release_hold` ignores it.
-- **A hold that is stuck.** Read its name first: a person runs `status` and looks at `release_hold` (outside the window `status` runs only for a batch that has begun to hold coding). Then run `resume-old` for that batch, with its G, its F and its `BATCH_ATTEMPT`. If the batch had resumed and its rollback stopped after its fence, repeat its `resume` or finish the rollback instead. Only if none of these can close it, or the staging folder is gone, run `free-hold` the same way. It is not for a batch whose `rollback-gene` can still run: finish that first. A missing or invalid staging folder of the batch named in `w5-owner.json` refuses every phase, `free-hold` too: that stays a repair by hand. So does a live pair that someone repaired by hand to something other than the holding batch's old pair: no phase frees the hold then.
+- **A hold that is stuck.** Read its name first: a person runs `status` and looks at `release_hold`. Then run `resume-old` for that batch, with its G, its F and its `BATCH_ATTEMPT`. If the batch had resumed and its rollback stopped after its fence, repeat its `resume` or finish the rollback instead. Only if none of these can close it, or the staging folder is gone, run `free-hold` the same way. It is not for a batch whose `rollback-gene` can still run: finish that first. A missing or invalid staging folder of the batch named in `w5-owner.json` refuses every phase, `free-hold` too: that stays a repair by hand. So does a live pair that someone repaired by hand to something other than the holding batch's old pair: no phase frees the hold then.
 - **Fri on rollback.** The rollback holds Fri's release lock before it looks at Fri, so a Fri switch that outlived a killed batch shell makes it stop instead of racing it. If the old Fri's pins, record and image are not all in place, it works through the switch backup. It restores `release.env` and `release.json` byte for byte, sets `fri_active_sha` with an audit row, and starts the old runtime. This covers a clean new Fri and an interrupted Fri release alike, and needs no healthy controller. Fri's health is probed once Gene is back.
 
 ## Compatibility boundary
@@ -109,9 +99,8 @@ Data an older release would keep serving after its own change to what the data d
 
 ## Maintainer releases only
 
-During the maintenance window, with no coding job or deployment in flight, disable
-both unattended services on the live host. The deployer is no longer in this repository,
-but its unit can still be on the host. Masking is persistent across reboots and
+With no coding job or deployment in flight, disable both unattended
+services on the live host. The deployer is no longer in this repository, but its unit can still be on the host. Masking is persistent across reboots and
 refuses explicit starts too. Release resume preserves both masks and frees only its
 own hold on coding. Do not mask just one service.
 

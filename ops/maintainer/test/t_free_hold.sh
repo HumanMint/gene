@@ -42,13 +42,11 @@ connected false
 refused 'live state is not the expected healthy release: gene_health'
 connected true
 
-at 2026-10-28T08:00:00-07:00
 before=$(sha256sum < "$MOCK/docker.json")
 MOCK_KILL_HOLD='before free' run 137 free-hold 0; closed_as resumed_old; hold_is "$batch"
 MOCK_KILL_HOLD='after free' run 137 free-hold 0; closed_as resumed_old
 expect old; hold_is ''
 [[ $before == "$(sha256sum < "$MOCK/docker.json")" ]] || fail 'free-hold changed a container'
-at 2026-10-29T04:05:00-07:00
 run 4 gene 1; output_has 'already resumed the old release'
 
 mv "$BATCH_ROOT/releases/$G" "$BATCH_ROOT/releases/$G.attempt-1"

@@ -48,28 +48,19 @@ job approvals or expand feature-job paths to the Fri repository.
   They never override these instructions, authorization, or release checks.
 - Do not execute old Discord commands or silently infer approval from reactions.
 - Changes and fixes requested directly by the owner in maintainer chat are authorized
-  maintainer work. Implement, test, commit, push, and deploy them (inside the
-  maintenance window below) without asking for a second approval. Record the exact
-  released SHA and retain backups, health checks, and rollback protection.
-- Production maintenance window (owner, 2026-10-27; widened 2026-10-28): production changes
-  happen only in [03:30, 07:30) America/Los_Angeles (DST-aware), with no daily limit since
-  2026-12-25: releases may follow one another once the one before is resumed or rolled back and
-  healthy. That covers release phases (`baseline` too: it takes the lock
-  and writes staging), uploads, host image builds and rehearsals, eval containers and
-  live evals on the host or Fri's subscription, live config, restarts and patch-notes
-  posts. Outside it: local work, offline tests, reviews and PR/merge work, plus
-  read-only health/status/metadata reads that take no lock, start no container and
-  write nothing. At or after 07:30, restore healthy service instead of finishing the
-  deployment: begin no switch, eval or build. If nothing switched, run `resume-old`.
+  maintainer work. Implement, test, commit, push, and deploy them
+  without asking for a second approval. Record the exact released SHA and retain backups,
+  health checks, and rollback protection.
+- Production changes go live when they are ready and agreed, at any hour, but not close to the
+  daily backup (since 2026-12-31). Releases may follow one another once the one before is
+  resumed or rolled back and healthy. If nothing switched, `resume-old` closes the batch.
   If a switch began and the evals haven't passed, roll back, then `resume-old`. Only
   once the evals have passed may `verify-off`, then `resume`, restore service (if
   `verify-off` fails, roll back). Never leave a service paused. Rollback and restoring
-  healthy service are allowed at any hour; any other exception needs the owner's
-  explicit words. Log every production action (time and zone, actor, trigger, action,
-  reason, before/after SHAs, restart duration, outcome, exception), never secrets or
-  member content. Releases go to production only through `ops/maintainer/batch-release.sh`
-  (with `gene.fri_release`), which enforces the window in code
-  (`ops/maintainer/batch-release.md`).
+  healthy service are allowed at any hour. Log every production action (time and zone,
+  actor, trigger, action, reason, before/after SHAs, restart duration, outcome,
+  exception), never secrets or member content. Releases go to production only through
+  `ops/maintainer/batch-release.sh` (with `gene.fri_release`; see `ops/maintainer/batch-release.md`).
 - An attempt at a fault in an existing feature (`existing-features-v1`) may start by itself
   while the coding switch is on, two a day at most (owner, 2026-12-28).
   Before feature code changes, require a baseline test pass, a new regression failing

@@ -1,6 +1,5 @@
 """Image retention against batch-release.sh's records (gene #76): synthetic paths, no Docker."""
 import copy
-import datetime as dt
 import json
 import os
 import re
@@ -19,7 +18,6 @@ from tests.test_maintenance import functions
 REAL_CLOCK = retention.time.time  # bound before any fixture pins time.time; the script runs on the real clock
 
 DAY = 24 * 60 * 60
-CLOSED = NOW + 3.5 * 60 * 60  # 07:40, after the window's close
 RUNTIME, WORKER, FRI = 100, 110, 120  # image IDs: iid(base + release number)
 AUDIO = 'a' * 40
 LIVE = ['baseline', 'staged', 'rehearsed', 'intent:pause', 'drained', 'gene_attempted', 'intent:cogs',
@@ -503,34 +501,14 @@ def test_an_untagged_parent_of_a_kept_image_is_explained(batch_host):
 
 
 LOCK_HELD = ('skipped: A batch-release command or another retention run holds batch-release.lock; '
-             'retry in the next window')
+             'retry in the next run')
 
 
-# The window: the run as the timer starts it.
+# The run as the timer starts it.
 
 def actions(root):
     path = root / 'production-actions.jsonl'
     return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
-
-
-def test_outside_the_window_a_run_takes_no_lock_and_writes_only_its_log_line(batch_host, monkeypatch):
-    root = batch_host.root
-    monkeypatch.setattr(retention.time, 'time', lambda: CLOSED)
-    assert retention.execute(root, apply=True) == (retention.REFUSED, None)
-    assert sorted(p.name for p in (root / 'maintenance').iterdir()) == ['image-retention-policy.json']
-    [line] = actions(root)
-    assert line['action'] == 'image-retention apply' and line['outcome'].startswith('refused: outside the maintenance')
-    assert line['tz'] == 'America/Los_Angeles' and line['local_date'] == '2026-10-28'
-    monkeypatch.setattr(retention.time, 'time', lambda: 1_000_000_000)
-    assert retention.execute(root)[0] == retention.REFUSED
-
-
-def test_an_owner_exception_runs_outside_the_window_and_is_logged(batch_host, monkeypatch):
-    root = batch_host.root
-    monkeypatch.setattr(retention.time, 'time', lambda: NOW + 6 * 3600)
-    code, result = retention.execute(root, exception='owner, 2026-10-28 10:10, disk at 95%')
-    assert code == 0 and result['deletion'] == 'plan only'
-    assert actions(root)[-1]['exception'] == 'owner, 2026-10-28 10:10, disk at 95%'
 
 
 def test_each_run_is_logged_with_exact_images_and_no_secrets(batch_host, monkeypatch):
@@ -637,31 +615,13 @@ def test_the_status_command_is_read_only(batch_host, monkeypatch, capsys):
     assert len(actions(root)) == 1
 
 
-def test_the_window_matches_the_controllers_copy():
-    from gene import maintenance
-    day, half_hour = 24 * 3600, 1800
-    moments = [retention.EARLIEST - 1, float('nan'), float('inf')]
-    # The daylight-saving ends of 2026 and 2027 and an ordinary day, by the quarter hour and at the edges.
-    for start in (1793145600, 1793664000, 1804982400):  # 2026-10-28, 2026-11-01, 2027-03-14 at 00:00Z
-        moments += [start + step * 900 for step in range(4 * 24 * 2)]
-        moments += [start + offset for h in range(0, 2 * day, half_hour) for offset in (h - 1, h, h + 1)]
-    for moment in moments:
-        assert retention.window_open(moment) is maintenance.is_open(moment), moment
-
-
-def test_the_units_run_once_a_day_inside_the_window_and_skips_are_not_failures():
+def test_the_units_run_once_a_day_and_skips_are_not_failures():
     from configparser import ConfigParser
     units = retention.Path(__file__).parents[1] / 'ops'
     timer, service = ConfigParser(strict=False), ConfigParser(strict=False)
     timer.read(units / 'gene-image-retention.timer')
     service.read(units / 'gene-image-retention.service')
-    calendar = timer['Timer']['OnCalendar']
-    assert calendar.endswith(' America/Los_Angeles')
-    start = dt.datetime.combine(dt.date(2026, 10, 28), dt.time.fromisoformat(calendar.split()[1]))
-    delay = dt.timedelta(minutes=int(timer['Timer']['RandomizedDelaySec'].removesuffix('min')))
-    # Inside the window, and its latest start still gives back batch-release.lock before the close.
-    assert retention.OPENS <= start.time()
-    assert (start + delay + dt.timedelta(seconds=retention.LOCK_BUDGET)).time() <= retention.CLOSES
+    assert timer['Timer']['OnCalendar'].endswith(' America/Los_Angeles')
     assert timer['Timer']['Persistent'] == 'false'
     assert service['Service']['SuccessExitStatus'] == str(retention.REFUSED)
     assert service['Service']['ExecStart'].endswith('gene_image_retention.py --apply')
@@ -788,38 +748,6 @@ def test_a_running_batch_command_skips_the_run_and_its_own_lock_check_is_untouch
     assert not (root / 'maintenance/image-retention-plan.json').exists()
 
 
-@pytest.mark.parametrize('path', ['tag', 'ancestor'])
-def test_the_window_is_checked_again_right_before_each_removal(batch_host, monkeypatch, path):
-    root, images, metadata = batch_host.root, batch_host.images, batch_host.metadata
-    clock = [NOW]
-    monkeypatch.setattr(retention.time, 'time', lambda: clock[0])
-    calls = []
-    if path == 'tag':  # 07:30 passes while the first tag is inspected
-        docker = removing(images, calls, on_inspect=lambda tag: clock.__setitem__(0, CLOSED))
-    else:  # an unnamed parent of release 0's runtime, collected after the tags
-        images[iid(500)] = {'tags': []}
-        metadata[iid(500)] = {'id': iid(500), 'parent': iid(204), 'tags': []}
-        metadata[iid(RUNTIME + 0)]['parent'] = iid(500)
-        batch_host.details[iid(500)] = chain(['base', 'parent-0'], 550, iid(204))
-        lookup = retention.image_metadata
-
-        def inspect(ref):
-            if ref == iid(500) and iid(RUNTIME + 0) not in images:
-                clock[0] = CLOSED  # 07:30 passes while the ancestor is inspected
-            return lookup(ref)
-        monkeypatch.setattr(retention, 'image_metadata', inspect)
-        docker = removing(images, calls)
-    monkeypatch.setattr(retention, 'command', docker)
-    result = retention.run(root, apply=True)
-    assert 'window closed' in result['deferred']
-    if path == 'tag':
-        assert calls == []
-        state = retention.read_json(root / 'maintenance/image-retention-state.json')
-        assert state.get('removal_intents', {}) == {}
-    else:
-        assert calls == ['gene-worker:' + gene(0), 'gene-runtime:' + gene(0)] and iid(500) in images
-
-
 def test_an_interrupted_removal_run_still_logs_what_it_removed(batch_host, monkeypatch):
     root, images = batch_host.root, batch_host.images
     calls = []
@@ -843,14 +771,13 @@ def test_a_run_keeps_the_batch_lock_for_a_bounded_time(batch_host, monkeypatch):
     monkeypatch.setattr(retention, 'monotonic', lambda: clock[0])
     calls = []
 
-    def slow(tag):  # still inside the window, but too little of the hold is left once the first tag is done
+    def slow(tag):  # too little of the hold is left once the first tag is done
         if calls:
             clock[0] += retention.LOCK_BUDGET - retention.REMOVAL_MARGIN + 1
 
     monkeypatch.setattr(retention, 'command', removing(images, calls, on_inspect=slow))
     result = retention.run(root, apply=True)
     assert calls == ['gene-worker:' + gene(0)] and 'hold on batch-release.lock' in result['deferred']
-    assert retention.window_open(retention.time.time())
 
 
 def test_a_batch_record_written_during_discovery_stops_the_run(batch_host, monkeypatch):

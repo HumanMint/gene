@@ -4,7 +4,6 @@ import os
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from zoneinfo import ZoneInfo
 
 import discord
 import pytest
@@ -48,13 +47,6 @@ def pytest_collection_modifyitems(config, items):
 
 gene_test_config = TemporaryDirectory(prefix='gene-test-config-')
 os.environ['XDG_CONFIG_HOME'] = gene_test_config.name
-
-
-@pytest.fixture(autouse=True)
-def inside_maintenance_window(monkeypatch):
-    """Deployments start only in the production window; tests not about the window run inside it."""
-    window = dt.datetime(2026, 10, 28, 4, 5, tzinfo=ZoneInfo('America/Los_Angeles')).timestamp()
-    monkeypatch.setattr('gene.maintenance.clock', lambda: window)
 
 
 # Distinct synthetic events made in the same millisecond get distinct IDs, as Discord's own sequence bits do: two

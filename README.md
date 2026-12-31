@@ -9,7 +9,7 @@ Gene is the Discord bot and maintainer tooling behind
   through Lavalink, meme highlights and the `/gene menu` panel. Red itself isn't forked.
   `src/gene/runtime*.py` connects it to Fri's controller.
 - **Maintainer release tooling** (`ops/`, `src/gene/fri_release.py`): the batch release
-  and rollback script, the maintenance window and image retention.
+  and rollback script and image retention.
 - **The coding worker** (`src/gene/worker.py`): prepares checked fixes and approved features as
   pull requests for the owner to decide on. It isn't set up yet.
 - **The legacy standalone controller** (`src/gene/`, FastAPI + SQLite). It stays for offline contract
@@ -100,8 +100,7 @@ model access on the Fri side. Installing on a server is [host installation](docs
   and DJ rules, applies its cooldowns and the command allowlist, validates the arguments,
   confirms the continuation and fences injected text (`src/gene/runtime_controls.py`). For
   music, join a voice channel before queuing a track.
-- Maintainer batch releases of Gene and Fri together with backups, evals and rollback, inside a
-  `[03:30, 07:30)` America/Los_Angeles maintenance window.
+- Maintainer batch releases of Gene and Fri together with backups, evals and rollback.
 - Not set up yet: a coding worker that tries to fix a fault in an existing feature by itself and
   builds a feature after the owner's tap. Nothing it makes goes live without the owner's yes to the
   exact commit.

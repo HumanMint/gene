@@ -49,7 +49,7 @@ def test_an_unknown_runtime_holds_automatic_releases_but_not_a_rollback(store):
     queued = proposed(store, sha='c'*40, source='message-2')
     store.approve(queued['id'], 'c'*40, 'owner')
     assert store.claim_deploy() is None
-    assert store.get(queued['id'])['state'] == 'approved'  # Untouched: it waits, like outside the window.
+    assert store.get(queued['id'])['state'] == 'approved'  # Untouched: it waits.
     with store.connection() as db:  # An earlier release to go back to.
         db.execute('UPDATE settings SET value=? WHERE key="previous_sha"', ('d'*40,))
     rollback = store.rollback('guild', 'owner')

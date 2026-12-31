@@ -1,12 +1,3 @@
 #!/usr/bin/env bash
-# Only the maintenance-window clock is mocked: batch-release.sh reads it as `TZ=UTC date +%s`, and a
-# test sets $MOCK/clock to "<mock epoch> <real epoch then>" (common.sh's at). It runs on in real time.
-# Every other date call, such as a probe's deadline, stays on the real clock.
-if [[ -e ${MOCK:-}/date-broken ]]; then exit 1  # A test of recovery with no readable clock at all.
-elif [[ ${TZ:-} == UTC && $* == +%s && -f ${MOCK:-}/clock ]]; then
-  if [[ -x $MOCK/on-date ]] && "$MOCK/on-date" "$@"; then mv "$MOCK/on-date" "$MOCK/on-date.ran"; fi  # a test may arm it: it gets these args, used up once it exits 0
-  read -r base set < "$MOCK/clock"
-  echo $(( base + $(/bin/date +%s) - set ))
-else
-  exec /bin/date "$@"
-fi
+if [[ -e ${MOCK:-}/date-broken ]]; then exit 1; fi  # A test of recovery with no readable clock at all.
+exec /bin/date "$@"

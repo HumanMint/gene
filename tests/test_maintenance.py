@@ -1,5 +1,4 @@
 import contextlib
-import datetime as dt
 import json
 import os
 import re
@@ -7,46 +6,16 @@ import sqlite3
 import stat
 import subprocess
 import sys
-import time
 from pathlib import Path
-from unittest.mock import Mock
 
 import pytest
 
 from gene import maintenance
 from gene.gene_controls import COMMANDS
-from tests.controller import proposed
 
 SCRIPT = Path(__file__).parents[1] / 'ops/maintainer/batch-release.sh'
 G, F = 'b' * 40, 'c' * 40
 OLD_G, OLD_F = 'a' * 40, 'd' * 40
-
-
-def at(text):
-    return dt.datetime.fromisoformat(text).timestamp()
-
-
-def clock(monkeypatch, text):
-    monkeypatch.setattr(maintenance, 'clock', lambda: at(text))
-
-
-# Owner policy, 2026-10-28: [03:30, 07:30) America/Los_Angeles.
-BOUNDARIES = [
-    ('2026-10-28T03:29:59-07:00', False),
-    ('2026-10-28T03:30:00-07:00', True),
-    ('2026-10-28T07:29:59-07:00', True),
-    ('2026-10-28T07:30:00-07:00', False),
-    # Fall back (2026-11-01 02:00 PDT -> 01:00 PST): the window opens at 11:30Z, not 10:30Z.
-    ('2026-11-01T11:29:59+00:00', False),
-    ('2026-11-01T03:30:00-08:00', True),
-    ('2026-11-01T07:29:59-08:00', True),
-    ('2026-11-01T07:30:00-08:00', False),
-    # Spring forward (2027-03-14 02:00 PST -> 03:00 PDT): the window opens at 10:30Z, not 11:30Z.
-    ('2027-03-14T10:29:59+00:00', False),
-    ('2027-03-14T10:30:00+00:00', True),
-    ('2027-03-14T14:29:59+00:00', True),
-    ('2027-03-14T14:30:00+00:00', False),
-]
 
 
 def bash_major():
@@ -58,11 +27,6 @@ def bash_major():
 
 
 needs_bash4 = pytest.mark.skipif(bash_major() < 4, reason='batch-release.sh needs bash 4 or later')
-
-
-def window_settings():
-    """The release script's own copy of the window: the lines that set it, which window() reads."""
-    return '\n'.join(line for line in SCRIPT.read_text().splitlines() if re.match(r'WINDOW(_OPENS|_CLOSES)?=', line))
 
 
 def functions(*names):
@@ -83,79 +47,6 @@ def functions(*names):
             else:
                 keep = line != '}'
     return '\n'.join(out)
-
-
-def fake_date(tmp_path, epoch):
-    """A date that answers the window's clock (TZ=UTC date +%s) with epoch; everything else is real."""
-    bin_dir = tmp_path/'bin'
-    bin_dir.mkdir(exist_ok=True)
-    real = next(p for p in ('/bin/date', '/usr/bin/date') if os.path.exists(p))
-    (bin_dir/'date').write_text(f'#!/usr/bin/env bash\nif [[ ${{TZ:-}} == UTC && $* == +%s ]]; then echo {epoch}; '
-                                f'else exec {real} "$@"; fi\n')
-    (bin_dir/'date').chmod(0o755)
-    return {**os.environ, 'PATH': f'{bin_dir}:{os.environ["PATH"]}'}
-
-
-@pytest.mark.parametrize('when,inside', BOUNDARIES)
-def test_window_boundaries_and_daylight_saving(when, inside):
-    assert maintenance.is_open(at(when)) is inside
-
-
-@needs_bash4
-@pytest.mark.parametrize('when,inside', BOUNDARIES)
-def test_the_release_script_keeps_the_same_window(when, inside):
-    out = subprocess.run(['bash', '-c', window_settings() + '\n' + functions('window') + f'\nwindow {int(at(when))}'],
-                         capture_output=True, text=True, check=True)
-    assert out.stdout.split()[0] == ('open' if inside else 'closed')
-
-
-def test_every_copy_of_the_window_is_the_same():
-    """The release script and image retention run without this package, so each keeps its own copy."""
-    from scripts import gene_image_retention as retention
-    assert (maintenance.OPENS, maintenance.CLOSES) == (dt.time(3, 30), dt.time(7, 30))  # owner policy, 2026-10-28
-    assert maintenance.WINDOW == '[03:30, 07:30) America/Los_Angeles'
-    settings = dict(line.split('  #')[0].split('=', 1) for line in window_settings().splitlines())
-    assert settings['WINDOW_OPENS'] == f'{maintenance.OPENS:%H:%M}'
-    assert settings['WINDOW_CLOSES'] == f'{maintenance.CLOSES:%H:%M}'
-    assert (retention.OPENS, retention.CLOSES, retention.ZONE) == (maintenance.OPENS, maintenance.CLOSES, maintenance.ZONE)
-    assert retention.WINDOW == maintenance.WINDOW
-
-
-def test_the_docs_and_messages_name_the_window_the_code_keeps():
-    """Every [hh:mm, hh:mm) in the docs, scripts and code is the window or the deployer's claim window."""
-    root = SCRIPT.parents[2]
-    window = f'[{maintenance.OPENS:%H:%M}, {maintenance.CLOSES:%H:%M})'
-    claims = f'[{maintenance.OPENS:%H:%M}, {maintenance.closes(maintenance.CLAIM_MARGIN):%H:%M})'
-    assert claims == '[03:30, 07:20)'
-    found = {}
-    for path in [root/'AGENTS.md', root/'README.md', *(root/'docs').rglob('*.md'), *(root/'ops').rglob('*'),
-                 *(root/'src').rglob('*.py'), *(root/'scripts').rglob('*.py'), *(root/'tests').rglob('*.py')]:
-        if path.is_file():
-            for text in re.findall(r'\[\d\d:\d\d, \d\d:\d\d\)', path.read_text(errors='replace')):
-                found.setdefault(text, set()).add(str(path.relative_to(root)))
-    assert set(found) <= {window, claims}, found
-    assert 'ops/maintainer/batch-release.md' in found[claims]
-
-
-def test_an_unknown_clock_or_zone_is_closed(monkeypatch):
-    assert not maintenance.is_open(float('nan'))
-    assert not maintenance.is_open(1_000_000_000)  # a reset clock reads 2001
-    monkeypatch.setattr(maintenance, 'clock', Mock(side_effect=OSError))
-    assert not maintenance.is_open()
-    clock(monkeypatch, '2026-10-28T04:30:00-07:00')
-    assert maintenance.is_open()
-    monkeypatch.setattr(maintenance, 'ZONE', 'Nowhere/Missing')
-    assert not maintenance.is_open()
-
-
-@needs_bash4
-def test_the_release_script_refuses_a_clock_it_cannot_trust(tmp_path):
-    out = subprocess.run(['bash', '-c', window_settings() + '\n' + functions('window') + '\nwindow 1000000000'],
-                         capture_output=True, text=True)
-    assert out.returncode != 0
-    out = subprocess.run(['bash', '-c', window_settings() + '\n' + functions('now_epoch', 'window', 'window_open') + '\nwindow_open'],
-                         capture_output=True, text=True, env=fake_date(tmp_path, 'not-a-number'))
-    assert out.returncode != 0
 
 
 # A running controller's SQLite creates and removes the DB's journal files at any moment. On 2026-10-28
@@ -319,69 +210,6 @@ def test_a_rollback_refuses_anything_outside_the_recorded_pair(tmp_path, changes
     assert ('outside the recorded old/new pair' in out.stderr) is (rc != 0), out.stderr
 
 
-def test_claims_wait_for_the_window_and_an_owner_rollback_does_not(store, monkeypatch):
-    job = proposed(store)
-    store.approve(job['id'], G, 'owner')
-    for when in ('2026-10-28T03:29:59-07:00', '2026-10-28T07:20:00-07:00', '2026-10-28T07:50:00-07:00',
-                 '2026-10-28T16:00:00-07:00'):
-        clock(monkeypatch, when)
-        assert store.claim_deploy() is None
-    assert store.get(job['id'])['state'] == 'approved'  # deferred, untouched
-    clock(monkeypatch, '2026-10-29T07:19:59-07:00')  # the last claim leaves time for the switch
-    release = store.claim_deploy()
-    assert release['id'] == job['id']
-    store.finish_deploy(release['id'], release['lease'], True, 'Healthy')
-    clock(monkeypatch, '2026-10-29T13:00:00-07:00')
-    rollback = store.rollback('guild', 'owner')
-    assert store.claim_deploy()['id'] == rollback['id']
-
-
-CLAIM_EDGES = [
-    ('2026-10-28T03:29:59-07:00', False),
-    ('2026-10-28T03:30:00-07:00', True),
-    ('2026-10-28T07:19:59-07:00', True),
-    ('2026-10-28T07:20:00-07:00', False),  # ten minutes before the close, so a claimed switch starts in time
-    # The days daylight saving ends and starts: the same local edges.
-    ('2026-11-01T11:29:59+00:00', False),
-    ('2026-11-01T03:30:00-08:00', True),
-    ('2026-11-01T07:19:59-08:00', True),
-    ('2026-11-01T07:20:00-08:00', False),
-    ('2027-03-14T10:29:59+00:00', False),
-    ('2027-03-14T10:30:00+00:00', True),
-    ('2027-03-14T14:19:59+00:00', True),
-    ('2027-03-14T14:20:00+00:00', False),
-]
-
-
-@pytest.mark.parametrize('when,claimed', CLAIM_EDGES)
-def test_automatic_claims_run_from_the_open_until_ten_minutes_before_the_close(store, monkeypatch, when, claimed):
-    job = approved(store, G, 'message-1')
-    clocks(monkeypatch, when)
-    result = store.claim_deploy()
-    assert (result and result['id']) == (job['id'] if claimed else None)
-    assert store.get(job['id'])['state'] == ('deploying' if claimed else 'approved')
-
-
-def test_an_unknown_zone_defers_every_claim_but_a_rollback(store, monkeypatch):
-    job = proposed(store)
-    store.approve(job['id'], G, 'owner')
-    monkeypatch.setattr(maintenance, 'ZONE', 'Nowhere/Missing')
-    assert store.claim_deploy() is None
-    assert store.get(job['id'])['state'] == 'approved'
-
-
-def clocks(monkeypatch, text):
-    """The window's clock and the controller's record clock, stopped together as on the host."""
-    clock(monkeypatch, text)
-    monkeypatch.setattr(time, 'time', lambda: at(text))
-
-
-def approved(store, sha, source):
-    job = proposed(store, sha, source)
-    store.approve(job['id'], sha, 'owner')
-    return job
-
-
 def test_the_log_keeps_its_newest_lines_within_its_bound(tmp_path, monkeypatch):
     now = maintenance.clock()
     monkeypatch.setattr(maintenance, 'clock', lambda: now)
@@ -414,15 +242,14 @@ def controller_db(path):
 
 # The release script itself, run against an empty root: the gate runs before its lock, staging or
 # anything else, so a refusal leaves only its log line.
-def script(tmp_path, phase, when, journal=(), extra_env=None, g=G):
+def script(tmp_path, phase, journal=(), extra_env=None, g=G):
     root = tmp_path/'srv/gene'
     root.mkdir(parents=True, exist_ok=True)
     if journal:
         stage = root/f'staging/batch-{g}-{F}'
         stage.mkdir(parents=True, exist_ok=True)
         (stage/'journal').write_text(''.join(line+'\n' for line in journal))
-    env = fake_date(tmp_path, int(at(when))) | {'BATCH_ROOT': str(root), 'BATCH_FRI_ROOT': str(tmp_path/'srv/fri')}
-    env.pop('MAINTENANCE_EXCEPTION', None)
+    env = {**os.environ, 'BATCH_ROOT': str(root), 'BATCH_FRI_ROOT': str(tmp_path/'srv/fri')}
     env.update(extra_env or {})
     out = subprocess.run(['bash', str(SCRIPT), phase, g, F], capture_output=True, text=True, env=env, timeout=60)
     log = root/'production-actions.jsonl'
@@ -433,76 +260,6 @@ def script(tmp_path, phase, when, journal=(), extra_env=None, g=G):
         except ValueError:
             pass  # a test's own corrupt line
     return out, root, rows
-
-
-@needs_bash4
-@pytest.mark.parametrize('when', ['2026-10-28T03:29:59-07:00', '2026-10-28T07:30:00-07:00',
-                                  '2026-10-28T13:00:00-07:00'])
-def test_baseline_outside_the_window_takes_no_lock_and_writes_no_staging(tmp_path, when):
-    out, root, rows = script(tmp_path, 'baseline', when)
-    assert out.returncode == 4
-    assert 'REFUSED: outside the maintenance window [03:30, 07:30) America/Los_Angeles' in out.stderr
-    assert not (root/'batch-release.lock').exists() and not (root/'staging').exists()
-    assert rows[-1]['action'] == 'batch-release baseline' and rows[-1]['outcome'].startswith('refused')
-    assert rows[-1]['tz'] == 'America/Los_Angeles' and rows[-1]['at'].startswith(when[:16])
-
-
-@needs_bash4
-@pytest.mark.parametrize('phase,journal,gated', [
-    ('status', (), True),
-    ('status', ('baseline', 'drained'), False),
-    ('verify-off', ('baseline', 'drained'), True),
-    ('verify-off', ('baseline', 'drained', 'evals_started', 'evals_ran', 'evaluated'), False),
-    ('resume', ('baseline', 'drained', 'gene_recorded', 'fri_switched'), True),
-    ('resume', ('baseline', 'drained', 'gene_recorded', 'fri_switched', 'evaluated'), True),
-    ('resume', ('baseline', 'drained', 'gene_recorded', 'fri_switched', 'evals_ran', 'verified_off'), True),
-    ('resume', ('baseline', 'drained', 'gene_recorded', 'fri_switched', 'evaluated', 'verified_off'), False),
-    ('status', ('baseline', 'intent:pause'), False),
-    ('verify-off', ('baseline', 'intent:pause'), True),
-    ('accept-evals', ('baseline', 'drained', 'evals_ran'), False),
-    ('accept-evals', ('baseline', 'drained'), True),
-    # Only the last evals run's result counts, and verify-off comes after it.
-    ('resume', ('baseline', 'drained', 'evals_started', 'evals_ran', 'evaluated', 'verified_off', 'evals_started',
-                'evals_ran'), True),
-    ('resume', ('baseline', 'drained', 'evals_started', 'evals_ran', 'evaluated', 'verified_off', 'evals_started',
-                'evals_ran', 'evaluated'), True),
-    ('resume', ('baseline', 'drained', 'evals_started', 'evals_ran', 'evaluated', 'verified_off', 'evals_started',
-                'evals_ran', 'evaluated', 'verified_off'), False),
-    ('resume', ('baseline', 'drained', 'evals_started', 'evals_ran', 'verified_off', 'evals_started'), True),
-    ('accept-evals', ('baseline', 'drained', 'evals_started', 'evals_ran', 'evals_started'), True),
-    ('gene', ('baseline', 'drained'), True),
-    ('evals', ('baseline', 'drained', 'gene_recorded', 'fri_switched'), True),
-    ('cleanup', ('baseline', 'drained', 'resumed'), True),
-    ('rollback-gene', ('baseline', 'drained', 'gene_attempted'), False),
-    ('rollback-fri', ('baseline', 'drained'), False),
-    ('resume-old', ('baseline', 'drained'), False),
-    ('free-hold', ('baseline', 'drained'), False),
-    ('free-hold', (), False),  # its staging folder is gone
-])
-def test_after_the_close_only_the_restore_path_runs(tmp_path, phase, journal, gated):
-    out, _, rows = script(tmp_path, phase, '2026-10-28T07:50:00-07:00', journal)
-    if gated:
-        assert out.returncode == 4 and 'REFUSED' in out.stderr
-    else:
-        assert 'REFUSED' not in out.stderr  # past the gate; this empty root fails later on its own
-    if phase != 'status':
-        assert rows[-1]['action'] == 'batch-release '+phase
-
-
-@needs_bash4
-def test_a_refusal_names_the_batchs_safe_path(tmp_path):
-    out, _, _ = script(tmp_path, 'gene', '2026-10-28T07:50:00-07:00', ('baseline', 'drained'))
-    assert 'Run resume-old.' in out.stderr
-    out, _, _ = script(tmp_path, 'evals', '2026-10-28T07:50:00-07:00', ('baseline', 'drained', 'intent:fri'))
-    assert 'Run rollback-fri, then resume-old.' in out.stderr
-
-
-@needs_bash4
-def test_an_owner_exception_is_let_through_and_recorded(tmp_path):
-    out, _, rows = script(tmp_path, 'baseline', '2026-10-28T13:00:00-07:00',
-                          extra_env={'MAINTENANCE_EXCEPTION': 'owner, 2026-10-28: emergency fix'})
-    assert 'REFUSED' not in out.stderr and 'maintenance exception: owner, 2026-10-28' in out.stdout
-    assert rows[-1]['exception'] == 'owner, 2026-10-28: emergency fix'
 
 
 def coding_hold(tmp_path, direction, held, seen='', paused='false'):
@@ -552,7 +309,7 @@ def test_a_hold_that_changed_since_the_check_stops_the_batch(tmp_path, seen, hel
 
 @needs_bash4
 def test_a_batch_that_resumed_the_old_release_does_not_go_forward_again(tmp_path):
-    out, _, _ = script(tmp_path, 'gene', '2026-10-29T04:10:00-07:00', ('baseline', 'drained', 'resumed_old'))
+    out, _, _ = script(tmp_path, 'gene', ('baseline', 'drained', 'resumed_old'))
     assert out.returncode == 4 and 'already resumed the old release' in out.stderr
 
 
@@ -562,7 +319,7 @@ def test_the_scripts_log_stays_within_its_bound(tmp_path):
     root.mkdir(parents=True)
     filler = json.dumps({'action': 'old', 'pad': 'x'*200})+'\n'
     (root/'production-actions.jsonl').write_text(filler * (((1 << 20) // len(filler)) + 50))
-    script(tmp_path, 'baseline', '2026-10-28T13:00:00-07:00')
+    script(tmp_path, 'baseline')
     log = root/'production-actions.jsonl'
     assert log.stat().st_size <= 1 << 20 and stat.S_IMODE(log.stat().st_mode) == 0o600
     assert json.loads(log.read_text().splitlines()[-1])['action'] == 'batch-release baseline'
@@ -578,21 +335,18 @@ def test_an_unreadable_clock_never_blocks_recovery(tmp_path):
     root.mkdir(parents=True)
     env = {**os.environ, 'PATH': f'{bin_dir}:{os.environ["PATH"]}', 'BATCH_ROOT': str(root),
            'BATCH_FRI_ROOT': str(tmp_path/'srv/fri')}
-    env.pop('MAINTENANCE_EXCEPTION', None)
     out = subprocess.run(['bash', str(SCRIPT), 'resume-old', G, F], capture_output=True, text=True, env=env, timeout=60)
     assert 'REFUSED' not in out.stderr  # past the gate; the empty root then stops it on its own
     rows = [json.loads(line) for line in (root/'production-actions.jsonl').read_text().splitlines()]
     assert rows[-1]['action'] == 'batch-release resume-old' and rows[-1]['duration_s'] is None
-    out = subprocess.run(['bash', str(SCRIPT), 'baseline', G, F], capture_output=True, text=True, env=env, timeout=60)
-    assert out.returncode == 4 and not (root/'staging').exists()
 
 
 @needs_bash4
 def test_the_eval_rules_decision_is_recorded_with_its_reason(tmp_path):
     journal = ('baseline', 'drained', 'gene_recorded', 'fri_switched', 'evals_ran')
-    out, root, _ = script(tmp_path, 'accept-evals', '2026-10-28T07:50:00-07:00', journal)
+    out, root, _ = script(tmp_path, 'accept-evals', journal)
     assert out.returncode == 1 and 'set EVALS_ACCEPTED' in out.stderr
-    out, root, rows = script(tmp_path, 'accept-evals', '2026-10-28T07:50:00-07:00', journal,
+    out, root, rows = script(tmp_path, 'accept-evals', journal,
                              {'EVALS_ACCEPTED': 'known sass miss; rerun passed'})
     assert out.returncode == 0 and 'evals accepted: known sass miss' in out.stdout
     assert (root/f'staging/batch-{G}-{F}/journal').read_text().splitlines()[-1] == 'evaluated'

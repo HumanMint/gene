@@ -140,9 +140,8 @@ that exact Gene commit.
   runs it with the member's own permissions, behind the fences above, and reports the
   result.
 - **Maintainer releases** of Gene and Fri together use
-  `ops/maintainer/batch-release.sh` ([its guide](../ops/maintainer/batch-release.md)),
-  inside the `[03:30, 07:30)` America/Los_Angeles maintenance window. It needs a
-  host whose controller runs inside Fri.
+  `ops/maintainer/batch-release.sh` ([its guide](../ops/maintainer/batch-release.md)).
+  It needs a host whose controller runs inside Fri.
 - **Fixes and features.** Fri's controller queues the work, the [coding worker](#coding-worker)
   prepares a pull request, and the owner decides about its exact commit. Without a worker a
   maintainer builds what the owner approved.

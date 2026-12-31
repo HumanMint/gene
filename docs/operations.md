@@ -256,7 +256,7 @@ or retagged image, an incomplete backup, disagreeing pointers or pins, a live re
 rolled back or never recorded its switch, and ambiguous history all refuse (exit 1). A batch in
 flight (drained or holding coding without resuming, or mid-rollback), a running batch command, a Gene build
 or deployment, a Docker build, a pending deployment receipt or another retention run skip the run
-instead (exit 4): nothing changes and the next window tries again.
+instead (exit 4): nothing changes and the next run tries again.
 
 **The batch lock.** A run, plan or apply, takes `batch-release.sh`'s own lock, `/srv/gene/batch-release.lock`
 (`flock` exclusive, non-blocking), and holds it from discovery through the last removal. If a batch
@@ -267,7 +267,7 @@ command is repeated once retention finishes. So nothing a batch stages can name 
 To keep that wait short, a run gives the lock back within 10 minutes of taking it, measured on a
 monotonic clock. Every command it starts, discovery and planning included, times out at the time left;
 when that runs out it stops without saving a plan and skips (exit 4). A removal starts only with two
-minutes left, so the rest wait for the next window (`deferred`). The service's 20-minute timeout bounds
+minutes left, so the rest wait for the next run (`deferred`). The service's 20-minute timeout bounds
 anything else.
 
 **What it keeps and what it removes.** It removes a release tag only with supersession evidence
@@ -311,30 +311,25 @@ layer's size is known. They assume every removal succeeds, and they are
 Docker's uncompressed sizes: with the containerd image store, compressed blobs are freed too.
 Measure `df` before and after. Docker's own reclaimable figure is not used.
 
-**Schedule and the window.** The timer starts the service daily at 07:10 America/Los_Angeles, late in
-the window so the day's batch has usually resumed, with up to five minutes' delay and no catch-up
-(`Persistent=false`), so its hold on `batch-release.lock`, ten minutes at most, ends by the close.
-Planning and removal both run only inside the maintenance window, [03:30, 07:30): a plan run takes
-`batch-release.lock` and writes the plan and status files, so it is a production action too. Outside the window a run takes no lock, writes
-nothing but its log line and exits 4; `MAINTENANCE_EXCEPTION='<who, when, why>'`, on the owner's
-explicit words, lets it run and is logged. The window is checked again right before each Docker removal, after
-that image's inspection and recorded intent; at the close the rest wait for the next window (`deferred`). Removal needs both `--apply` (the service
+**Schedule.** The timer starts the service daily at 07:10 America/Los_Angeles, clear of the daily backup, with up to
+five minutes' delay and no catch-up (`Persistent=false`). A plan run takes `batch-release.lock` and writes the plan and
+status files, so it is a production action too. Removal needs both `--apply` (the service
 passes it) and `"apply_enabled": true` in the policy. Without the policy flag every run only plans,
 so a newly installed or repaired tool removes nothing until a maintainer has reviewed its plan.
 
-**Health.** Each run inside the window updates `image-retention-status.json`: the last run (mode,
+**Health.** Each run updates `image-retention-status.json`: the last run (mode,
 outcome `ok`, `skipped` or `failed`, detail), the last success with its exact plan and removals, and
 the failures since. `gene_image_retention.py --status` is read-only (no lock, no writes, no
-container), so it can run at any hour. It combines that record with the timer's and service's
+container). It combines that record with the timer's and service's
 systemd state and reports `status`: `ok`, `failing` (the last service run failed, or a run failed since the last success: a skip clears nothing),
 `disabled` (the timer is not enabled and active), `never-run`, `stale` (no success for 50 hours, two
-missed windows) or `unknown`, with `healthy`, `reasons` and `last_success_at`. It exits 0 only when
+missed runs) or `unknown`, with `healthy`, `reasons` and `last_success_at`. It exits 0 only when
 healthy. An enabled timer whose service keeps failing reads as failing, not healthy.
 
-**Production-action log.** Every run, refused, skipped, failed or successful, appends one line to
+**Production-action log.** Every run, skipped, failed or successful, appends one line to
 `/srv/gene/production-actions.jsonl` beside `batch-release.sh`'s: local time and
 zone, actor, trigger, `image-retention plan|apply`, reason, live Gene/Fri SHAs (unchanged by this
-tool), duration, outcome, exception, the maintenance release, and the exact planned and removed
+tool), duration, outcome, the maintenance release, and the exact planned and removed
 tags and IDs. It holds no secrets or member content. It only appends; the release tools trim it.
 
 The maintenance policy and state live privately under `/srv/gene/maintenance/`:
@@ -360,7 +355,7 @@ rechecks every reference, the staging journals included, before each removal. Be
 ID to `keep_images`, and keep that hold until the function is retired. Never authorize image deletion
 from Discord text, imported history, or a feature job.
 
-**Install or update, in the window only.** Install the reviewed script in an immutable directory
+**Install or update.** Install the reviewed script in an immutable directory
 `/srv/gene/maintenance/releases/<maintenance-sha>/gene_image_retention.py` and point `current` to it;
 record the maintenance SHA separately from the running bot SHA. Install the two unit files, then
 check them: `systemd-analyze verify` and `systemd-analyze calendar '*-*-* 07:10 America/Los_Angeles'`
@@ -373,7 +368,7 @@ sudo python3 /srv/gene/maintenance/current/gene_image_retention.py
 It takes `batch-release.lock` for its run, writes `image-retention-plan.json` and
 `image-retention-status.json`, and appends one action-log line. It reads Docker metadata, the
 controller DB read-only and the staging records; it starts no container and removes nothing.
-Review the plan; only then set `"apply_enabled": true` in the policy, in a window, and log it.
+Review the plan; only then set `"apply_enabled": true` in the policy, and log it.
 To disable retention, stop/disable only `gene-image-retention.timer` and wait for any current
 oneshot service to finish. Preserve its policy and audit files. The bot's services and the
 retained rollback bundles do not depend on this maintenance tool.

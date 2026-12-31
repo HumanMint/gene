@@ -29,19 +29,17 @@ owner_is "$ST"; embedded_is "$F"; journal_has intent:embedded_claim; journal_has
 [[ $(grep -c 'stop gene-' "$MOCK/docker.log") == 0 ]] || fail 'a Gene container was stopped'
 before=$(effects); BATCH_ATTEMPT=1 run 1 baseline 0
 output_has 'journal-owned recovery'
-MAINTENANCE_EXCEPTION='owner, 2026-10-28: test exception' BATCH_ATTEMPT=1 run 1 baseline 0
-output_has 'journal-owned recovery'  # the exception lifts the window, never the active owner's claim
 [[ $(effects) == "$before" ]] || fail 'a foreign batch had effects beside the active owner'
 run 0 evals 0; run 0 verify-off 0; run 0 resume 0; run 0 cleanup 0
 owner_is "$ST"; embedded_is "$F"; units down
-# After the close, the owner is settled and the same batch rolls Fri back, still without the standalone controller.
+# After cleanup, the owner is settled and the same batch rolls Fri back, still without the standalone controller.
 run 0 rollback-fri 0; journal_has fri_rolled_back; embedded_is "$OLD_F"; run 0 resume-old 0; embedded_is "$OLD_F"; units down
 ! grep -q '^start' "$MOCK/docker.log" "$MOCK/systemctl.log" || fail 'a container or development unit was started'
 
-# Then a Fri that fails to start and one that starts but never connects, each on its own day: only this batch's own
+# Then a Fri that fails to start and one that starts but never connects: only this batch's own
 # recovery runs, and it restores the old Fri.
 broken() {  # fri variable=value: the Fri switch with this mock failure
-  F=$1 ST=$BATCH_ROOT/staging/batch-$G-$1; JOURNAL=$ST/journal; next_day
+  F=$1 ST=$BATCH_ROOT/staging/batch-$G-$1; JOURNAL=$ST/journal
   run 0 baseline 0; upload; for phase in stage rehearse drain gene; do run 0 "$phase" 0; done
   export "${2?}"; PROBE_WINDOW=$(( PROBE_WINDOW > 20 ? 20 : PROBE_WINDOW )) run 1 fri 1; unset "${2%%=*}"
   owner_is "$ST"; journal_has intent:fri; journal_lacks fri_switched

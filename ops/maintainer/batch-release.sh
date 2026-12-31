@@ -1466,7 +1466,8 @@ verify_off() {
 import json, sqlite3
 with sqlite3.connect('file:/data/gene.sqlite3?mode=ro', uri=True, timeout=30) as db:
     row = db.execute("SELECT json_extract(value,'$.reply_check_enabled') FROM agent_state WHERE key='config'").fetchone()
-    runs = db.execute('SELECT count(*) FROM fri_reply_check_runs').fetchone()[0]
+    # Fri's look backs share this table and are meant to be there.
+    runs = db.execute("SELECT count(*) FROM fri_reply_check_runs WHERE model IS NOT 'look back'").fetchone()[0]
 print(json.dumps({'reply_check_enabled': row[0] if row else None, 'reply_check_runs': runs}))
 if (row and row[0]) or runs:
     raise SystemExit('reply checks are not off')

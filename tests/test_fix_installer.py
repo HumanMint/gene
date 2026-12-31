@@ -450,14 +450,15 @@ def test_what_is_over_holds_nothing(world, ready):
     world.settled('live', live=True)
 
 
-def pacific(world, clock):
-    """Move to the next such time in Los Angeles, with a fresh yes."""
+def pacific(world, clock, *, renew=True):
+    """Move to the next such time in Los Angeles. renew: with a fresh yes, too."""
     hour, minute = map(int, clock.split(':'))
     now = dt.datetime.fromtimestamp(world.clock.now, ZoneInfo('America/Los_Angeles'))
     then = now.replace(hour=hour, minute=minute, second=0)
     world.clock.now = (then if then > now else then+dt.timedelta(days=1)).timestamp()
     world.settings(backup_units=['test-backup.service'])
-    world.sql('UPDATE repair_decisions SET at=?', world.clock.now-60)
+    if renew:
+        world.sql('UPDATE repair_decisions SET at=?', world.clock.now-60)
 
 
 @pytest.mark.parametrize('clock,free', [('03:59', True), ('04:00', False), ('05:29', False), ('05:30', True)])
@@ -549,15 +550,17 @@ def test_a_missing_worker_image_is_no_verdict(world):
     world.settled('yes')
 
 
-@pytest.mark.parametrize('change,state', [
-    (lambda w: setattr(w, 'playing', 3), 'yes'), (lambda w: setattr(w, 'github_down', True), 'yes'),
-    (lambda w: w.sql("UPDATE settings SET value='true' WHERE key='paused'"), 'yes'),
-    (lambda w: w.sql("UPDATE repair_decisions SET state='no'"), 'no'),
-    (lambda w: w.sql("UPDATE jobs SET state='rejected'"), 'refused'),
-    (lambda w: w.pull.update(state='closed'), 'refused'), (lambda w: pacific(w, '04:00'), 'yes'),
-    (lambda w: setattr(w, 'units', 'loaded\nactive\n'), 'yes')],
+@pytest.mark.parametrize('change,state,why', [
+    (lambda w: setattr(w, 'playing', 3), 'yes', 'a song is playing'),
+    (lambda w: setattr(w, 'github_down', True), 'yes', 'GitHub gives no answer'),
+    (lambda w: w.sql("UPDATE settings SET value='true' WHERE key='paused'"), 'yes', 'coding is off'),
+    (lambda w: w.sql("UPDATE repair_decisions SET state='no'"), 'no', "Fri's yes is gone"),
+    (lambda w: w.sql("UPDATE jobs SET state='rejected'"), 'refused', 'the request or its checks changed'),
+    (lambda w: w.pull.update(state='closed'), 'refused', 'its pull request was changed or closed'),
+    (lambda w: pacific(w, '04:00', renew=False), 'yes', 'it is close to the daily backup'),
+    (lambda w: setattr(w, 'units', 'loaded\nactive\n'), 'yes', 'a backup is running')],
     ids=['song', 'GitHub', 'coding off', 'no yes any more', 'withdrawn', 'closed', 'backup hours', 'the backup runs'])
-def test_everything_is_checked_again_after_running_work_ended(world, change, state):
+def test_everything_is_checked_again_after_running_work_ended(world, capsys, change, state, why):
     release = world.release
 
     def changed(phase, *args):
@@ -568,6 +571,7 @@ def test_everything_is_checked_again_after_running_work_ended(world, change, sta
     world.release = changed
     world.start()
     assert world.row[0] == state and 'gene' not in world.calls and world.calls[-2:] == ['resume-old', 'cleanup']
+    assert why in capsys.readouterr().out  # Each stops for its own reason, not another one's.
     assert world.setting('release_hold') == '' and world.setting('active_sha') == world.base
     assert json.loads((world.state/'state.json').read_text()) == {'attempt': None, 'switches': []}
 

@@ -27,6 +27,8 @@ FAILED = 'The audio download could not be prepared. Try again shortly or choose 
 # The failed play whose Track Error is being handled. lavalink's dispatch starts its listener
 # tasks inside report_failure's call, so only those tasks (Red's handler among them) carry it.
 HANDLING = contextvars.ContextVar('gene_audio_failed_play', default=None)
+# (track, fixed line) of a failed preparation, for the command that awaits it in the same task (runtime_controls).
+FAILED_SONG = contextvars.ContextVar('gene_audio_failed_song', default=None)
 
 
 def youtube_id(track):
@@ -108,6 +110,7 @@ class AudioPreparation:
                             # Only a fixed code, status or exception class: never URLs or upstream text.
                             LOG.warning('Selected audio preparation failed (%s); playback was not started',
                                         reason or status or type(exc).__name__)
+                            FAILED_SONG.set((track, REFUSALS.get(reason, FAILED)))
                             marker['failed'] = True  # Before dispatch: an older failure's guard must not restore it.
                             handling = HANDLING.set((key, marker))
                             try:

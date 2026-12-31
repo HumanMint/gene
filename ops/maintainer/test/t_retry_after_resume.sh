@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# A release that shipped, was rolled back after resume, and is retried in the same window with BATCH_ATTEMPT=2 as the
+# A release that shipped, was rolled back after resume, and is retried with BATCH_ATTEMPT=2 as the
 # runbook says: the retry gets its own staging dir and result file, so its resume finishes.
 . "$(dirname "$0")/common.sh"
 release

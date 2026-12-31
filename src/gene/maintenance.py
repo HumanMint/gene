@@ -1,52 +1,24 @@
-"""The production maintenance window and the production-action log (owner policy, 2026-10-27; widened 2026-10-28).
-
-Production changes start only in [03:30, 07:30) America/Los_Angeles (WINDOW), following daylight saving.
-Rollback and restoring healthy service run at any hour. An unknown clock or zone counts as closed.
-ops/maintainer/batch-release.sh and scripts/gene_image_retention.py each carry their own copy of the window,
-since they run without this package; tests/test_maintenance.py keeps every copy equal to OPENS and CLOSES.
-"""
+"""The production-action log."""
 
 import datetime as dt
 import fcntl
 import json
-import math
 import os
 import time
 from pathlib import Path
 
 ZONE = 'America/Los_Angeles'
-OPENS, CLOSES = dt.time(3, 30), dt.time(7, 30)
-WINDOW = f'[{OPENS:%H:%M}, {CLOSES:%H:%M}) {ZONE}'
-# Automatic deployments are claimed only this long before the close, so a switch never starts after it.
-CLAIM_MARGIN = dt.timedelta(minutes=10)
-EARLIEST = 1793059200  # 2026-10-27T00:00Z: a clock before the policy existed is not trusted
 LOG_MAX = 1 << 20  # bytes; past this the log keeps its newest half
 clock = time.time
 
 
 def local(now=None):
-    """The wall-clock time in the window's zone, or None when the clock or the zone is unknown."""
+    """The wall-clock time in ZONE, or None when the clock or the zone is unknown."""
     try:
         from zoneinfo import ZoneInfo
-        stamp = float(clock() if now is None else now)
-        if not math.isfinite(stamp) or stamp < EARLIEST:
-            return None
-        return dt.datetime.fromtimestamp(stamp, ZoneInfo(ZONE))
-    except Exception:  # A missing zone database, an unreadable clock: closed, never open.
+        return dt.datetime.fromtimestamp(clock() if now is None else now, ZoneInfo(ZONE))
+    except Exception:  # A missing zone database, an unreadable clock.
         return None
-
-
-def closes(margin=dt.timedelta(0)):
-    """The local time the window closes, margin early."""
-    return (dt.datetime.combine(dt.date(2000, 1, 1), CLOSES) - margin).time()
-
-
-def is_open(now=None, margin=dt.timedelta(0)):
-    """True only inside the window, ending margin before the close."""
-    moment = local(now)
-    if moment is None:
-        return False
-    return OPENS <= moment.time() < closes(margin)
 
 
 def record(path, action, *, actor, trigger, reason, outcome, before=None, after=None,

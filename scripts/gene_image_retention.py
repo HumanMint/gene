@@ -1,9 +1,8 @@
 """Root-only Gene image retention. Unknown/inactive images are never retirement evidence.
 
 Release history comes from batch-release.sh's staging manifests and journals and from the controller's
-legacy deployments rows with their backups. A run, plan or apply, takes a lock and writes files, so it starts
-only in the production maintenance window, [03:30, 07:30) America/Los_Angeles (owner policy, 2026-10-27;
-widened 2026-10-28). --status is a read-only health check for any hour.
+legacy deployments rows with their backups. A run, plan or apply, takes a lock and writes files.
+--status is a read-only health check.
 """
 from __future__ import annotations
 
@@ -53,15 +52,12 @@ EMBEDDED_OPS = ('ops/red-embedded.yml', 'ops/fri-embedded.yml')  # the overlays 
 # a symlink among them would mean something else after the move.
 MOVED_ENTRIES = ('', '.release-sha', 'ops', 'ops/compose.yml', 'ops/fri-compose.yml')
 ZONE = 'America/Los_Angeles'
-OPENS, CLOSES = dt.time(3, 30), dt.time(7, 30)  # src/gene/maintenance.py's window; a test keeps the two equal
-WINDOW = f'[{OPENS:%H:%M}, {CLOSES:%H:%M}) {ZONE}'
-EARLIEST = 1793059200  # 2026-10-27T00:00Z: a clock before the window policy existed is not trusted
-STALE = 50 * 60 * 60  # two missed daily windows
+STALE = 50 * 60 * 60  # two missed daily runs
 LOCK_BUDGET = 10 * 60  # longest a run keeps batch-release.lock, from taking it to its last removal
 REMOVAL_MARGIN = 120  # a removal starts only with a full command timeout left on the budget
 monotonic = time.monotonic  # the budget's clock
 DEADLINE = None  # while a run holds batch-release.lock: the monotonic time it must give the lock back by
-REFUSED = 4  # exit status of a refused or skipped run: nothing changed, the next window tries again
+REFUSED = 4  # exit status of a skipped run: nothing changed, the next run tries again
 FRI_ROOT = Path('/srv/fri')
 RELEASE = Path(__file__).resolve().parent.name  # maintenance/releases/<sha>/ when installed
 RELEASE = RELEASE if SHA.fullmatch(RELEASE) else None
@@ -83,12 +79,12 @@ PRIORITY = [CONTAINER, CURRENT, ROLLBACK, RECENT, UNFINISHED, FRI_LIVE, PENDING,
 
 
 class Busy(ValueError):
-    """Another release step holds the host. Nothing changed; the next window tries again."""
+    """Another release step holds the host. Nothing changed; the next run tries again."""
 
 
 def spent():
     return Busy(f'This run used its {LOCK_BUDGET // 60}-minute hold on batch-release.lock; the rest waits for the '
-                'next window')
+                'next run')
 
 
 def check_deadline():
@@ -170,20 +166,12 @@ def save_json(path, data):
 
 
 def local(now):
-    """The time in the window's zone, or None when the clock or the zone is unknown."""
+    """The time in ZONE, or None when the clock or the zone is unknown."""
     try:
         from zoneinfo import ZoneInfo
-        if not math.isfinite(now) or now < EARLIEST:
-            return None
         return dt.datetime.fromtimestamp(now, ZoneInfo(ZONE))
-    except Exception:  # A missing zone database or an unreadable clock: closed, never open.
+    except Exception:  # A missing zone database or an unreadable clock.
         return None
-
-
-def window_open(now):
-    """Inside WINDOW, local time, following daylight saving."""
-    moment = local(now)
-    return moment is not None and OPENS <= moment.time() < CLOSES
 
 
 def docker_inventory():
@@ -275,7 +263,7 @@ def batch_lock(root):
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise Busy('A batch-release command or another retention run holds batch-release.lock; '
-                       'retry in the next window') from None
+                       'retry in the next run') from None
         DEADLINE = monotonic() + LOCK_BUDGET
         yield
     finally:
@@ -1052,7 +1040,7 @@ def snapshot(root, policy):
             hold(iid, PENDING)
     # The batch lock keeps batch-release.sh out; this also catches staging written any other way meanwhile.
     if batch_records(root) != records:
-        raise Busy('Batch records changed during discovery; retry in the next window')
+        raise Busy('Batch records changed during discovery; retry in the next run')
     batches = {r['name']: {'marks': sorted(r['marks']), 'images': r['images'], 'backup': r['backup'],
                            'topology': [r['source_topology'], r['target_topology']]} for r in records}
     guard = {'settings': settings, 'jobs': jobs, 'config': config, 'rollback': rollback_files,
@@ -1295,22 +1283,20 @@ def plan_parents(view, state, result, now):
         result['keep'].pop(iid, None)
 
 
-def window_closed(result, exception):
-    """Checked right before each removal: once the window has closed, or too little of this run's hold on
-    batch-release.lock is left for a removal to finish, the rest waits for the next window."""
-    if not exception and not window_open(time.time()):
-        result['deferred'] = 'The maintenance window closed; the remaining removals wait for the next window'
-    elif DEADLINE is not None and DEADLINE - monotonic() < REMOVAL_MARGIN:
+def hold_ending(result):
+    """Checked right before each removal: once too little of this run's hold on batch-release.lock is left for a
+    removal to finish, the rest waits for the next run."""
+    if DEADLINE is not None and DEADLINE - monotonic() < REMOVAL_MARGIN:
         result['deferred'] = (f'This run is near the end of its {LOCK_BUDGET // 60}-minute hold on batch-release.lock; '
-                              'the remaining removals wait for the next window')
+                              'the remaining removals wait for the next run')
     return 'deferred' in result
 
 
-def remove_parents(root, state, fingerprint, result, exception):
+def remove_parents(root, state, fingerprint, result):
     """No implicit pruning: attempt only exact ancestors listed in the saved plan."""
     for row in result['delete_parents']:
         iid = row['id']
-        if window_closed(result, exception):
+        if hold_ending(result):
             return
         fresh = snapshot(root, read_json(root / 'maintenance/image-retention-policy.json'))
         if fresh['fingerprint'] != fingerprint:
@@ -1323,7 +1309,7 @@ def remove_parents(root, state, fingerprint, result, exception):
             continue
         if metadata['id'] != iid or metadata.get('tags'):
             continue
-        if window_closed(result, exception):
+        if hold_ending(result):
             return
         try:
             command('docker', 'image', 'rm', '--no-prune', iid)
@@ -1335,13 +1321,13 @@ def remove_parents(root, state, fingerprint, result, exception):
         save_json(root / 'maintenance/image-retention-result.json', result)
 
 
-def run(root, apply=False, exception='', progress=None):
+def run(root, apply=False, progress=None):
     """Discovery and removal, all under batch-release.sh's lock."""
     with batch_lock(root):
-        return retain(root, apply, exception, progress)
+        return retain(root, apply, progress)
 
 
-def retain(root, apply, exception, progress):
+def retain(root, apply, progress):
     folder = root / 'maintenance'
     policy = read_json(folder / 'image-retention-policy.json')
     if (policy.get('version') != 1 or not isinstance(policy.get('keep_images'), list)
@@ -1399,7 +1385,7 @@ def retain(root, apply, exception, progress):
         raise
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as exc:
         describe(result, None, f'image inspection failed ({type(exc).__name__})')
-    check_deadline()  # a plan from a run past its hold is not saved; the next window plans again
+    check_deadline()  # a plan from a run past its hold is not saved; the next run plans again
     save_json(folder / 'image-retention-plan.json', result)
     if progress is not None:
         progress['result'] = result  # so an interrupted removal run still logs what it removed
@@ -1415,7 +1401,7 @@ def retain(root, apply, exception, progress):
             if row['id'] not in eligible or eligible[row['id']]['tags'] != row['tags']:
                 raise ValueError('Image tags or protection changed; remaining removals aborted')
             for tag in row['tags']:
-                if window_closed(result, exception):
+                if hold_ending(result):
                     break
                 fresh = snapshot(root, read_json(folder / 'image-retention-policy.json'))
                 if fresh['fingerprint'] != view['fingerprint'] or row['id'] in fresh['protected']:
@@ -1426,7 +1412,7 @@ def retain(root, apply, exception, progress):
                     raise ValueError('Image was retagged; removal aborted')
                 state.setdefault('removal_intents', {})[tag] = {'id': row['id'], 'at': time.time()}
                 save_json(state_path, state)
-                if window_closed(result, exception):
+                if hold_ending(result):
                     state['removal_intents'].pop(tag)  # nothing was attempted
                     save_json(state_path, state)
                     break
@@ -1443,7 +1429,7 @@ def retain(root, apply, exception, progress):
             if result.get('deferred'):
                 break
         if not result.get('deferred'):
-            remove_parents(root, state, view['fingerprint'], result, exception)
+            remove_parents(root, state, view['fingerprint'], result)
         save_json(folder / 'image-retention-result.json', result)
     return result
 
@@ -1565,7 +1551,7 @@ def append_log(path, line):
             return
 
 
-def log_action(root, mode, started, outcome, exception='', result=None):
+def log_action(root, mode, started, outcome, result=None):
     """This run's production-action log line, beside batch-release.sh's and the deployer's. No secrets."""
     now = time.time()
     when, pins = stamp(now), live_pins(root)
@@ -1575,7 +1561,7 @@ def log_action(root, mode, started, outcome, exception='', result=None):
            'reason': 'remove proven superseded Gene images' if mode == 'apply' else 'plan Gene image retention',
            'before': pins, 'after': pins, 'restart_s': None,
            'duration_s': round(now - started, 1) if math.isfinite(now - started) else None,
-           'outcome': outcome, 'exception': exception or None, 'maintenance_release': RELEASE}
+           'outcome': outcome, 'exception': None, 'maintenance_release': RELEASE}
     if result is not None:
         row['images'] = summary(result)
     try:
@@ -1584,33 +1570,24 @@ def log_action(root, mode, started, outcome, exception='', result=None):
         print(f'WARN: the production-action log was not written ({type(exc).__name__})', file=sys.stderr)
 
 
-def execute(root, apply=False, exception=''):
-    """One run as the timer or a maintainer starts it: window gate, lock, run, status record and log line.
-
-    Returns (exit status, result). A refused run takes no lock and writes nothing but its log line.
-    """
+def execute(root, apply=False):
+    """One run as the timer or a maintainer starts it: lock, run, status record and log line. Returns (exit status, result)."""
     mode, started = ('apply' if apply else 'plan'), time.time()
-    if not exception and not window_open(started):
-        why = f'outside the maintenance window {WINDOW}, or the clock or zone is unknown'
-        log_action(root, mode, started, 'refused: ' + why)
-        print('REFUSED: ' + why + '. Nothing changed; the next window runs it.', file=sys.stderr)
-        return REFUSED, None
     folder, progress = root / 'maintenance', {}
     try:
-        result = run(root, apply, exception, progress)
+        result = run(root, apply, progress)
     except Busy as exc:
         record_status(folder, mode, 'skipped', str(exc))
-        log_action(root, mode, started, f'skipped: {exc}', exception, progress.get('result'))
-        print(f'SKIPPED: {exc}. The next window runs it.', file=sys.stderr)
+        log_action(root, mode, started, f'skipped: {exc}', progress.get('result'))
+        print(f'SKIPPED: {exc}. The next run tries again.', file=sys.stderr)
         return REFUSED, None
     except Exception as exc:
         detail = f'{type(exc).__name__}: {exc}'[:500]
         record_status(folder, mode, 'failed', detail)
-        log_action(root, mode, started, 'failed: ' + detail, exception, progress.get('result'))
+        log_action(root, mode, started, 'failed: ' + detail, progress.get('result'))
         raise
     record_status(folder, mode, 'ok', result['deletion'], result)
-    log_action(root, mode, started, 'ok' + (' (deferred at the window close)' if result.get('deferred') else ''),
-               exception, result)
+    log_action(root, mode, started, 'ok' + (' (deferred)' if result.get('deferred') else ''), result)
     return 0, result
 
 
@@ -1632,8 +1609,7 @@ def main(argv=None):
         report = status(root)
         print(json.dumps(report, indent=2, sort_keys=True))
         return 0 if report['healthy'] else 1
-    # Owner policy, 2026-10-27: any other out-of-window change needs the owner's explicit words.
-    code, result = execute(root, args.apply, os.environ.get('MAINTENANCE_EXCEPTION', '').strip())
+    code, result = execute(root, args.apply)
     if result is not None:
         print(json.dumps({'apply': args.apply, 'deletion': result['deletion'],
                           'eligible_images': len(result['delete']), 'eligible_parents': len(result['delete_parents']),

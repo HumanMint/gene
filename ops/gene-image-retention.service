@@ -1,5 +1,5 @@
 [Unit]
-Description=Plan, then remove proven superseded Gene images, inside the maintenance window
+Description=Plan, then remove proven superseded Gene images
 After=docker.service
 Requires=docker.service
 
@@ -8,8 +8,8 @@ Type=oneshot
 # Removal also needs "apply_enabled": true in the retention policy; until then each run only plans.
 ExecStart=/usr/bin/python3 /srv/gene/maintenance/current/gene_image_retention.py --apply
 Environment=RETENTION_TRIGGER=gene-image-retention.service RETENTION_ACTOR=gene-image-retention
-# 4: refused outside the window, or skipped while a release holds the host. Nothing changed, and
-# --status reports it as stale once no run has succeeded for two windows.
+# 4: skipped while a release holds the host. Nothing changed, and --status reports it as stale once
+# two daily runs have been missed.
 SuccessExitStatus=4
 UMask=0077
 NoNewPrivileges=true

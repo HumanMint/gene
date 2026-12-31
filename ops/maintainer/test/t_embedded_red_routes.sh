@@ -5,7 +5,7 @@ export MOCK_OLD_F=F MOCK_OLD_G=$(git -C "$(dirname "$0")/../../.." rev-parse HEA
 . "$(dirname "$0")/common.sh"
 NEW_G=$G
 stops() {  # fri fri-that-lacks-it: a batch of the new Gene and this Fri stops at rehearse, and goes on once the route is back
-  G=$NEW_G F=$1 ST=$BATCH_ROOT/staging/batch-$NEW_G-$1 JOURNAL=$BATCH_ROOT/staging/batch-$NEW_G-$1/journal; next_day
+  G=$NEW_G F=$1 ST=$BATCH_ROOT/staging/batch-$NEW_G-$1 JOURNAL=$BATCH_ROOT/staging/batch-$NEW_G-$1/journal
   run 0 baseline 0; upload; run 0 stage 0
   MOCK_FRI_NO_POLL=fri-runtime:$2 run 1 rehearse 1
   output_has 'this Fri does not answer calls Red makes: /runtime/controls/poll'

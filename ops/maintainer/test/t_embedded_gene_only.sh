@@ -5,8 +5,8 @@ export MOCK_OLD_F=F MOCK_OLD_G=$(git -C "$(dirname "$0")/../../.." rev-parse HEA
 . "$(dirname "$0")/common.sh"
 NEW_G=$G MID_G=$(git -C "$REPO" rev-parse HEAD~1)
 fri_id() { python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["containers"]["fri-runtime-1"]["id"])' "$MOCK/docker.json"; }
-batch() {  # gene fri: the next day's batch for this pair, from baseline to resume
-  G=$1 F=$2 ST=$BATCH_ROOT/staging/batch-$1-$2 JOURNAL=$BATCH_ROOT/staging/batch-$1-$2/journal; next_day
+batch() {  # gene fri: a batch for this pair, from baseline to resume
+  G=$1 F=$2 ST=$BATCH_ROOT/staging/batch-$1-$2 JOURNAL=$BATCH_ROOT/staging/batch-$1-$2/journal
   run 0 baseline 0; upload; for phase in stage rehearse drain gene fri evals verify-off resume; do run 0 "$phase" 0; done
 }
 FIRST_F=$F; container=$(fri_id)

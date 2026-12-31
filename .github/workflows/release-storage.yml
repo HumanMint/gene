@@ -120,7 +120,7 @@ jobs:
           if run_mocks "${shard[@]}" 2>&1 | tee mock-logs/initial.log; then
             exit 0
           fi
-          # Parallel mocks can flake under runner load (window/orphan timing and empty-reason unhealthy).
+          # Parallel mocks can flake under runner load (orphan timing and empty-reason unhealthy).
           # Retry only the runner's failed tests once; setup errors and repeated failures still fail CI.
           failed=$(sed -n 's/^FAILED: //p' mock-logs/initial.log)
           [[ -n "$failed" ]] || exit 1

@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # gene #121 round 1: a change during rollback-gene's fence that no deployment explains, release.env naming another
 # runtime image under the same Gene, keeps the fence for the operator to reconcile. With the image put back, a
-# repeated rollback-gene finishes the rollback, at any hour.
+# repeated rollback-gene finishes the rollback.
 . "$(dirname "$0")/common.sh"
 DB=$BATCH_ROOT/data/controller/gene.sqlite3
 H=$(printf 'e%.0s' {1..40})
@@ -25,7 +25,6 @@ run 1 rollback-gene 3
 [[ -e $MOCK/on-sleep.ran ]] || fail 'the deployment never finished during the fence'
 output_has 'outside the recorded old/new pair (release.env); reconcile by hand'
 fenced
-at 2026-10-28T08:00:00-07:00
 sed -i "s/^GENE_RUNTIME_IMAGE=.*/GENE_RUNTIME_IMAGE=gene-runtime:$G/" "$BATCH_ROOT/release.env"
 run 0 rollback-gene 2
 expect old

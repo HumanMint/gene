@@ -14,7 +14,6 @@ release
 first=$(readlink -f "$BATCH_ROOT/venv")
 [[ $first != "$abandoned" ]] || fail 'attempt reused abandoned environment'
 # A second source/dependency release must save the first stable alias for rollback.
-next_day
 G=$(git -C "$REPO" rev-parse HEAD^)
 ST=$BATCH_ROOT/staging/batch-$G-$F-2; JOURNAL=$ST/journal
 run 0 baseline 0; upload

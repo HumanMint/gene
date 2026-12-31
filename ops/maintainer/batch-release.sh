@@ -479,14 +479,17 @@ print(json.dumps(asyncio.run(asyncio.wait_for(main(), 90))))
 PY
 }
 
-quiet() {  # wait_seconds: Red restarts only once the audio node reports no players at all
+quiet() {  # wait_seconds: Red restarts only once nothing is playing; an idle or paused player doesn't hold it
   local deadline=$(( SECONDS + $1 )) snapshot players playing
   while true; do
     snapshot=$(player_snapshot) || die 'could not read the audio node player state; not restarting Red'
     players=$(jget <(echo "$snapshot") players); playing=$(jget <(echo "$snapshot") playing)
     log "audio node: $players players, $playing playing"
-    (( players == 0 )) && return 0
-    (( SECONDS < deadline )) || die "the audio node still has $players players ($playing playing); not restarting Red. If Gene is sitting idle in voice, ask the owner before disconnecting it"
+    if (( playing == 0 )); then
+      (( players == 0 )) || log 'Gene is idle in voice; the restart disconnects it'
+      return 0
+    fi
+    (( SECONDS < deadline )) || die "the audio node is still playing ($players players, $playing playing); not restarting Red"
     sleep 60
   done
 }

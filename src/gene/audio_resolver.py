@@ -110,13 +110,17 @@ class QuietLogger:
         self.blocked = self.blocked or bool(BLOCKED.search(message))
 
 
+class Queued(TimeoutError):
+    """The time ended before a worker was free: nothing was asked."""
+
+
 class Query(BaseModel):
     identifier: str = Field(min_length=1, max_length=1000)
 
 
 def create_app(token: str | None = None, extractor=None, *, cache_dir=None, downloader=None,
                relay_url=None, relay_token=None, relay_only=False, allowed_peer=None,
-               transport=None, cache_options=None, limits=LIMITS):
+               transport=None, cache_options=None, limits=LIMITS, song_proxy=None):
     token = token or os.environ.get('GENE_RESOLVER_TOKEN', '')
     if len(token) < 32:
         raise ValueError('Configure a private resolver token before starting')
@@ -134,7 +138,7 @@ def create_app(token: str | None = None, extractor=None, *, cache_dir=None, down
     slots = threading.BoundedSemaphore(2)
     # One local download at a time, a dropped one included: two Deno runs do not fit in the memory limit.
     downloads, calls = ThreadPoolExecutor(1), ThreadPoolExecutor(8)
-    paused_until = 0.0
+    paused_until = {True: 0.0, False: 0.0}  # One pause for the IPv6 round and one for IPv4.
     if relay_only:
         # A restarted relay has no live transfers; remove only its own abandoned directories.
         for old in folder.glob('download-*'):
@@ -209,8 +213,8 @@ def create_app(token: str | None = None, extractor=None, *, cache_dir=None, down
                 return path, row
 
     def here_first(kind, here, relay, started):
-        """Try on this host, then ask the backup relay, all within the request's limits: (way, answer)."""
-        nonlocal paused_until
+        """Try on this host, over IPv6 first if it has a proxy for that, then ask the backup relay, all
+        within the request's limits: (way, answer)."""
         limit, total = limits[kind]
         # Without Deno a song is here in about 2 s, but some are refused; those get the slower way.
         ways = ([('fast', calls, limits['fast']), ('deno', downloads, limit)] if kind == 'download'
@@ -224,22 +228,49 @@ def create_app(token: str | None = None, extractor=None, *, cache_dir=None, down
             call = pool.submit(work, *args)
             try:
                 return call.result(seconds)
-            finally:
-                call.cancel()
+            except TimeoutError:
+                if call.cancel():
+                    raise Queued from None
+                raise
 
-        for way, pool, seconds in ways:
-            if paused_until <= time.monotonic() < started + total:
-                logger = QuietLogger()
+        tried, cut = [], False  # Whether the IPv6 round took some of the time for IPv4.
+        for proxy in [song_proxy, None] if song_proxy and not relay_only else [None]:
+            for way, pool, seconds in ways:
+                name, now, logger = way + ' IPv6' * bool(proxy), time.monotonic(), QuietLogger()
+                if now < paused_until[bool(proxy)] or now >= min(local_end, started + total):
+                    reason = 'paused' if now < paused_until[bool(proxy)] else 'timeout'
+                    tried.append(f'{name} {reason}')
+                    break
                 try:
-                    return way, within(pool, min(seconds, local_end - time.monotonic()), here, way, logger)
+                    return name, within(pool, min(seconds, local_end - now), here, name, logger, proxy)
                 except Exception as exc:
                     # yt-dlp may only warn of HTTP 429 and then fail with words that don't say so.
                     pause = max(local_pause(exc), 1800 * logger.blocked)
-                    if way != 'fast' or pause > 120:  # Only a block ends the local tries after the fast one.
-                        paused_until = max(paused_until, time.monotonic() + pause)
-        return 'relay', within(calls, total, relay)
+                    queued = isinstance(exc, Queued)  # Behind a dropped try, maybe of the other connection.
+                    reason = ('blocked' if pause > 120 else 'busy' if queued else 'timeout' if isinstance(exc, TimeoutError)
+                              else 'error' if pause else 'busy' if getattr(exc, 'status_code', 0) == 429 else 'unavailable')
+                    tried.append(f'{name} {reason}')
+                    # Only a block ends the round after the fast way. Time the IPv6 round took is not IPv4's fault.
+                    if (way != 'fast' or pause > 120) and not (
+                            cut and reason == 'timeout' or queued and song_proxy):
+                        paused_until[bool(proxy)] = max(paused_until[bool(proxy)], time.monotonic() + pause)
+                    if pause > 120:
+                        break
+            if reason == 'unavailable' or reason == 'busy' and not queued:
+                break  # Another address of this host changes nothing about that.
+            cut = not tried[0].endswith('paused')
+        try:
+            return 'relay', within(calls, total, relay)
+        except HTTPException:
+            raise  # A refusal with a fixed code is an answer.
+        except Exception as exc:
+            reason = ('unreachable' if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout))
+                      else f'status {exc.response.status_code}' if isinstance(exc, httpx.HTTPStatusError)
+                      else 'timeout' if isinstance(exc, (TimeoutError, httpx.TimeoutException)) else 'error')
+            LOG.warning('%s failed: %s, relay %s', 'Song' if kind == 'download' else 'Search', ', '.join(tried), reason)
+            raise
 
-    def download(result, folder, max_bytes):
+    def download(result, folder, max_bytes, proxy=None):
         if downloader:
             return downloader(result, folder, max_bytes)
         from yt_dlp import YoutubeDL
@@ -252,7 +283,7 @@ def create_app(token: str | None = None, extractor=None, *, cache_dir=None, down
         options = {'quiet': True, 'no_warnings': True, 'logger': QuietLogger(), 'cachedir': False,
                    'outtmpl': str(folder / 'audio.%(ext)s'), 'socket_timeout': 10, 'retries': 1,
                    'max_filesize': max_bytes, 'progress_hooks': [progress], 'noplaylist': True,
-                   'http_chunk_size': 1024 * 1024}
+                   'http_chunk_size': 1024 * 1024, **({'proxy': proxy} if proxy else {})}
         with YoutubeDL(options, auto_init=False) as client:  # The lookup is done: no reader is needed.
             client.process_info(result)
             return Path(client.prepare_filename(result))
@@ -261,12 +292,12 @@ def create_app(token: str | None = None, extractor=None, *, cache_dir=None, down
         if not hmac.compare_digest(authorization, 'Bearer ' + token):
             raise HTTPException(401, 'Invalid resolver credentials')
 
-    def extract(identifier, *, flat, fast=False, logger=None):
+    def extract(identifier, *, flat, fast=False, logger=None, proxy=None):
         options = {'quiet': True, 'no_warnings': True, 'logger': logger or QuietLogger(),
                    'skip_download': True, 'noplaylist': not flat, 'playlistend': 100,
                    'extract_flat': 'in_playlist' if flat else False,
                    'format': 'bestaudio' if fast else 'bestaudio/best', 'socket_timeout': 20, 'retries': 1,
-                   'extractor_retries': 1, 'cachedir': False,
+                   'extractor_retries': 1, 'cachedir': False, **({'proxy': proxy} if proxy else {}),
                    # Lookups on the bot's host and the fast way do without Deno.
                    'js_runtimes': {} if fast or flat and relay_url else {'deno': {'path': os.getenv('GENE_DENO_PATH', '/opt/homebrew/bin/deno')}}}
         if not slots.acquire(blocking=False):
@@ -302,8 +333,8 @@ def create_app(token: str | None = None, extractor=None, *, cache_dir=None, down
             saved = cache.metadata(video)
             if saved:
                 return {'tracks': [saved], 'search': False, 'playlist': False, 'name': 'YouTube'}
-        def lookup(way=None, logger=None):
-            result = extract(identifier, flat=True, logger=logger)
+        def lookup(way=None, logger=None, proxy=None):
+            result = extract(identifier, flat=True, logger=logger, proxy=proxy)
             rows = result.get('entries') if result.get('_type') in ('playlist', 'multi_video') else [result]
             tracks = []
             for row in rows or []:
@@ -324,9 +355,10 @@ def create_app(token: str | None = None, extractor=None, *, cache_dir=None, down
             raise HTTPException(502, 'The home download relay is unavailable. Cached tracks still work.') from None
         return lookup()
 
-    def prepare(identifier, folder, max_bytes, fast=False, logger=None):
+    def prepare(identifier, folder, max_bytes, fast=False, logger=None, proxy=None):
         for attempt in range(2):
-            result = extract('https://www.youtube.com/watch?v=' + identifier, flat=False, fast=fast, logger=logger)
+            result = extract('https://www.youtube.com/watch?v=' + identifier, flat=False, fast=fast,
+                             logger=logger, proxy=proxy)
             duration = result.get('duration') or 0
             if fast and not (result.get('is_live') or public_stream(result.get('url', ''))
                              and result.get('protocol') == 'https' and duration > 0):
@@ -342,7 +374,7 @@ def create_app(token: str | None = None, extractor=None, *, cache_dir=None, down
             if relay_url and (result.get('id') != identifier or not folder.is_dir()):
                 raise ValueError('Another video, or this try was dropped')
             try:
-                path = download(result, folder, max_bytes)
+                path = download(result, folder, max_bytes, proxy)
                 if relay_url and path.exists() and path.stat().st_size != (result.get('filesize') or path.stat().st_size):
                     raise ValueError('Incomplete download')
                 return path, {'identifier': identifier, 'title': (result.get('title') or 'YouTube track')[:300],
@@ -404,10 +436,10 @@ def create_app(token: str | None = None, extractor=None, *, cache_dir=None, down
         if not VIDEO_ID.fullmatch(body.identifier):
             raise HTTPException(400, 'A video ID is required')
         def obtain(folder, maximum):
-            def here(way, logger):
+            def here(way, logger, proxy):
                 own = folder / way  # Apart from the next way's file, which may follow while this try still runs.
                 own.mkdir()
-                path, row = prepare(body.identifier, own, maximum, way == 'fast', logger)
+                path, row = prepare(body.identifier, own, maximum, way.startswith('fast'), logger, proxy)
                 return checked(path, own, maximum), row
             if relay_url:
                 way, (path, row) = here_first('download', here, lambda: receive(body.identifier, folder, maximum), started)
@@ -419,7 +451,7 @@ def create_app(token: str | None = None, extractor=None, *, cache_dir=None, down
             return path
         try:
             if not cache.lock.acquire(timeout=limits['download'][1] if relay_url else -1):
-                raise TimeoutError
+                here_first('download', None, None, started)  # Starts nothing: raises, with its line in the log.
             try:
                 path = cache.get(body.identifier, obtain)
                 if rows:
@@ -462,7 +494,8 @@ def main():
         'reserve_bytes': int(os.getenv('GENE_AUDIO_RESERVE_BYTES', str(2 * 1024**3)))}
     app = create_app(relay_url=os.getenv('GENE_RELAY_URL'),
                      relay_token=os.getenv('GENE_RELAY_TOKEN'), relay_only=relay_only,
-                     allowed_peer=os.getenv('GENE_RELAY_PEER'), cache_options=options)
+                     allowed_peer=os.getenv('GENE_RELAY_PEER'), cache_options=options,
+                     song_proxy=os.getenv('GENE_SONG_PROXY') or None)
     config = uvicorn.Config(app, host=os.getenv('GENE_RESOLVER_BIND', '127.0.0.1'),
                             port=int(os.getenv('GENE_RESOLVER_PORT', '2334')),
                             access_log=False, log_level='warning', proxy_headers=False)

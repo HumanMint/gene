@@ -21,6 +21,8 @@ services:
   resolver:
     image: gene-audio-resolver:${GENE_AUDIO_RESOLVER_SHA:-${GENE_AUDIO_SHA:?Pin the maintainer audio release}}
     env_file: /srv/gene/secrets/audio-resolver.env
+    environment:
+      GENE_SONG_PROXY: ${GENE_SONG_PROXY:-}
     network_mode: service:node
     depends_on: [node]
     volumes:
@@ -38,6 +40,21 @@ services:
       interval: 30s
       timeout: 5s
       retries: 3
+  # On the host's network because only the host has IPv6; it listens on one private IPv4 address.
+  ipv6:
+    image: gene-audio-resolver:${GENE_AUDIO_RESOLVER_SHA:-${GENE_AUDIO_SHA:?Pin the maintainer audio release}}
+    profiles: [ipv6]
+    network_mode: host
+    command: [python, -m, gene.audio_ipv6_proxy]
+    environment:
+      GENE_SONG_PROXY_LISTEN: ${GENE_SONG_PROXY_LISTEN:-}
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 64m
+    cpus: 0.5
 networks:
   gene:
     external: true

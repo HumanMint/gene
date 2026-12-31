@@ -3,7 +3,8 @@
 A pinned-client adapter, installed outside Red. No player/queue implementation is
 replaced. Stop, skip, disconnect, pause and seek remain effective during preparation.
 Player.skip is wrapped only to drop Red's automatic skip after a failed preparation once a
-newer play or stop has superseded the failed track (gene #75).
+newer play or stop has superseded the failed track (gene #75). Player.handle_player_update is
+wrapped to fetch the next queued song into the cache while the current one plays.
 """
 
 import asyncio
@@ -43,6 +44,13 @@ class Refused(ValueError):
         self.reason = reason
 
 
+def failure_code(exc):
+    """Only a fixed code, status or exception class: never URLs or upstream text."""
+    if isinstance(exc, Refused):
+        return exc.reason
+    return exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else type(exc).__name__
+
+
 def report_failure(node, guild_id, reason=None):
     """Hand Red's Audio cog a track exception: it posts the message as a Track Error, then skips."""
     from lavalink.enums import ExceptionSeverity, LavalinkEvents, LavalinkIncomingOp
@@ -60,6 +68,7 @@ class AudioPreparation:
         self.url, self.token, self.guild_id = url, token, guild_id
         self.transport = transport  # Offline tests only; production uses httpx's network transport.
         self.pending = {}
+        self.ahead = self.tried = None  # The fetch-ahead task, and the song it was last started for.
 
     async def prepare(self, identifier):
         async with httpx.AsyncClient(timeout=httpx.Timeout(95, connect=5), trust_env=False,
@@ -72,6 +81,14 @@ class AudioPreparation:
             response.raise_for_status()
             if response.json().get('ready') is not True:
                 raise ValueError('Audio preparation was not confirmed')
+
+    async def fetch_ahead(self, identifier):
+        """Silent for members: after a failure the song still gets its normal try at its turn."""
+        try:
+            async with asyncio.timeout(100):
+                await self.prepare(identifier)
+        except Exception as exc:  # Nobody awaits this task.
+            LOG.info('Fetching the next song ahead failed (%s)', failure_code(exc))
 
     def install(self, node_class, player_class):
         original_play, original_send = node_class.no_stop_play, node_class.send
@@ -103,11 +120,8 @@ class AudioPreparation:
                             await self.prepare(identifier)
                     except (httpx.HTTPError, TimeoutError, ValueError) as exc:
                         if pending.get(key) is marker:
-                            reason = exc.reason if isinstance(exc, Refused) else None
-                            status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
-                            # Only a fixed code, status or exception class: never URLs or upstream text.
-                            LOG.warning('Selected audio preparation failed (%s); playback was not started',
-                                        reason or status or type(exc).__name__)
+                            reason = failure_code(exc)
+                            LOG.warning('Selected audio preparation failed (%s); playback was not started', reason)
                             marker['failed'] = True  # Before dispatch: an older failure's guard must not restore it.
                             handling = HANDLING.set((key, marker))
                             try:
@@ -142,6 +156,22 @@ class AudioPreparation:
             LOG.info('A newer play superseded the failed track; its automatic skip was not applied')
 
         player_class.skip = skip
+        original_update = player_class.handle_player_update
+
+        async def update(player, state):
+            before = player.position
+            await original_update(player, state)
+            # A moving position usually means that the current song has its file, so its own request does not
+            # wait behind this download. Right after a skip, the old song's updates can still move it.
+            if (player.guild.id != self.guild_id or not 0 < before < state.position or not player.queue
+                    or pending or self.ahead and not self.ahead.done()):
+                return
+            identifier = youtube_id(player.queue[0])
+            if identifier and identifier != self.tried:
+                self.tried = identifier
+                self.ahead = asyncio.create_task(self.fetch_ahead(identifier))
+
+        player_class.handle_player_update = update
 
 
 def install_audio_preparation(bot):

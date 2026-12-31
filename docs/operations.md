@@ -652,6 +652,14 @@ dispatches a Lavalink track exception through red-lavalink, which parses its sev
 "Track Error" embed in the command's channel and skips to the next queued track. Red and
 Lavalink's installed package files remain unchanged.
 
+While a song plays, the adapter also prepares the next queued YouTube song through the same
+`/prepare` route, so it can start at once at its turn. It looks at the queue on each Lavalink
+position update, starts only once the current song's position moves, fetches one song at a time,
+tries each next song once, and starts nothing while a member waits for a download. A running
+download is never interrupted, so a jump to another song can wait for it to end. A failure is
+one log line with a fixed code; members see nothing, and the song gets its normal try at its
+turn. Cache leases keep the playing song's file.
+
 A resolver refusal names its reason only as a fixed code in the `X-Gene-Refusal` header:
 `too_long` (over 30 minutes), `too_large` (over 64 MiB) or `unsupported` (live, private, removed,
 members-only, age-restricted or not an ordinary public stream). The live host's resolver forwards only

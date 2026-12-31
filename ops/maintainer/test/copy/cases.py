@@ -701,6 +701,7 @@ def diagnose():
 if __name__ == '__main__':
     FIRST = live()
     settings(QUICK)
+    fri('coding', on=True)  # A new installation starts with it off.
     # Fri asks the installer only if its mark is there; it renews that on every run.
     once()
     with open(os.environ.get('GITHUB_STEP_SUMMARY', '/dev/null'), 'a') as summary:

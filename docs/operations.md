@@ -776,7 +776,7 @@ For an attempt that started by itself, the worker first:
    structure, authorization helpers, new files and other tests are protected. Since 2026-12-31 a change that
    goes further is held to a wider rule (`src/gene/larger_repair.py`) instead of being thrown away at once: in
    the same files, up to 150 changed lines, it may add helper functions, constants, parameters and imports of
-   harmless standard modules, and statements in `ControlRunner.execute` after the line that runs the command.
+   harmless standard modules or the two runtime files, and statements in `ControlRunner.execute` after the line that runs the command.
    Everything else at the top of a file or class stays as it is and in order: imports, constants, classes,
    decorators, protected functions, and the name and parameters of a decorated function, such as a command or
    listener. Whatever is added needs a name the file does not use yet, so no addition takes an existing name. A new

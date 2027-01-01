@@ -27,9 +27,10 @@ def describe(job, paths, test_path=None):
     if repair:
         checks.insert(0, f'`{test_path}` fails on the unchanged code and passes here')
     return title, '\n'.join([
-        'Prepared by the coding worker. Since 2026-12-31 a proven repair of an existing feature may go live after Fri\'s '
+        'Prepared by the coding worker. '+('It goes past the bodies of existing functions, so it needs the owner\'s yes.'
+        if job.get('owner_only') else 'Since 2026-12-31 a proven repair of an existing feature may go live after Fri\'s '
         'own yes to the exact commit, through the installer. Features, and everything Fri is unsure of, need the '
-        'owner\'s yes.', '',
+        'owner\'s yes.'), '',
         '## Changed files', *(f'- `{path}`' for path in paths), '', '## Checks', *('- '+line for line in checks), '',
         '<!-- release-notes', 'type: '+('fix' if repair else 'feature'), 'roadmap: none', 'codex_rounds: 1', PENDING,
         'items: 1', 'summary: '+title, '-->'])

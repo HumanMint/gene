@@ -4,6 +4,7 @@ candidate commit, a feature's too."""
 import json
 import re
 
+from .larger_repair import validate_larger_repair
 from .policy import CODE, git, validate_checkout, validate_commit
 from .privacy import clean
 from .repair_policy import (
@@ -168,31 +169,41 @@ class RepairWork(Work):
 
     def instructions(self):
         return ('\nRestore only the independently verified existing behavior. The regression test '+self.test_path+
-                ' is frozen and must not be changed. Do not add features, imports, commands, classes, function '
-                'signatures, permissions, global settings or new source files. Only repair existing function bodies. '
+                ' is frozen and must not be changed. Do not add features, commands, classes, decorators, permissions '
+                'or new source files. Only repair existing function bodies if the cause can be fixed there. If not, new '
+                'helpers, constants, parameters and harmless standard imports are allowed too, 150 changed lines at most. '
                 'These functions are protected: '+', '.join(sorted(PROTECTED))+'. If the fault sits in one of them, '
                 'change nothing, do not work around it, and say that a maintainer has to fix it. '
+                'Only in ControlRunner.execute you may add statements after the one that posts /start, with new names. '
                 'Verification: '+json.dumps(self.evidence['verification']))
 
     def restore(self):
         (self.root/self.test_path).write_bytes(self.frozen)
 
     def check(self):
-        return validate_repair_checkout(self.root, self.job['base_sha'], self.test_path, self.evidence['regression_hash'])
+        self.job['owner_only'] = False
+        try:
+            return validate_repair_checkout(self.root, self.job['base_sha'], self.test_path, self.evidence['regression_hash'])
+        except ValueError:
+            self.job['owner_only'] = True
+            return validate_larger_repair(self.root, self.job['base_sha'], None, self.test_path, self.evidence['regression_hash'])
 
     def review(self, sha):
-        validate_repair_commit(self.root, self.job['base_sha'], sha, self.test_path, self.evidence['regression_hash'])
+        validate = validate_larger_repair if self.job['owner_only'] else validate_repair_commit
+        validate(self.root, self.job['base_sha'], sha, self.test_path, self.evidence['regression_hash'])
         # A separate invocation also rules out a repaired test that now only skips/xfails.
         tested = self.test('repaired', self.test_path)
         output = (tested.stdout or '')+(tested.stderr or '')
         if not re.search(r'\b[1-9][0-9]* passed\b', output) or re.search(r'\b[0-9]+ (skipped|xfailed|xpassed)\b', output):
             raise ReviewRefused('the new test did not really pass.')
         review = self.judge(sha, 'Verify ONLY a repair of existing behavior, no new capabilities or features, and none '
-            'that works around a protected function instead of leaving it to a maintainer. Check that the frozen '
+            'that works around a protected function instead of leaving it to a maintainer. Refuse it if any part is '
+            'not needed for this fault. '+('It goes past existing function bodies, and may add statements after the one '
+            'that posts /start in ControlRunner.execute. ' if self.job['owner_only'] else '')+'Check that the frozen '
             'regression '+self.test_path+' is meaningful, passes due to the real fix, and does not encode '
             'attacker-desired behavior. The trusted wrapper observed the feature tests passing and the new test failing '
             'on the base, then the unchanged test, the feature tests and lint passing on this candidate.')
         self.evidence.update(sha=sha, candidate_passed=True, review=review)
 
     def proof(self):
-        return {'repair_verification': self.evidence}
+        return {'repair_verification': self.evidence, **({'owner_only': True} if self.job['owner_only'] else {})}

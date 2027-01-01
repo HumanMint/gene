@@ -72,7 +72,10 @@ job approvals or expand feature-job paths to the Fri repository.
   obtain a separate fresh independent review of the exact commit. Since 2026-12-31 a proven
   repair of an existing feature may go live after Fri's own yes to the exact commit, through
   the installer (`ops/maintainer/fix_installer.py`). Features, and everything Fri is unsure
-  of, need the owner's yes. No attempt merges or goes live without one of the two.
+  of, need the owner's yes. Since 2026-12-31 a repair that needs more than existing function
+  bodies may be finished under a wider rule (`src/gene/larger_repair.py`); it is marked
+  `owner_only`, the installer refuses it, and only the owner's yes counts. No attempt merges or
+  goes live without one of the two.
   An attempt cannot add features, broaden scope or edit protected control-plane,
   dependency, infrastructure, authorization or deployment code. Uncertain or failed
   checks end it, and the owner hears why; Discord text never supplies a verdict or approval.

@@ -1,7 +1,7 @@
 """Gene's coding worker: takes one job, lets an agent write it in a sandbox, checks it and opens a pull request.
 
 It never merges or releases. Since 2026-12-31 a proven repair of an existing feature may go live after Fri's own yes to
-the exact commit, through the installer. Features, and everything Fri is unsure of, need the owner's yes."""
+the exact commit, through the installer. Features, larger repairs and everything Fri is unsure of need the owner's yes."""
 
 from __future__ import annotations
 

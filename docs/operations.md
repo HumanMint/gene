@@ -771,10 +771,16 @@ For an attempt that started by itself, the worker first:
 2. Asks an agent for one new regression test and nothing else. The test must fail on the unchanged code.
 3. Has a separate fresh agent with a read-only checkout confirm, from the source, that an existing feature is
    really broken.
-4. Freezes the test. The coding agent may then change only the bodies of existing functions in `cogs/`,
+4. Freezes the test. The coding agent should then change only the bodies of existing functions in `cogs/`,
    `src/gene/runtime_controls.py` and `src/gene/runtime_audio.py`. Imports,
    globals, signatures, commands, class structure, authorization helpers, new files and other tests are
-   protected. These structural checks supplement review; they do not prove arbitrary Python is safe.
+   protected. Since 2026-12-31 a change that goes further is held to a wider rule (`src/gene/larger_repair.py`)
+   instead of being thrown away at once: in the same files, up to 150 changed lines, it may add helper functions,
+   constants, parameters and imports of harmless standard modules, and statements in `ControlRunner.execute` after
+   the command has started. Protected and decorated functions, classes, commands and listeners stay as they are,
+   and it may not run commands, open files or connections, or read the environment in more places than before. All
+   other checks are the same. The finished repair is marked `owner_only`: only the owner can say yes, and the
+   installer refuses it. These structural checks supplement review; they do not prove arbitrary Python is safe.
 
 Then, for every job:
 
@@ -784,8 +790,8 @@ Then, for every job:
    suite. A repair of the live version needs them green twice: for its branch, which is what goes live, and for the
    pull request, which is the repair merged with `main`. If they fail, the pull request is closed.
 7. Since 2026-12-31 a proven repair of an existing feature may go live after Fri's own yes to the exact commit,
-   through the installer. Features, and everything Fri is unsure of, need the owner's yes: Fri asks about the exact
-   commit. After a yes the pull request names that commit as approved, for the
+   through the installer. Features, larger repairs and everything Fri is unsure of need the owner's yes: Fri asks
+   about the exact commit. After a yes the pull request names that commit as approved, for the
    normal merge and a maintainer release. After a no it is closed. If the pull request or `main` changed so that
    it no longer fits, the owner hears that instead.
 
@@ -807,7 +813,7 @@ changes or cannot be reproduced safely are deliberately escalated rather than gu
 ### Fri's own fixes: the installer
 
 Since 2026-12-31 a proven repair of an existing feature may go live after Fri's own yes to the exact commit,
-through the installer. Features, and everything Fri is unsure of, need the owner's yes.
+through the installer. Features, larger repairs and everything Fri is unsure of need the owner's yes.
 
 The installer is `ops/maintainer/fix_installer.py`, started every five minutes by a root timer. It checks the yes,
 the evidence, the pull request, its hosted checks and the scope rules again by itself, runs the new test against the

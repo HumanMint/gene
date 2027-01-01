@@ -96,7 +96,7 @@ name it doesn't know there.
 | Fri's routes | `fri_agent_api.py`, `fri_workspace_api.py`, `fri_operation_api.py`, `fri_social_api.py`, `fri_mentions.py` |
 | Fri's stores | `fri_*_store.py`, `fri_memory*.py`, `fri_context.py`, `fri_conversation.py`, `fri_pending.py`, `fri_research.py` |
 | Gene commands Fri can run | `control_api.py`, `gene_controls.py`, `runtime_controls.py` |
-| Coding worker | `worker.py`, `repair_worker.py`, `repair_policy.py`, `policy.py`, `github_app.py`, `client.py` |
+| Coding worker | `worker.py`, `repair_worker.py`, `repair_policy.py`, `larger_repair.py`, `policy.py`, `github_app.py`, `client.py` |
 | Jobs, reviews, releases | `repair_api.py`, `repair_store.py`, `reviews.py`, `fri_release.py`, `maintenance.py` |
 | Red integration and audio | `runtime.py`, `runtime_controls.py`, `runtime_audio.py`, `audio_resolver.py`, `audio_relay_server.py` |
 
@@ -113,13 +113,15 @@ switch is on, two a day at most. A feature starts only after the owner's tap.
 
 - It may change only `cogs/`, `tests/features/` and `docs/features/`, and the bodies of existing,
   unprotected functions in `src/gene/runtime_controls.py` and `src/gene/runtime_audio.py`; an attempt
-  that started by itself only such bodies, there or in `cogs/`, and its one new test.
+  that started by itself only such bodies, there or in `cogs/`, and its one new test. If the
+  cause can't be fixed there, `larger_repair.py` also lets it add helpers, constants, parameters
+  and harmless imports in the same places. Such a repair is marked `owner_only`.
 - Its agents have no shell and no web access. Tests and lint run in containers without network or
   credentials.
 - A repair starts from the live version, a feature from `main`.
 - It can't merge, release or approve. Since 2026-12-31 a proven repair of an existing feature may go
-  live after Fri's own yes to the exact commit, through the installer. Features, and everything Fri
-  is unsure of, need the owner's yes.
+  live after Fri's own yes to the exact commit, through the installer. Features, larger repairs and
+  everything Fri is unsure of need the owner's yes.
 
 The steps are in [operations](operations.md#fixes-and-features-by-the-coding-worker).
 
@@ -148,7 +150,7 @@ that exact Gene commit.
   Fri's own yes to the exact commit, through the installer (`ops/maintainer/fix_installer.py`). It
   is a root timer on the host with its own copies of the release script and the scope rules. It
   checks the commit again by itself, watches Gene for ten minutes and takes the fix back if Gene
-  breaks. Features, and everything Fri is unsure of, need the owner's yes.
+  breaks. Features, larger repairs and everything Fri is unsure of need the owner's yes.
 - **Fixes and features.** Fri's controller queues the work, the [coding worker](#coding-worker)
   prepares a pull request, and the exact commit needs a yes as described there. Without a worker a
   maintainer builds what the owner approved.

@@ -78,7 +78,8 @@ def initialize(db):
             report_id TEXT PRIMARY KEY REFERENCES agent_reports(id) ON DELETE CASCADE,
             body TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS agent_summaries (
-            channel_id TEXT PRIMARY KEY, body TEXT NOT NULL, authors TEXT NOT NULL, at REAL NOT NULL);
+            channel_id TEXT PRIMARY KEY, body TEXT NOT NULL, authors TEXT NOT NULL, at REAL NOT NULL,
+            revisions TEXT NOT NULL DEFAULT '{}');
         CREATE TABLE IF NOT EXISTS agent_sessions (
             user_id TEXT NOT NULL, space TEXT NOT NULL, started REAL NOT NULL,
             turns INTEGER NOT NULL, until REAL NOT NULL, PRIMARY KEY(user_id,space));

@@ -182,6 +182,8 @@ def in_remove(text):
     (NUMBERS, at_module('import json\nfrom itertools import chain\n\nEMPTY = json.dumps(list(chain()))')),
     (NUMBERS, [('def remove(self, message_id)', 'def remove(self, message_id, quiet=False)')]),
     (NUMBERS, in_remove("title = getattr(self.bot, 'title', None)\nreturn title")),
+    (NUMBERS, at_module("import re\n\nWORD = re.compile(r'\\w+')")),
+    (NUMBERS, at_module("import re\n\n\ndef helper(text):\n    return re.match('a', text).group()")),
     (CONTROLS, [('import FAILED_SONG', 'import FAILED, FAILED_SONG')]),
     (CONTROLS, [(QUEUE, '    def helper(self):\n        import lavalink\n        return lavalink\n\n'+QUEUE)]),
     (CONTROLS, [(OUTPUT, "        late = ctx.outputs[-1:]\n        if late and ctx.command_failed:\n"
@@ -305,9 +307,21 @@ def test_the_real_execute_still_has_its_one_start(tmp_path):
 LISTENER = "        if self.eligible(payload.guild_id, payload.channel_id) and str(payload.emoji) in ('👍', '👎'):\n"
 
 
-# Rule 4: decorators, classes and the names the framework calls.
+ADDED = '    async def on_raw_reaction_add(self, payload):\n'
+
+
+def test_a_listeners_body_may_change_with_a_new_helper(tmp_path):
+    edits = [(LISTENER, '        helper()\n'+LISTENER), *at_module('def helper():\n    return 1')]
+    assert verdict(tmp_path, NUMBERS, then(NUMBERS), changed(NUMBERS, *edits)) is None
+
+
+# Rule 4: decorators, signatures, classes and the names the framework calls. Checks in a decorated body stay too.
 @pytest.mark.parametrize('edits', [
-    [('    async def restore(self)', '    @staticmethod\n    async def restore(self)')], [(LISTENER, '        pass\n'+LISTENER)],
+    [('    async def restore(self)', '    @staticmethod\n    async def restore(self)')],
+    [(ADDED, ADDED.replace('payload', 'payload, extra=None'))], [(ADDED, ADDED.replace(':\n', ' -> None:\n'))],
+    [(ADDED, ADDED.replace('async ', ''))], [(ADDED, ADDED.replace('reaction_add', 'reaction_added'))],
+    [('    @commands.Cog.listener()\n'+ADDED, "    @commands.Cog.listener('on_message')\n"+ADDED)],
+    [(LISTENER, LISTENER.replace('self.eligible(payload.guild_id, payload.channel_id) and ', ''))],
     [('    @commands.Cog.listener()\n    async def on_raw_reaction_remove', '    async def on_raw_reaction_remove')],
     at_module('@property\ndef helper():\n    return 1'), at_module('class Helper:\n    pass'),
     [('class Numbers(commands.Cog):', 'class Numbers(commands.Cog, object):')],
@@ -344,7 +358,8 @@ def test_other_imports_are_refused(tmp_path, path, text):
     (CONTROLS, 'self.bot.add_command(full)', 'add_command'), (CONTROLS, 'self.bot.add_listener(full)', 'add_listener'),
     (CONTROLS, 'self.bot.before_invoke(full)', 'before_invoke'), (CONTROLS, 'self.bot.add_check(full)', 'add_check'),
     (CONTROLS, 'commands.command()(full)', 'command'), (CONTROLS, 'commands.Cog.listener()(full)', 'listener'),
-    *((CONTROLS, f'{name}(full)', name) for name in ('eval', 'exec', 'compile', '__import__', 'vars', 'open')),
+    (CONTROLS, 'commands.hybrid_group()(full)', 'hybrid_group'), (CONTROLS, 'commands.Group(full)', 'Group'),
+    *((CONTROLS, f'{name}(full)', name) for name in ('eval', 'exec', '__import__', 'vars', 'open')),
     (CONTROLS, 'globals()', 'globals'), (CONTROLS, 'locals()', 'locals'), (CONTROLS, 'self.__dict__.clear()', '__dict__'),
     (CONTROLS, 'self.queue.__code__.replace()', '__code__'), (CONTROLS, "setattr(self, 'x', 1)", 'setattr'),
     (CONTROLS, "delattr(self, 'x')", 'delattr'), (CONTROLS, 'getattr(self, full)', 'getattr'),

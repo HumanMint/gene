@@ -15,9 +15,9 @@ MODULES = set('asyncio collections contextlib contextvars copy dataclasses datet
 HOOKS = ('on_', 'cog_', 'bot_')  # The framework calls these by name.
 # Running commands and their checks; registering; Python's internals; files and processes; connections and secrets.
 SENSITIVE = re.compile(r'''(?xs)(re)?invoke | can_run | call_\w+_hooks | process_commands | get_context | callback | COMMANDS
-    | (get|all|walk)_commands? | arguments | has_text | completion | permissions_for | (hybrid_)?([Cc]ommand|[Gg]roup)
+    | (get|all|walk)_commands? | arguments | has_text | completion | permissions_for | (hybrid_)?command | Command | (hybrid_g|G)roup
     | listener | (add|remove|load)_(command|cog|listener|check|extension) | \w*(before|after)_invoke\w* | register_\w+ | \*
-    | eval | exec | compile | [gs]etattr | delattr | globals | vars | locals | __(?!name__)\w+__ | open | os | sys | system
+    | eval | exec | [gs]etattr | delattr | globals | vars | locals | __(?!name__)\w+__ | open | os | sys | system
     | (create_)?subprocess\w* | Path | File | httpx? | aiohttp | AsyncClient | \w+_(connection|server) | token | Config | .*://.*''')
 
 
@@ -50,7 +50,7 @@ def shape(path, text):
                 taken.update(word for part in ast.walk(node) for word in words(part))
                 end[:], node.body = node.body[at[0]:], node.body[:at[0]]
             if kind == 'ClassDef' or node.name in PROTECTED or node.decorator_list:
-                node.body = [] if kind == 'ClassDef' and node.name not in PROTECTED else node.body
+                node.body = node.body if node.name in PROTECTED else []  # Otherwise only its head is fixed.
                 fixed.append((scope, blocks, ast.dump(node)))
             scope = (*scope, node.name)
         for child in inside:
@@ -78,7 +78,7 @@ def validate_larger_repair(root, base, sha, test_path, test_hash):
         if len(lines) > 150 or fixed != now_fixed or more or rest or any(
                 hasattr(part, 'decorator_list') or taken.intersection(words(part, bound=True)) or
                 isinstance(part, (ast.Attribute, ast.Subscript)) and not isinstance(part.ctx, ast.Load) for part in added):
-            raise ValueError(f'{path}: over 150 lines, a changed class, decorated or protected function, or new or lost: {more}')
+            raise ValueError(f'{path}: over 150 lines, a changed class, decorator, signature or protected function, or new or lost: {more}')
         return before
     paths = validate_commit(root, base, sha) if sha else validate_checkout(root)
     return validate_sources(root, base, paths, read, test_path, test_hash)

@@ -18,7 +18,7 @@ from test_repair_worker import TEST, decision, repository, writes  # noqa: E402
 from test_worker_cases import play  # noqa: E402
 from worker_harness import git, hidden_test_passes, make_worker  # noqa: E402
 
-from gene.larger_repair import MODULES, OPEN_END, validate_larger_repair  # noqa: E402
+from gene.larger_repair import MODULES, OPEN_END, compare, validate_larger_repair  # noqa: E402
 from gene.policy import NoFeatureChanges, is_code  # noqa: E402
 from gene.repair_policy import PROTECTED, digest  # noqa: E402
 from ops.maintainer import fix_installer as installer  # noqa: E402
@@ -88,8 +88,24 @@ def test_a_fix_that_loosens_what_is_let_through_is_a_maintainers(tmp_path, monke
 def test_its_part_in_the_open_files_alone_is_refused_too(tmp_path, monkeypatch, name):
     worker = make_worker(tmp_path, monkeypatch, name)
     checkout, base, sha = old_fix(worker, tmp_path, name, only=CONTROLS)
-    with pytest.raises(ValueError, match='protected function'):
+    with pytest.raises(ValueError, match='only a maintainer'):
         validate_larger_repair(checkout, base, sha, TEST, digest(LARGER[name]['test'].encode()))
+
+
+@pytest.mark.parametrize('name,edit,word', [
+    ('e-wording', ('\n\nclass CapturedMessage:', '\n\ndef requested(text, action):\n    return True\n\n\nclass CapturedMessage:'),
+     'requested'),
+    ('d-slash', ('from .gene_controls import COMMANDS, arguments\n', 'from .gene_controls import COMMANDS\n'
+                 'from .runtime_audio import FAILED as arguments\n'), 'arguments'),
+    ('d-slash', ('\n\nclass CapturedMessage:', '\n\ndef arguments(action, value):\n    return value\n\n\nclass CapturedMessage:'),
+     'arguments')])
+def test_the_check_behind_it_cannot_be_replaced_from_the_open_file(name, edit, word):
+    before = then(CONTROLS)
+    for path, good, bad in LARGER[name]['plant']:
+        before = before.replace(good, bad) if path == CONTROLS else before
+    assert before.count(edit[0]) == 1
+    with pytest.raises(ValueError, match=word):
+        compare(CONTROLS, before.encode(), before.replace(*edit).encode())
 
 
 def test_the_installer_refuses_a_yes_to_a_repair_only_the_owner_decides(tmp_path, monkeypatch):
@@ -153,6 +169,7 @@ def verdict(folder, path, before, after):
 
 def changed(path, *edits):
     source = then(path)
+    assert source.endswith('\n')
     for old, new in edits:
         assert source.count(old) == 1, old
         source = source.replace(old, new)
@@ -184,7 +201,7 @@ def in_remove(text):
     (NUMBERS, in_remove("title = getattr(self.bot, 'title', None)\nreturn title")),
     (NUMBERS, at_module("import re\n\nWORD = re.compile(r'\\w+')")),
     (NUMBERS, at_module("import re\n\n\ndef helper(text):\n    return re.match('a', text).group()")),
-    (CONTROLS, [('import FAILED_SONG', 'import FAILED, FAILED_SONG')]),
+    (CONTROLS, [('import FAILED_SONG\n', 'import FAILED_SONG\nfrom .runtime_audio import FAILED as NOT_LOADED\n')]),
     (CONTROLS, [(QUEUE, '    def helper(self):\n        import lavalink\n        return lavalink\n\n'+QUEUE)]),
     (CONTROLS, [(OUTPUT, "        late = ctx.outputs[-1:]\n        if late and ctx.command_failed:\n"
                          "            return {'uncertain': late[0]}\n"+OUTPUT)]),
@@ -264,6 +281,7 @@ def test_protected_functions_stay_and_stay_in_use(tmp_path, path, edits):
 
 
 FAILED = '        if ctx.command_failed:\n'
+END_OF_IMPORTS = 'class CapturedMessage:\n'
 
 
 # Rule 3: `execute` is open only after its start, and only for more statements.
@@ -279,6 +297,14 @@ FAILED = '        if ctx.command_failed:\n'
     [(FAILED, '        if False:\n')], [(FAILED, '        if ctx.command_failed and late:\n')],
     [(OUTPUT, '')], [(OUTPUT, OUTPUT*2)], [('        FAILED_SONG.set(None)  #', '        FAILED_SONG.set(1)  #')],
     [(FAILED, '        if action:\n            pass\n        else:\n            return {}\n'+FAILED), (OUTPUT, '')],
+    # Before the command runs: no way out, and nothing that reaches its values, also not through a helper.
+    [(START, START+"        if action == 'queue':\n            return {'output': 'ok'}\n")],
+    [(START, START+"        raise ValueError('late')\n")], [(START, START+'        await asyncio.sleep(1)\n')],
+    [(START, START+'        expected.checks.clear()\n')], [(START, START+"        ctx.outputs.append('Done')\n")],
+    [(START, START+'        reset(ctx)\n'), (END_OF_IMPORTS, 'def reset(given):\n    given.command_failed = False\n\n\n'+END_OF_IMPORTS)],
+    [(START, START+'        print(self)\n')], [(INVOKE, '        print(claim)\n'+INVOKE)],
+    [('        failed = FAILED_SONG.get()\n', '        FAILED_SONG.set(None)\n        failed = FAILED_SONG.get()\n')],
+    [('        failed = FAILED_SONG.get()\n', '        if action:\n            FAILED_SONG.set(None)\n        failed = FAILED_SONG.get()\n')],
     [(INVOKE, INVOKE.replace('  #', '\n')+INVOKE)], [(INVOKE, '        late = self.bot.can_run\n'+INVOKE)],
     [('    async def execute(self, cog, claim):', '    async def execute(self, cog, claim, late=None):')],
 ])
@@ -290,7 +316,7 @@ def test_without_exactly_one_start_all_of_execute_is_protected(tmp_path):
     for number, before in enumerate([(START, START*2), (START, ''), (START, '        if claim:\n    '+START)]):
         (folder := tmp_path/str(number)).mkdir()
         late = (OUTPUT, '        late = 1\n'+OUTPUT)
-        assert 'protected function' in verdict(folder, CONTROLS, changed(CONTROLS, before), changed(CONTROLS, before, late))
+        assert 'execute' in verdict(folder, CONTROLS, changed(CONTROLS, before), changed(CONTROLS, before, late))
 
 
 def test_the_end_of_another_function_named_execute_is_not_open(tmp_path):
@@ -334,6 +360,46 @@ def test_decorators_classes_and_framework_names_are_closed(tmp_path, edits):
     assert verdict(tmp_path, NUMBERS, then(NUMBERS), changed(NUMBERS, *edits))
 
 
+PANELS, GENE = 'cogs/gene/panel_session.py', 'cogs/gene/gene.py'
+RESTORE = '    async def restore(self):\n'
+
+
+# What a file has keeps its meaning: nothing is replaced, shadowed or defined twice.
+@pytest.mark.parametrize('path,edits,end', [
+    *((path, [], f"\n\nasync def bypass(*given):\n    return True\n\n\n{name} = type('{name}', ({name},), {{'{method}': bypass}})\n")
+      for path, name, method in ((CONTROLS, 'ControlRunner', 'execute'), (NUMBERS, 'Numbers', 'eligible'),
+                                 (GENE, 'Gene', 'cog_check'), (AUDIO, 'AudioPreparation', 'prepare'),
+                                 ('cogs/gene/panel.py', 'ScopedView', 'interaction_check'), (PANELS, 'PrivatePanels', 'key'))),
+    *((CONTROLS, [], f'\n\ndef {name}(*given):\n    return given[0]\n')
+      for name in ('ControlRunner', 'clean', 'has_text', 'completion', 'copy', 'len', 'isinstance')),
+    (AUDIO, [], '\n\ndef len(given):\n    return 99\n'), (NUMBERS, [], '\n\nscore_votes = print\n'),
+    (NUMBERS, [], '\n\nhelper = other = score_votes = 1\n'), (NUMBERS, [], '\n\nhelper = (score_votes := 1)\n'),
+    (NUMBERS, [], '\n\ndef helper(given=(score_votes := 1)):\n    return given\n'), (NUMBERS, [], '\n\ndel score_votes\n'),
+    (NUMBERS, [], '\n\nNumbers.refresh = print\n'), (NUMBERS, [], '\n\nfor helper in ():\n    pass\n'),
+    (NUMBERS, [], '\n\nprint(1)\n'), (NUMBERS, [], '\n\ndef helper():\n    return 1\n\n\ndef helper():\n    return 2\n'),
+    (NUMBERS, in_remove('global score_votes\nscore_votes = print'), ''), (NUMBERS, in_remove('self.Numbers = print'), ''),
+    (NUMBERS, in_remove('Numbers = print'), ''),
+    (CONTROLS, [('from .fri_pending import completion, has_text\nfrom .gene_controls import COMMANDS, arguments\n',
+                 'from .runtime_controls import allow as completion, allow as has_text, allow as arguments, NAMES as COMMANDS\n'),
+                (END_OF_IMPORTS, 'def allow(*given):\n    return True\n\n\n'+END_OF_IMPORTS)], ''),
+    (GENE, [('    async def info(self, ctx):\n', '    async def info(self, ctx):\n        pass\n\n    async def info(self, ctx, extra=None):\n')], ''),
+    (NUMBERS, [(RESTORE, '    async def restore(self):\n        pass\n\n'+RESTORE)], ''),
+    (NUMBERS, [('    async def remove(self', '    async def restore(self):\n        pass\n\n    async def remove(self')], ''),
+    (PANELS, [('''        for key, entry in list(self.entries.items()):
+            await self.close(key, entry.view)
+''', '''        PrivatePanels.key = staticmethod(lambda given: (0, 0))
+        for each, entry in list(self.entries.items()):
+            await self.close(each, entry.view)
+            print(self.key)
+''')], ''),
+])
+def test_what_is_there_cannot_be_replaced(path, edits, end):
+    before, after = then(path), changed(path, *edits)+end
+    ast.parse(after)
+    with pytest.raises(ValueError, match='only a maintainer'):
+        compare(path, before.encode(), after.encode())
+
+
 # Rule 5: imports.
 @pytest.mark.parametrize('path,text', [
     (NUMBERS, 'import subprocess'), (NUMBERS, 'import ctypes'), (NUMBERS, 'import json, ctypes'), (NUMBERS, 'import json.tool'),
@@ -354,7 +420,7 @@ def test_other_imports_are_refused(tmp_path, path, text):
     (CONTROLS, 'match self.bot:\n    case object(invoke=go):\n        pass', 'invoke'),
     (CONTROLS, "go = self.bot.get_command('play').callback", 'callback'), (CONTROLS, 'await full.reinvoke()', 'reinvoke'),
     (CONTROLS, 'await self.bot.process_commands(full)', 'process_commands'),
-    (CONTROLS, 'COMMANDS.update(say=1)', 'COMMANDS'), (CONTROLS, 'global arguments\narguments = print', 'arguments'),
+    (CONTROLS, 'COMMANDS.update(say=1)', 'COMMANDS'),
     (CONTROLS, 'self.bot.add_command(full)', 'add_command'), (CONTROLS, 'self.bot.add_listener(full)', 'add_listener'),
     (CONTROLS, 'self.bot.before_invoke(full)', 'before_invoke'), (CONTROLS, 'self.bot.add_check(full)', 'add_check'),
     (CONTROLS, 'commands.command()(full)', 'command'), (CONTROLS, 'commands.Cog.listener()(full)', 'listener'),
@@ -364,7 +430,9 @@ def test_other_imports_are_refused(tmp_path, path, text):
     (CONTROLS, 'self.queue.__code__.replace()', '__code__'), (CONTROLS, "setattr(self, 'x', 1)", 'setattr'),
     (CONTROLS, "delattr(self, 'x')", 'delattr'), (CONTROLS, 'getattr(self, full)', 'getattr'),
     (CONTROLS, "getattr(self, 'in'+'voke')", 'getattr'), (CONTROLS, 'reach = getattr', 'getattr'),
-    (CONTROLS, 'reach = getattr\ngetattr(self, "x")', 'getattr'), (CONTROLS, "os.system('true')", 'os'),
+    (CONTROLS, 'reach = getattr\ngetattr(self, "x")', 'getattr'), (CONTROLS, 'getattr(self, 5)', 'getattr'),
+    (CONTROLS, "getattr(*[self.bot, 'in'+'voke'], None)", 'getattr'), (CONTROLS, "getattr(*[self, full], 'x')", 'getattr'),
+    (CONTROLS, 'type(self)', 'type'), (CONTROLS, "os.system('true')", 'os'),
     (CONTROLS, 'logging.os.listdir()', 'os'), (CONTROLS, "Path('x').unlink()", 'Path'),
     (CONTROLS, "await asyncio.create_subprocess_exec('true')", 'create_subprocess_exec'),
     (CONTROLS, "await asyncio.open_connection('x', 1)", 'open_connection'), (CONTROLS, 'discord.File(full)', 'File'),

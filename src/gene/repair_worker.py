@@ -170,8 +170,8 @@ class RepairWork(Work):
     def instructions(self):
         return ('\nRestore only the independently verified existing behavior. The regression test '+self.test_path+
                 ' is frozen and must not be changed. Do not add features, commands, classes, decorators, permissions '
-                'or new source files. Only repair existing function bodies if the cause can be fixed there. If not, new '
-                'helpers, constants, parameters and harmless standard imports are allowed too, 150 changed lines at most. '
+                'or new source files. Only repair existing function bodies if the cause can be fixed there. If not, you '
+                'may add parameters, and helpers, constants and harmless standard imports under new names, 150 lines at most. '
                 'These functions are protected: '+', '.join(sorted(PROTECTED))+'. If the fault sits in one of them, '
                 'change nothing, do not work around it, and say that a maintainer has to fix it. '
                 'Only in ControlRunner.execute you may add statements after the one that posts /start, with new names. '

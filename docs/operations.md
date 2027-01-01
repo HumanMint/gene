@@ -777,13 +777,15 @@ For an attempt that started by itself, the worker first:
    that goes further is held to a wider rule (`src/gene/larger_repair.py`) instead of being thrown away at
    once: in the same files, up to 150 changed lines, it may add helper functions, constants, parameters and
    imports of harmless standard modules, and statements in `ControlRunner.execute` after the command has
-   started. Protected functions, classes and decorators stay as they are, and so do the name and parameters of
-   a decorated function, such as a command or listener; its body may change. The repair may not run commands,
-   open files or connections, or read the environment in more places than before. The rule counts such uses,
-   so it can miss one that is swapped for another of the same kind; the reviewing agent and the owner's yes
-   come after it. All other checks are the same. The finished repair is marked `owner_only`: only the owner
-   can say yes, and the installer refuses it. These structural checks supplement review; they do not prove
-   arbitrary Python is safe.
+   started. Everything else at the top of a file or class stays as it is and in order: imports, constants,
+   classes, decorators, protected functions, and the name and parameters of a decorated function, such as a
+   command or listener. Whatever is added needs a name the file does not use yet, so it replaces nothing.
+   Before the command runs, an addition to `execute` may not end it or touch its values. The repair may not
+   run commands, open files or connections, or read the environment in more places than before. The rule
+   counts such uses, so it can miss one that is swapped for another of the same kind; the reviewing agent and
+   the owner's yes come after it. All other checks are the same. The finished repair is marked `owner_only`:
+   only the owner can say yes, and the installer refuses it. These structural checks supplement review; they
+   do not prove arbitrary Python is safe.
 
 Then, for every job:
 

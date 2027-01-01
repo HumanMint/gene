@@ -103,6 +103,8 @@ def test_a_request_in_ones_own_words_is_carried_out():
 REPEAT_TEST = '''import asyncio
 from types import SimpleNamespace
 
+import pytest
+
 from gene.runtime_audio import AudioPreparation
 
 
@@ -110,7 +112,8 @@ def track(name):
     return SimpleNamespace(uri='https://www.youtube.com/watch?v=' + name * 11)
 
 
-def test_with_repeat_on_a_song_that_failed_does_not_come_back():
+@pytest.mark.parametrize('second', ['fails', 'plays'])
+def test_with_repeat_on_a_failed_song_is_gone_and_the_playing_one_stays_current(second):
     async def scenario():
         played, reports = [], []
 
@@ -135,13 +138,16 @@ def test_with_repeat_on_a_song_that_failed_does_not_come_back():
                 if self.current:
                     await node.no_stop_play(123, self.current)
 
-        async def report(release):  # As Red: it forgets the failed song, tells the channel, then skips.
-            player.current = None
+        async def report(release):  # As Red: it tells the channel, forgets the current song, then skips.
+            if second == 'fails':
+                player.current = None
             await release.wait()
+            if second == 'plays':  # Red was held up earlier, so by now the current song is the newer one.
+                player.current = None
             await player.skip()
 
         async def prepare(identifier):
-            if identifier[0] in 'ab':
+            if identifier[0] in ('ab' if second == 'fails' else 'a'):
                 raise TimeoutError
 
         adapter = AudioPreparation('http://gene-audio:2334', 'x' * 40, 123)
@@ -149,7 +155,7 @@ def test_with_repeat_on_a_song_that_failed_does_not_come_back():
         adapter.install(Node, Player)
         node, player = Node(), Player()
         player.queue = [track(name) for name in 'abc']
-        third = player.queue[2]
+        good = player.queue[2 if second == 'fails' else 1]
         await player.skip()
         await asyncio.sleep(0)
         await player.skip()  # A member skips on while the channel still hears about the first one.
@@ -157,7 +163,8 @@ def test_with_repeat_on_a_song_that_failed_does_not_come_back():
         for release, task in reports:
             release.set()
             await task
-        assert played == [third] and player.current is third and not player.queue
+        assert played == [good] and player.current is good and good not in player.queue
+        assert second == 'plays' or not player.queue
     asyncio.run(scenario())
 '''
 INTERRUPTED_TEST = '''import asyncio
@@ -178,10 +185,11 @@ class Stopped(BaseException):
 def test_a_highlight_from_just_before_a_restart_is_found_again(votes):
     async def scenario():
         cog, memory, message, post, source, target = environment()
-        posts, now = [], datetime.datetime.now(datetime.timezone.utc)
+        posts = []
 
         async def send(embed, **options):
-            post.embeds, post.created_at = [embed], now
+            post.embeds = [embed]
+            post.created_at = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(milliseconds=10)
             posts.append(post)
             raise Stopped
 
@@ -195,7 +203,7 @@ def test_a_highlight_from_just_before_a_restart_is_found_again(votes):
         with pytest.raises(Stopped):
             await cog.refresh(10, 30)
         posts.extend(SimpleNamespace(id=100 + n, author=SimpleNamespace(id=7), embeds=[], delete=AsyncMock(),
-                                     created_at=now + datetime.timedelta(seconds=n + 1)) for n in range(300))
+                                     created_at=post.created_at + datetime.timedelta(seconds=n + 1)) for n in range(300))
         message.reactions = [Reaction('👍', range(1, votes + 1))]
         target.send = AsyncMock(return_value=post)
         await cog.refresh(10, 30)

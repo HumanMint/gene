@@ -461,7 +461,14 @@ def test_another_environment_value_in_the_same_place_is_refused(tmp_path):
 def test_a_helper_cannot_take_the_place_of_an_imported_check(tmp_path):
     edits = [('import COMMANDS, arguments\n', 'import COMMANDS\n'),
              ('\n\nclass CapturedMessage:', '\n\ndef arguments(action, value):\n    return value\n\n\nclass CapturedMessage:')]
-    assert "'arguments'" in verdict(tmp_path, CONTROLS, then(CONTROLS), changed(CONTROLS, *edits))
+    reason = verdict(tmp_path, CONTROLS, then(CONTROLS), changed(CONTROLS, *edits))
+    # The first thing named is the import that lost the check: what follows a missing statement is listed with it.
+    assert "drop this: ['from .gene_controls import COMMANDS', " in reason and 'def arguments(action, value)' in reason
+    with pytest.raises(ValueError) as alone:  # With the import kept, the function that takes its name is the only reason.
+        compare(CONTROLS, then(CONTROLS).encode(), changed(CONTROLS, edits[1]).encode())
+    assert str(alone.value).endswith(f"drop this: {['def arguments(action, value):' + chr(10) + '    return value']}")
+    other = edits[1][0], edits[1][1].replace('arguments', 'helper')  # Under a new name, beside the import, it may stand.
+    compare(CONTROLS, then(CONTROLS).encode(), changed(CONTROLS, other).encode())
 
 
 def test_the_rule_keeps_to_the_places_and_the_functions_of_todays():

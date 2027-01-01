@@ -67,8 +67,11 @@ def intact(pull, sha):
 
 def agent_summary(result):
     output = result.get('structured_output')
-    return '' if result.get('is_error') else clean((json.dumps(output) if output is not None else
-                                                    result.get('result')) or '', 3000)
+    if result.get('is_error') or output is None:
+        return '' if result.get('is_error') else clean(result.get('result') or '', 3000)
+    # Each value by itself: to redact or cut the JSON text can break it, and a valid answer would be lost.
+    values = output.items() if isinstance(output, dict) else ()
+    return json.dumps({key: clean(value, 3000) if isinstance(value, str) else value for key, value in values})
 
 
 def agent_command(*, readonly=False, schema: dict | None = None, budget=CODING_BUDGET):

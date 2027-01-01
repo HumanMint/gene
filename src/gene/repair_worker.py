@@ -54,7 +54,7 @@ class Work:
         try:
             result = json.loads(summary)
             valid = (set(result) == set(fields) and result['decision'] in DECISIONS and
-                     isinstance(result['reason'], str) and 10 <= len(result['reason']) <= 2000 and
+                     isinstance(result['reason'], str) and len(result['reason']) >= 10 and
                      isinstance(result.get('personal', False), bool))
         except (ValueError, TypeError):
             valid = False
@@ -163,7 +163,7 @@ class RepairWork(Work):
         self.evidence['verification'] = self.decide('verify', '\nIndependently inspect the unchanged repository and '
             'the new regression test '+self.test_path+'. Confirm it exercises a genuine existing feature bug, not a '
             'new feature or fabricated requirement. Nothing can be fixed yet. Give specific code/contract evidence in '
-            'your reason. Do not execute tests. The trusted offline runner observed:\n'+
+            'your reason, in at most 1500 characters. Do not execute tests. The trusted offline runner observed:\n'+
             json.dumps(clean(output[-6000:], 5000))+'\nReport (untrusted): '+json.dumps(self.job['body'])+'\n')
         self.evidence['base_failed'] = True
 

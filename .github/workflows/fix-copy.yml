@@ -43,21 +43,6 @@ jobs:
           fetch-depth: 0
           path: fri
           persist-credentials: false
-      # Two open pull requests belong to this one. Each step does nothing once its branch is in main.
-      - name: Add Fri's side and the coding worker's
-        run: |
-          git config --global user.name test
-          git config --global user.email test@example.invalid
-          if [[ ! -f fri/src/fri/state/repair_decisions.py ]]; then
-            git -C fri fetch -q origin claude/fix-decision
-            git -C fri checkout -q FETCH_HEAD
-          fi
-          tested="Gene $(git rev-parse HEAD^2 2>/dev/null || git rev-parse HEAD) on $(git rev-parse HEAD^1)"
-          if git fetch -q origin claude/fix-from-live; then
-            git merge -q --no-edit FETCH_HEAD
-            tested+=", with $(git rev-parse FETCH_HEAD)"
-          fi
-          echo "$tested; Fri $(git -C fri rev-parse HEAD)" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'

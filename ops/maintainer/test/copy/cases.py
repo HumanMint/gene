@@ -251,13 +251,13 @@ def clean():
 
 
 def untouched(before, fix, state, words):
-    """Nothing happened to Gene, and the row and the log say why."""
+    """Nothing happened to Gene, coding stays on, and the row and the log say why."""
     said, row = log(), fix.look()['row']
     must(row['state'] == state, f'the row says {row["state"]}')
     must(words in (row['reason'] if state == 'refused' else said), f'not said: {words}')
     must(container() == before, 'Gene was restarted')
     must(not (ROOT/'releases'/fix.sha).exists(), "the fix's commands are there")
-    settled(fix.base, paused=fri('look')['settings']['paused'] == 'true')
+    settled(fix.base, paused=False)
 
 
 # The cases. Each is one line in the summary.
@@ -356,6 +356,19 @@ WAITING = [
     ('4', 'became a feature while the installer waits', lambda: while_waiting('feature', job='id'))]
 
 
+def watched(fix, switched, seconds):
+    """It may call the watching over only after the whole time, and the row says yes until then. The hold's own time
+    counts, so nothing the installer does afterwards can hide a watch that ended early."""
+    while not (HOLD/'held').exists():
+        must(active(), 'it ended without the end of the watching')
+        must(time.time() < switched+seconds+300, 'the watching never ended')
+        must(fix.look()['row']['state'] == 'yes', 'called live while it was watched')
+        time.sleep(2)
+    held('saved passed')
+    took = (HOLD/'held').stat().st_ctime-switched
+    must(took >= seconds, f'watched for {took:.0f} seconds, not {seconds}')
+
+
 def goes_live(real=False):
     """With `real`, nothing is shortened: the shipped timer starts it, and the ten minutes are ten minutes."""
     global since
@@ -369,12 +382,11 @@ def goes_live(real=False):
         start()
     held('mark gene_recorded')
     must(f'Fix {fix.id}: preparing' in log(), 'its log stays empty while it works')
+    switched = time.time()
+    go(then='saved passed')
+    watched(fix, switched, 600 if real else QUICK['watch'])
     go()
-    switched = time.monotonic()
-    while active():
-        state, seconds = fix.look()['row']['state'], time.monotonic()-switched
-        must(state == 'yes' or seconds >= (600 if real else QUICK['watch']), f'called live after {seconds:.0f} seconds')
-        time.sleep(5)
+    ended()
     if real:
         run('systemctl', 'stop', 'fix-installer.timer')
     went_live(fix)
@@ -397,13 +409,13 @@ def undone():
     folder = next((ROOT/'staging').glob(f'batch-{fixed}-*'))
     fri('coding', on=False)
     for phase in ('rollback-gene', 'resume-old'):
-        done = release(phase, fixed, BATCH_ATTEMPT=folder.name.split('-')[-1])
+        done = release(phase, fixed, INSTALLER, BATCH_ATTEMPT=folder.name.split('-')[-1])
         must(done.returncode == 0, f'{phase}: {done.stderr[-300:]}')
     settled(FIRST, paused=True)
 
 
-def release(phase, sha, **options):
-    return subprocess.run(['bash', ROOT/'source/ops/maintainer/batch-release.sh', phase, sha,
+def release(phase, sha, folder=ROOT/'source/ops/maintainer', **options):
+    return subprocess.run(['bash', folder/'batch-release.sh', phase, sha,
                            pin(FRI_ROOT/'release.env', 'FRI_RELEASE_SHA')], env=os.environ | options, capture_output=True, text=True)
 
 
@@ -443,7 +455,7 @@ def breaks_in_minute_five():
 
 
 def way_back_comes_first():
-    """Everything that holds a switch at once: none of it may hold a way back."""
+    """Everything that holds a switch at once: none of it may hold a way back, nor one that a fresh start has to finish."""
     fix = broken_later()
     at('watching')
     start()
@@ -458,8 +470,11 @@ def way_back_comes_first():
     machine('test-github', on=False)
     players(1, 1)
     fri('coding', on=False)
+    STATE.write_text(json.dumps(json.loads(STATE.read_text()) | {'switches': [time.time()]*2}))
     react()
-    go()
+    go(then='mark intent:rollback')
+    held('mark intent:rollback')
+    kill()
     ended()
     shutil.rmtree(foreign)
     settings(QUICK)
@@ -611,13 +626,16 @@ def killed_in_switch(points, down):
 
 
 def killed_on_the_way(points, down, back):
-    """One attempt, killed at each step of its closing or its way back. It still comes to the same end."""
+    """One attempt, killed at each step of its closing or its way back. It still comes to the same end. With `down` Fri is
+    gone after every kill until the installer has looked, and GitHub from the first kill until all is over."""
     fix = Fix()
     at('watching' if back else points[0])
     start()
     if back:
         held('watching')
         kill(then=points[0])
+        if down:
+            machine('test-github', on=False)
     for point, following in zip(points, [*points[1:], None]):
         def one():
             held(point)
@@ -626,7 +644,6 @@ def killed_on_the_way(points, down, back):
                 machine('test-github', on=False)
                 run('docker', 'stop', FRI)
                 time.sleep(15)  # The restarted installer finds both gone.
-                github_up()
                 fri_up()
             if following:
                 until = time.monotonic()+600
@@ -641,6 +658,7 @@ def killed_on_the_way(points, down, back):
                 (went_back if back else went_live)(fix)
         case('11', f'{"way back" if back else "closing"} killed at "{point}"'+', Fri and GitHub down'*down, one)
     clean()
+    github_up()
 
 
 def each(cases):

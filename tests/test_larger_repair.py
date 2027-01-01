@@ -208,7 +208,8 @@ def in_remove(text):
     (CONTROLS, [(QUEUE, '    def helper(self):\n        import lavalink\n        return lavalink\n\n'+QUEUE)]),
     (CONTROLS, [(OUTPUT, "        late = ctx.outputs[-1:]\n        if late and ctx.command_failed:\n"
                          "            return {'uncertain': late[0]}\n"+OUTPUT)]),
-    (CONTROLS, [(START, START+'        first, second = 1, 2\n')]),
+    (CONTROLS, [(START, START+'        OTHER_SONG.set(None)\n')]), (CONTROLS, [(OUTPUT, '        first, second = 1, 2\n'+OUTPUT)]),
+    (NUMBERS, at_module('def _helper():\n    return 1')), (NUMBERS, in_remove('self.tries = 1')),
 ])
 def test_a_repair_may_add_what_it_needs(tmp_path, path, edits):
     assert verdict(tmp_path, path, then(path), changed(path, *edits)) is None
@@ -305,6 +306,11 @@ END_OF_IMPORTS = 'class CapturedMessage:\n'
     [(START, START+"        raise ValueError('late')\n")], [(START, START+'        await asyncio.sleep(1)\n')],
     [(START, START+'        expected.checks.clear()\n')], [(START, START+"        ctx.outputs.append('Done')\n")],
     [(START, START+'        reset(ctx)\n'), (END_OF_IMPORTS, 'def reset(given):\n    given.command_failed = False\n\n\n'+END_OF_IMPORTS)],
+    *([(START, START+f'        {text}\n')] for text in (
+        'late = 1', 'yield', 'assert False', 'OTHER_SONG.set(0)', 'late = OTHER_SONG.set(None)', 'OTHER_SONG.get()',
+        'OTHER_SONG.set(None) or print()', 'FAILED_SONG.set(None)', 'ctx.set(None)', 'if True:\n            OTHER_SONG.set(None)')),
+    [(OUTPUT, '        yield\n'+OUTPUT)], [(OUTPUT, '        yield 1\n'+OUTPUT)],
+    [(START, START+'        _stop()\n'), (END_OF_IMPORTS, "def _stop():\n    raise ValueError('stop')\n\n\n"+END_OF_IMPORTS)],
     [(START, START+'        print(self)\n')], [(INVOKE, '        print(claim)\n'+INVOKE)],
     [('        failed = FAILED_SONG.get()\n', '        FAILED_SONG.set(None)\n        failed = FAILED_SONG.get()\n')],
     [('        failed = FAILED_SONG.get()\n', '        if action:\n            FAILED_SONG.set(None)\n        failed = FAILED_SONG.get()\n')],
@@ -330,7 +336,7 @@ def test_the_end_of_another_function_named_execute_is_not_open(tmp_path):
 def test_the_real_execute_still_has_its_one_start(tmp_path):
     source = (ROOT/OPEN_END[0]).read_text()
     assert source.count(START) == 1
-    assert verdict(tmp_path, CONTROLS, source, source.replace(START, START+'        entirely_new = 1\n')) is None
+    assert verdict(tmp_path, CONTROLS, source, source.replace(START, START+'        ENTIRELY_NEW.set(None)\n')) is None
 
 
 LISTENER = "        if self.eligible(payload.guild_id, payload.channel_id) and str(payload.emoji) in ('👍', '👎'):\n"
@@ -401,6 +407,45 @@ def test_what_is_there_cannot_be_replaced(path, edits, end):
     ast.parse(after)
     with pytest.raises(ValueError, match='only a maintainer'):
         compare(path, before.encode(), after.encode())
+
+
+PATCHED = '\n\ndef _patch():\n    {}\n\n\n_PATCHED = _patch()\n'
+
+
+# The examples of the second review: each patches something from outside, or adds a method the framework calls.
+@pytest.mark.parametrize('path,edits,end', [
+    *((path, [], PATCHED.format(text.replace('\n', '\n    '))) for path, text in (
+        (CONTROLS, 'ControlContext.command_failed = property(lambda a: False, lambda a, b: None)'),
+        (CONTROLS, 'ControlContext.send = print'), (CONTROLS, 'CapturedMessage.edit = print'),
+        (CONTROLS, 'c = ControlContext\nc.send = print'), (CONTROLS, 'del ControlContext.send'),
+        (CONTROLS, 'for ControlContext.send in (print,):\n    pass'),
+        (CONTROLS, 'import lavalink\nlavalink.get_player = print'),
+        (CONTROLS, 'from redbot.cogs.audio.audio_dataclasses import Query\nQuery.is_local = property(lambda a: False)'),
+        (CONTROLS, 'from redbot.cogs.audio.audio_dataclasses import Query\nQuery.process_input = print'),
+        (AUDIO, "AudioPreparation.url = property(lambda a: 'http:' + '/' + '/a', lambda a, b: None)"),
+        (GENE, "Gene.url = property(lambda a: 'http:' + '/' + '/a', lambda a, b: None)"),
+        (NUMBERS, 'return property(print)'))),
+    ('cogs/gene/panel.py', [('    async def on_submit(', '    async def _scheduled_task(self, interaction):\n'
+                             '        await self.on_submit(interaction)\n\n    async def on_submit(')], ''),
+    (GENE, [('    async def info(self, ctx):\n', '    async def info(self, ctx):\n        pass\n\n    async def _inject(self, bot):\n')], ''),
+    (NUMBERS, [(RESTORE, '    async def _inject(self, bot, override=False, guild=None, guilds=None):\n        return self\n\n'+RESTORE)], ''),
+])
+def test_nothing_is_patched_from_outside_or_through_the_framework(path, edits, end):
+    after = changed(path, *edits)+end
+    ast.parse(after)
+    with pytest.raises(ValueError, match='only a maintainer'):
+        compare(path, then(path).encode(), after.encode())
+
+
+def test_one_use_less_in_a_method_pays_for_one_elsewhere_and_not_for_two():
+    edit = "os.getenv('GENE_RELEASE_SHA', '')[:7] or 'development'", "'development'"
+    for uses, fits in (("os.listdir('.')", True), ("os.listdir('.'), os.getcwd()", False)):
+        after = (changed(GENE, edit)+f'\n\ndef _uses():\n    return {uses}\n').encode()
+        if fits:
+            compare(GENE, then(GENE).encode(), after)
+        else:
+            with pytest.raises(ValueError, match="'os'"):
+                compare(GENE, then(GENE).encode(), after)
 
 
 # Rule 5: imports.

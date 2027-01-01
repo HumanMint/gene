@@ -15,12 +15,11 @@ OPEN_END = ('src/gene/runtime_controls.py', 'ControlRunner', 'execute', '/start'
 RUN = ast.dump(ast.parse('await self.bot.invoke(ctx)').body[0])  # The line in that end which runs the command.
 MODULES = set('asyncio collections contextlib contextvars copy dataclasses datetime enum functools itertools json math '
               're time typing .runtime_audio .runtime_controls'.split())
-STOPS = (ast.Return, ast.Raise, ast.Await, ast.AsyncFor, ast.AsyncWith)
 HOOKS = ('on_', 'cog_', 'bot_', '__')  # The framework and Python call these by name.
 # Running commands and their checks; registering; Python's internals; files and processes; connections and secrets.
 SENSITIVE = re.compile(r'''(?xs)(re)?invoke | can_run | call_\w+_hooks | process_commands | get_context | callback | COMMANDS
     | (get|all|walk)_commands? | permissions_for | (hybrid_)?command | Command | (hybrid_g|G)roup | listener | register_\w+
-    | (add|remove|load)_(command|cog|listener|check|extension) | \w*(before|after)_invoke\w* | \* | type | eval | exec
+    | (add|remove|load)_(command|cog|listener|check|extension) | \w*(before|after)_invoke\w* | \* | type | property | eval | exec
     | [gs]etattr | delattr | globals | vars | locals | __(?!name__)\w+__ | open | os | sys | system | (create_)?subprocess\w*
     | Path | File | httpx? | aiohttp | AsyncClient | \w+_(connection|server) | token | Config | .*://.*''')
 
@@ -33,7 +32,7 @@ def words(node, *, bound=False):
 
 
 def entries(body, path, place=()):
-    """The statements of a module, its classes and the open end: where each stands, itself, and the part that stays."""
+    """The statements of a module, its classes and the open end: where each stands, itself without inner ones, what stays."""
     for node in body:
         fixed, inside = copy.copy(node), []
         if hasattr(node, 'decorator_list'):  # A function or a class.
@@ -43,7 +42,7 @@ def entries(body, path, place=()):
             elif node.name not in PROTECTED:
                 fixed.body, inside = [], node.body if isinstance(node, ast.ClassDef) else []
                 fixed.args = node.args if node.decorator_list and not isinstance(node, ast.ClassDef) else None
-        yield place, node, fixed
+        yield place, fixed if inside else node, fixed
         yield from entries(inside, path, (*place, getattr(node, 'name', None)))
 
 
@@ -55,6 +54,8 @@ def reach(rows, text, watched):
             kind, scope = type(node).__name__, (*place, getattr(row, 'name', None))
             found.update((kind, word) for word in words(node) if SENSITIVE.fullmatch(word))
             found.update((scope, kind, name) for name in words(node, bound=True) if name in watched or name.startswith(HOOKS))
+            if kind == 'Attribute' and not isinstance(node.ctx, ast.Load) and ast.unparse(node.value) != 'self':
+                found['a new value on', ast.unparse(node.value)] += 1
             if isinstance(getattr(node, 'ctx', None), ast.Load):  # Counted down: to drop such a use is growth.
                 found.subtract((scope, 'use of', word) for word in words(node) if word in PROTECTED)
             elif kind == 'Call' and isinstance(node.func, ast.Name) and node.func.id == 'getattr':
@@ -75,25 +76,24 @@ def compare(path, before, after):
     rest, end, ran = [(place, ast.dump(fixed)) for place, _, fixed in old], OPEN_END[1:3], False
     tail = [text for place, text in rest if place == end]
     known = {word for _, row, _ in old for node in ast.walk(row) for word in words(node)}
-    values = {name for place, row, fixed in old if (*place, getattr(row, 'name', None))[:2] == end
-              for node in ast.walk(fixed) for name in words(node, bound=True)}
+    used = {word for place, row, _ in old if (*place, getattr(row, 'name', None))[:2] == end
+            for node in ast.walk(row) for word in words(node)}
     watched = PROTECTED | {getattr(row, 'name', None) for place, row, _ in old if not place}
     wrong = [key[-1] for key in reach(new, after, watched)-reach(old, before, watched)]
     for place, row, fixed in new:
         if rest and rest[0] == (place, ast.dump(fixed)):
-            ran = ran or rest[0] == (end, RUN)
-            rest.pop(0)
+            ran |= rest.pop(0) == (end, RUN)
             continue
         parts = list(ast.walk(fixed))
         names = {name for part in parts for name in words(part, bound=True)}
-        if place == end:
-            fits = not any(
-                hasattr(part, 'decorator_list') or ast.dump(part) in tail or
-                isinstance(part, (ast.Attribute, ast.Subscript)) and not isinstance(part.ctx, ast.Load) or
-                # Before the command runs, an addition also stops nothing and leaves the values of `execute` alone.
-                not ran and (isinstance(part, STOPS) or isinstance(part, ast.Name) and part.id in values) for part in parts)
-        elif hasattr(fixed, 'decorator_list'):
-            fits = not fixed.decorator_list and not isinstance(fixed, ast.ClassDef)
+        if place == end and not ran:  # Before the command runs, only a context variable new to `execute` is reset.
+            fits = (reset := re.fullmatch(r'([A-Z_]+)\.set\(None\)', ast.unparse(row))) and reset[1] not in used
+        elif place == end:
+            fits = not any(isinstance(part, (ast.Attribute, ast.Subscript)) and not isinstance(part.ctx, ast.Load) or
+                           isinstance(part, (ast.Yield, ast.YieldFrom)) or hasattr(part, 'decorator_list') or
+                           ast.dump(part) in tail for part in parts)
+        elif hasattr(fixed, 'decorator_list'):  # A method with a leading underscore may be one the framework calls.
+            fits = not (fixed.decorator_list or isinstance(fixed, ast.ClassDef) or place and fixed.name.startswith('_'))
         else:
             fits = not place and (isinstance(fixed, (ast.Import, ast.ImportFrom)) or isinstance(fixed, ast.Assign) and
                                   all(isinstance(target, ast.Name) for target in fixed.targets))

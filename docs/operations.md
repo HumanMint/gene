@@ -822,8 +822,9 @@ systemctl daemon-reload
 
 Write its settings file (below), then `systemctl enable --now fix-installer.timer`. From its first run on, Fri
 decides about a finished repair before the owner is asked. It uses only these copies, so no fix can change what
-checks it, and no release updates them: repeat the steps after a release that changes one of these files, while
-`systemctl is-active fix-installer.service` says `inactive`.
+checks it, and no release updates them: repeat the steps after a release that changes one of these files. First run
+`systemctl stop fix-installer.timer` and wait until `systemctl is-active fix-installer.service` says `inactive`, so no
+run starts with half of the new files; afterwards `systemctl start fix-installer.timer`.
 
 **Settings:** `/opt/gene-installer/settings.json`, root only (0600). `backup_units` must name the services of the
 host's backup, for example `{"backup_units": ["my-backup.service"]}`: with none, or one that systemd doesn't know,
@@ -842,11 +843,14 @@ the folder `staging/batch-<fix>-<fri>-<number>` keeps the journal. Its own recor
 
 **Undo a fix that stayed live**, as long as no later release followed it:
 
-1. Turn coding off, so nothing starts in between, and wait until the service is `inactive`.
-2. Take the full commits and the number from the folder's name. Run `BATCH_ATTEMPT=<number> batch-release.sh
-   rollback-gene <fix> <fri>`, then the same with `resume-old`.
-3. Close the fix's pull request, so it doesn't come back with the next release. Fri still calls the fix live; tell
-   the owner that it isn't.
+1. Turn coding off, so nothing starts in between. Run `systemctl stop fix-installer.timer` and wait until
+   `systemctl is-active fix-installer.service` says `inactive`.
+2. Take the full commits and the number from the folder's name. Run
+   `BATCH_ATTEMPT=<number> bash /opt/gene-installer/batch-release.sh rollback-gene <fix> <fri>`, then the same with
+   `resume-old`.
+3. Close the fix's pull request, or revert it on `main` if it is already merged. Otherwise the fix comes back with
+   the next release. Fri still calls the fix live; tell the owner that it isn't.
+4. Run `systemctl start fix-installer.timer`.
 
 After a later release, undo it like any other change, with a new release.
 

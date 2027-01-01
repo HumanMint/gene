@@ -3,6 +3,8 @@
 Standard library only: the scripted agent imports this file inside the worker's container too.
 A case's `hidden` test is never shown to an agent. It decides whether a finished change is right."""
 
+from larger_cases import LARGER
+
 STATUS_TEST = '''import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -167,4 +169,5 @@ CASES = {
         code=[[('src/gene/runtime_controls.py', "        if full:\n", "        if player.current:\n            "
                 "seconds = player.current.length // 1000\n            text += f' ({seconds // 60}:{seconds % 60:02})'\n"
                 "        if full:\n"), ('tests/features/test_song_length.py', '', LENGTH_TEST)]]),
+    **LARGER,
 }

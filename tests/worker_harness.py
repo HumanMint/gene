@@ -29,24 +29,23 @@ def git(root, *arguments):
                 *arguments], cwd=root, check=True, capture_output=True, text=True).stdout.strip()
 
 
-def repository(folder, plant=None, extra=None):
-    """A bare repository with Gene as of BASE, and one planted fault."""
+def repository(folder, plant=None, extra=None, base=BASE):
+    """A bare repository with Gene as of `base`, and one planted fault: an edit, or a list of them."""
     source = folder/'source'
     source.mkdir()
-    archive = run(['git', 'archive', BASE, 'cogs', 'src', 'tests/features', 'tests/__init__.py', 'tests/conftest.py',
+    archive = run(['git', 'archive', base, 'cogs', 'src', 'tests/features', 'tests/__init__.py', 'tests/conftest.py',
                    'tests/controller.py', 'pyproject.toml', 'uv.lock', '.gitignore'], cwd=ROOT, capture_output=True)
     if archive.returncode and not os.environ.get('CI'):  # The hosted checks fetch it, so there it must run.
-        pytest.skip(f'{BASE} is not in this checkout')
+        pytest.skip(f'{base} is not in this checkout')
     with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
         tar.extractall(source, filter='data')
     for name, text in {'ops/Dockerfile': 'FROM scratch\n', 'AGENTS.md': '# Rules\n', **(extra or {})}.items():
         (source/name).parent.mkdir(exist_ok=True)
         (source/name).write_text(text)
     git(source, 'init', '-q')
-    if plant:
-        path, good, bad = plant
+    for path, good, bad in [plant] if isinstance(plant, tuple) else plant or []:
         text = (source/path).read_text()
-        assert text.count(good) == 1, plant
+        assert text.count(good) == 1, (path, good)
         (source/path).write_text(text.replace(good, bad))
     git(source, 'add', '-A')
     git(source, 'commit', '-q', '-m', 'Gene')
@@ -183,7 +182,7 @@ def make_worker(folder, monkeypatch, name, *, docker=None, extra=None):
     """A worker for one frozen case; docker=None runs the containers' commands locally."""
     from gene import policy
     from gene import worker as module
-    bare, live = repository(folder, CASES[name]['plant'], extra)
+    bare, live = repository(folder, CASES[name]['plant'], extra, CASES[name].get('base', BASE))
 
     def wrapped(root, *arguments, **options):  # The worker's own git refuses local repositories.
         if arguments[0] in ('clone', 'fetch', 'push'):

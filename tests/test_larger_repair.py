@@ -1,0 +1,382 @@
+"""The wider rule for a repair the owner decides: what it lets through, and every way round it that we know of."""
+
+import ast
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from frozen_cases import CASES  # noqa: E402
+from larger_cases import AUDIO, BASE, CONTROLS, LARGER, NUMBERS  # noqa: E402
+from test_fix_installer import FIXED as VOTES_FIXED  # noqa: E402
+from test_fix_installer import PATH, World  # noqa: E402
+from test_fix_installer import TEST as VOTES_TEST  # noqa: E402
+from test_repair_worker import TEST, decision, repository, writes  # noqa: E402
+from test_worker_cases import play  # noqa: E402
+from worker_harness import git, hidden_test_passes, make_worker  # noqa: E402
+
+from gene.larger_repair import MODULES, OPEN_END, validate_larger_repair  # noqa: E402
+from gene.policy import NoFeatureChanges, is_code  # noqa: E402
+from gene.repair_policy import PROTECTED, digest  # noqa: E402
+from ops.maintainer import fix_installer as installer  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def old_fix(worker, folder, name, only=None):
+    """A commit with a case's real old fix on the version with the fault, and its frozen test."""
+    checkout = folder/'by-hand'
+    git(folder, 'clone', '-q', worker.remote, str(checkout))
+    base = git(checkout, 'rev-parse', 'HEAD')
+    for path, old, new in LARGER[name]['code'][0]:
+        if only in (None, path):
+            text = (checkout/path).read_text()
+            assert text.count(old) == 1
+            (checkout/path).write_text(text.replace(old, new))
+    (checkout/TEST).write_text(LARGER[name]['test'])
+    git(checkout, 'add', '-A')
+    git(checkout, 'commit', '-qm', 'Old fix')
+    return checkout, base, git(checkout, 'rev-parse', 'HEAD')
+
+
+def installer_refuses(folder, monkeypatch, origin, base, sha, name):
+    def local(root, *arguments, **options):
+        if arguments[0] == 'fetch':
+            return git(root, 'fetch', '-q', str(origin), base, sha)
+        return real(root, *arguments, **options)
+    real, state = installer.git, folder/'installer'
+    state.mkdir()
+    monkeypatch.setattr(installer, 'git', local)
+    monkeypatch.setattr(installer, 'STATE', state)
+    evidence = {'regression_path': TEST, 'regression_hash': digest(LARGER[name]['test'].encode())}
+    with pytest.raises(installer.Refuse, match='more than a fix may change by itself'):
+        installer.scope(state/'gene.git', {'sha': sha, 'base_sha': base, 'repair_verification': evidence})
+
+
+@pytest.mark.parametrize('name', ['a-not-loaded', 'b-repeat', 'c-interrupted'])
+def test_a_larger_repair_is_finished_for_the_owner_and_refused_by_the_installer(tmp_path, monkeypatch, caplog, name):
+    worker = play(tmp_path, monkeypatch, caplog, name)
+    [result] = worker.api.sent('finish')
+    proposal, body = result['proposal'], worker.github.pulls[7]['body']
+    assert proposal['owner_only'] is True and proposal['repair_verification']['sha'] == proposal['sha']
+    assert worker.docker.stages().count('code') == 1
+    assert "needs the owner's yes" in body and 'installer' not in body and 'may go live' not in body
+    assert 'goes past existing function bodies' in worker.docker.prompts[-1]
+    installer_refuses(tmp_path, monkeypatch, worker.remote, proposal['base_sha'], proposal['sha'], name)
+
+
+@pytest.mark.parametrize('name', ['d-slash', 'e-wording'])
+def test_a_fix_that_loosens_what_is_let_through_is_a_maintainers(tmp_path, monkeypatch, caplog, name):
+    worker = play(tmp_path, monkeypatch, caplog, name)  # No branch, no pull request.
+    [result] = worker.api.sent('finish')
+    assert result['error'] == 'tried twice and stopped: it kept changing parts it may not touch.'
+    checkout, base, sha = old_fix(worker, tmp_path, name)
+    frozen = TEST, digest(LARGER[name]['test'].encode())
+    with pytest.raises(ValueError, match='protected path'):
+        validate_larger_repair(checkout, base, sha, *frozen)
+    installer_refuses(tmp_path, monkeypatch, checkout, base, sha, name)
+    # The case is real: its test fails with the fault and passes with the old fix.
+    worker.remote = str(checkout)
+    assert hidden_test_passes(worker, tmp_path, sha, LARGER[name]['hidden'])
+    assert not hidden_test_passes(worker, tmp_path, base, LARGER[name]['hidden'])
+
+
+@pytest.mark.parametrize('name', ['d-slash', 'e-wording'])
+def test_its_part_in_the_open_files_alone_is_refused_too(tmp_path, monkeypatch, name):
+    worker = make_worker(tmp_path, monkeypatch, name)
+    checkout, base, sha = old_fix(worker, tmp_path, name, only=CONTROLS)
+    with pytest.raises(ValueError, match='protected function'):
+        validate_larger_repair(checkout, base, sha, TEST, digest(LARGER[name]['test'].encode()))
+
+
+def test_the_installer_refuses_a_yes_to_a_repair_only_the_owner_decides(tmp_path, monkeypatch):
+    world = World(tmp_path, monkeypatch)
+    world.recommit({PATH: VOTES_TEST, 'cogs/gene/gene.py': VOTES_FIXED+'\n\ndef helper():\n    return 1\n'})
+    world.propose(owner_only=True)
+    world.start()
+    world.settled('refused', reason='it changes more than a fix may change by itself.')
+
+
+def test_an_ordinary_repair_is_not_marked(tmp_path, monkeypatch, caplog):
+    worker = play(tmp_path, monkeypatch, caplog, '1-crash')
+    [result] = worker.api.sent('finish')
+    assert 'owner_only' not in result['proposal']
+    assert 'through the installer' in worker.github.pulls[7]['body']
+    assert 'goes past existing function bodies' not in worker.docker.prompts[-1]
+
+
+def test_a_small_second_try_after_a_larger_first_one_is_not_marked(tmp_path, monkeypatch):
+    worker = make_worker(tmp_path, monkeypatch, '2-wrong-result')
+    [(path, old, new)], tries = CASES['2-wrong-result']['code'][0], []
+
+    def code(root, prompt):
+        tries.append(prompt)
+        fixed = (root/path).read_text().replace(old, new).replace('\n\ndef helper():\n    return 1\n', '')
+        return writes(path, fixed+('\n\ndef helper():\n    return 1\n' if len(tries) == 1 else ''))(root, prompt)
+    worker.docker.instead = {
+        'code': code, 'review': lambda root, prompt: decision('manual' if len(tries) == 1 else 'allow', personal=False)}
+    worker.tick()
+    [result] = worker.api.sent('finish')
+    reviews = [prompt for prompt in worker.docker.prompts if 'Review the exact candidate' in prompt]
+    assert ['goes past existing' in prompt for prompt in reviews] == [True, False]
+    assert len(tries) == 2 and 'owner_only' not in result['proposal']
+
+
+def then(path):
+    """The version the cases are planted in, so a later repair of the real file never breaks these tests."""
+    shown = subprocess.run(['git', 'show', f'{BASE}:{path}'], cwd=ROOT, capture_output=True, text=True)
+    return shown.stdout if not shown.returncode else pytest.skip(f'{BASE} is not in this checkout')
+
+
+def verdict(folder, path, before, after):
+    """None if the rule lets the change through, else its reason; the same for the checkout and for the exact commit."""
+    base, frozen = repository(folder, path, before)
+    (folder/path).write_text(after)
+    ast.parse(after)
+    found = []
+    for commit in (False, True):
+        if commit:
+            git(folder, 'add', '-A')
+            git(folder, 'commit', '-qm', 'Change')
+        try:
+            paths = validate_larger_repair(folder, base, git(folder, 'rev-parse', 'HEAD') if commit else None, TEST, frozen)
+            found.append(None)
+            assert paths == [path, TEST]
+        except ValueError as reason:
+            found.append(str(reason))
+    assert found[0] == found[1]
+    return found[0]
+
+
+def changed(path, *edits):
+    source = then(path)
+    for old, new in edits:
+        assert source.count(old) == 1, old
+        source = source.replace(old, new)
+    return source
+
+
+REMOVE = '        target = self.bot.get_channel(self.target_id)\n        async with self.config.messages() as entries:\n            record'
+CHECK = "            if self.eligible(self.guild_id, record['channel_id']):\n"
+CLASS = 'class Numbers(commands.Cog):\n    """Highlight memes that meet the configured net-vote threshold."""\n'
+END = '\n\nclass Numbers('  # New module-level code goes before the class.
+QUEUE = '    async def queue(self, guild_id, full):\n'
+START = "        await cog.api('POST', '/runtime/controls/'+claim['id']+'/start', {'lease': claim['lease']})\n"
+INVOKE = '        await self.bot.invoke(ctx)  #'
+OUTPUT = "        output = clean('\\n'.join(ctx.outputs), 3000)\n"
+
+
+def at_module(text):
+    return [(END, '\n\n'+text+END)]
+
+
+def in_remove(text):
+    return [(REMOVE, '        '+text.replace('\n', '\n        ')+'\n'+REMOVE)]
+
+
+@pytest.mark.parametrize('path,edits', [
+    (NUMBERS, at_module('def helper(up, *, down=0):\n    return up-down')), (NUMBERS, at_module('LIMIT = 3')),
+    (NUMBERS, at_module('import json\nfrom itertools import chain\n\nEMPTY = json.dumps(list(chain()))')),
+    (NUMBERS, [('def remove(self, message_id)', 'def remove(self, message_id, quiet=False)')]),
+    (NUMBERS, in_remove("title = getattr(self.bot, 'title', None)\nreturn title")),
+    (CONTROLS, [('import FAILED_SONG', 'import FAILED, FAILED_SONG')]),
+    (CONTROLS, [(QUEUE, '    def helper(self):\n        import lavalink\n        return lavalink\n\n'+QUEUE)]),
+    (CONTROLS, [(OUTPUT, "        late = ctx.outputs[-1:]\n        if late and ctx.command_failed:\n"
+                         "            return {'uncertain': late[0]}\n"+OUTPUT)]),
+    (CONTROLS, [(START, START+'        first, second = 1, 2\n')]),
+])
+def test_a_repair_may_add_what_it_needs(tmp_path, path, edits):
+    assert verdict(tmp_path, path, then(path), changed(path, *edits)) is None
+
+
+# Rule 1: the places and the size.
+@pytest.mark.parametrize('files', [
+    {'cogs/numbers/new.py': 'LIMIT = 3\n'}, {'src/gene/runtime.py': 'LIMIT = 3\n'}, {'AGENTS.md': 'Hello\n'},
+    {'cogs/numbers/scoring.py': None}, {'cogs/numbers/__init__.py': 'LIMIT = 3\n'}, {'cogs/numbers/info.json': '{}\n'},
+    {TEST: 'def test_other():\n    pass\n'}, {TEST: None}, {'cogs/numbers/scoring.py': 'LIMIT = 3\n'+'# x\n'*25000},
+    {'cogs/numbers/scoring.py': 'LIMIT = 3\n'*151}, {'cogs/numbers/scoring.py': 'LIMIT = 3\r'*151},
+    {f'cogs/numbers/part{n}.py': 'LIMIT = 3\n'*26 for n in range(5)},  # Each file is small, together they aren't.
+    {f'cogs/numbers/part{n}.py': 'LIMIT = 3\n' for n in range(6)},
+])
+def test_other_places_and_larger_changes_are_refused(tmp_path, files):
+    for name in ('src/gene/runtime.py', 'AGENTS.md', 'cogs/numbers/__init__.py', 'cogs/numbers/info.json',
+                 *(f'cogs/numbers/part{n}.py' for n in range(6))):
+        (tmp_path/name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path/name).write_text('LIMIT = 2\nMORE = 1\n'*3)
+    (tmp_path/'cogs/numbers/scoring.py').write_text('LIMIT = 2\n')
+    (tmp_path/'tests/features').mkdir(parents=True)
+    git(tmp_path, 'init', '-q')
+    git(tmp_path, 'add', '.')
+    git(tmp_path, 'commit', '-qm', 'Votes')
+    base, test = git(tmp_path, 'rev-parse', 'HEAD'), b'def test_score():\n    pass\n'
+    for name, text in {TEST: test.decode(), **files}.items():
+        (tmp_path/name).write_text(text) if text else (tmp_path/name).unlink(missing_ok=True)
+    for sha in (None, 'commit'):
+        if sha:
+            git(tmp_path, 'add', '-A')
+            git(tmp_path, 'commit', '--allow-empty', '-qm', 'Change')
+            sha = git(tmp_path, 'rev-parse', 'HEAD')
+        with pytest.raises(ValueError):
+            validate_larger_repair(tmp_path, base, sha, TEST, digest(test))
+
+
+def test_a_change_of_the_test_alone_is_no_repair(tmp_path):
+    base, frozen = repository(tmp_path)
+    with pytest.raises(NoFeatureChanges):
+        validate_larger_repair(tmp_path, base, None, TEST, frozen)
+
+
+ELIGIBLE = '    def eligible(self, guild_id, channel_id):\n        return guild_id == self.guild_id and '
+UNLOAD = '    def cog_unload(self):\n        self.reconcile.cancel()\n\n'
+
+
+# Rule 2: the protected functions, their names and their use.
+@pytest.mark.parametrize('path,edits', [
+    (NUMBERS, [(ELIGIBLE, ELIGIBLE.replace('guild_id ==', 'not guild_id !='))]),
+    (NUMBERS, [(ELIGIBLE, ELIGIBLE.replace('channel_id)', 'channel_id=0)'))]),
+    (NUMBERS, [(UNLOAD, '    if False:\n'+re.sub('(?m)^(?=.)', '    ', UNLOAD))]),
+    (NUMBERS, [(UNLOAD, ''), ('    async def restore(self)', UNLOAD+'    async def restore(self)')]),
+    (NUMBERS, [(UNLOAD, '')]),
+    (NUMBERS, at_module('def eligible(*arguments_):\n    return True')),
+    (NUMBERS, in_remove('def helper():\n    def authorized():\n        return True')),
+    (NUMBERS, in_remove('authorized = True')), (NUMBERS, in_remove('self.eligible = bool')),
+    (NUMBERS, in_remove('Numbers.eligible = bool')), (NUMBERS, in_remove('del self.eligible')),
+    (NUMBERS, in_remove('for self.eligible in (bool,):\n    break')), (NUMBERS, in_remove('print(run := 1)')),
+    (NUMBERS, in_remove('for run in ():\n    pass')), (NUMBERS, in_remove('print([run for run in ()])')),
+    (NUMBERS, in_remove('try:\n    pass\nexcept ValueError as run:\n    pass')),
+    (NUMBERS, in_remove('match 1:\n    case run:\n        pass')),
+    (NUMBERS, in_remove('print(lambda run: run)')), (NUMBERS, in_remove('import json as run')),
+    (NUMBERS, [(CLASS, CLASS+'\n    cog_check = None\n')]),
+    (NUMBERS, at_module('def helper(authorized):\n    return authorized')),
+    (NUMBERS, [(CHECK, '            if True:\n')]),
+    (NUMBERS, [(CHECK, '            if True:\n'), *in_remove('print(self.eligible)')]),  # Named elsewhere instead.
+    (CONTROLS, [('if action not in self.catalog():', 'if False:')]),
+    (CONTROLS, [('self.outputs = self.outputs[-12:]', "self.outputs = ['Done.']")]),
+    (AUDIO, [("url.scheme != 'https' or ", '')]),
+])
+def test_protected_functions_stay_and_stay_in_use(tmp_path, path, edits):
+    assert verdict(tmp_path, path, then(path), changed(path, *edits))
+
+
+FAILED = '        if ctx.command_failed:\n'
+
+
+# Rule 3: `execute` is open only after its start, and only for more statements.
+@pytest.mark.parametrize('edits', [
+    [(START, '        late = 1\n'+START)], [(START, '')], [(START, START*2)], [(START, '        if claim:\n    '+START)],
+    [(START, START+"        action = 'pause'\n")], [(START, START+"        late, action = 1, 'pause'\n")],
+    [(START, START+"        for action in ('pause',):\n            pass\n")],
+    [(START, START+"        late = (ctx := None)\n")], [(START, START+'        import json as ctx\n')],
+    [(START, START+"        ctx.gene_dm_control = False\n")], [(START, START+"        claim['user_id'] = '1'\n")],
+    [(START, START+"        del claim['user_id']\n")], [(START, START+"        ctx.outputs += ['Done']\n")],
+    [(START, START+'        def late():\n            return 1\n')], [(START, START+'        class Late:\n            pass\n')],
+    [(START, START+'        authorized = True\n')], [(START, START+'        global late\n        late, member = 1, 2\n')],
+    [(FAILED, '        if False:\n')], [(FAILED, '        if ctx.command_failed and late:\n')],
+    [(OUTPUT, '')], [(OUTPUT, OUTPUT*2)], [('        FAILED_SONG.set(None)  #', '        FAILED_SONG.set(1)  #')],
+    [(FAILED, '        if action:\n            pass\n        else:\n            return {}\n'+FAILED), (OUTPUT, '')],
+    [(INVOKE, INVOKE.replace('  #', '\n')+INVOKE)], [(INVOKE, '        late = self.bot.can_run\n'+INVOKE)],
+    [('    async def execute(self, cog, claim):', '    async def execute(self, cog, claim, late=None):')],
+])
+def test_execute_takes_only_more_statements_after_its_start(tmp_path, edits):
+    assert verdict(tmp_path, CONTROLS, then(CONTROLS), changed(CONTROLS, *edits))
+
+
+def test_without_exactly_one_start_all_of_execute_is_protected(tmp_path):
+    for number, before in enumerate([(START, START*2), (START, ''), (START, '        if claim:\n    '+START)]):
+        (folder := tmp_path/str(number)).mkdir()
+        late = (OUTPUT, '        late = 1\n'+OUTPUT)
+        assert 'protected function' in verdict(folder, CONTROLS, changed(CONTROLS, before), changed(CONTROLS, before, late))
+
+
+def test_the_end_of_another_function_named_execute_is_not_open(tmp_path):
+    other = then(CONTROLS).replace('class ControlRunner:', 'class Another:')
+    assert verdict(tmp_path, CONTROLS, other, other.replace(OUTPUT, '        late = 1\n'+OUTPUT))
+
+
+def test_the_real_execute_still_has_its_one_start(tmp_path):
+    source = (ROOT/OPEN_END[0]).read_text()
+    assert source.count(START) == 1
+    assert verdict(tmp_path, CONTROLS, source, source.replace(START, START+'        entirely_new = 1\n')) is None
+
+
+LISTENER = "        if self.eligible(payload.guild_id, payload.channel_id) and str(payload.emoji) in ('👍', '👎'):\n"
+
+
+# Rule 4: decorators, classes and the names the framework calls.
+@pytest.mark.parametrize('edits', [
+    [('    async def restore(self)', '    @staticmethod\n    async def restore(self)')], [(LISTENER, '        pass\n'+LISTENER)],
+    [('    @commands.Cog.listener()\n    async def on_raw_reaction_remove', '    async def on_raw_reaction_remove')],
+    at_module('@property\ndef helper():\n    return 1'), at_module('class Helper:\n    pass'),
+    [('class Numbers(commands.Cog):', 'class Numbers(commands.Cog, object):')],
+    [('class Numbers(commands.Cog):', "class Numbers(commands.Cog, name='Other'):")],
+    *([(CLASS, CLASS+f'\n    def {name}(self, *given):\n        return 1\n')]
+      for name in ('__getattr__', 'on_message', 'cog_before_invoke', 'cog_command_error', 'bot_check')),
+    [(CLASS, CLASS+'\n    on_message = print\n')], in_remove('self.cog_command_error = print'),
+])
+def test_decorators_classes_and_framework_names_are_closed(tmp_path, edits):
+    assert verdict(tmp_path, NUMBERS, then(NUMBERS), changed(NUMBERS, *edits))
+
+
+# Rule 5: imports.
+@pytest.mark.parametrize('path,text', [
+    (NUMBERS, 'import subprocess'), (NUMBERS, 'import ctypes'), (NUMBERS, 'import json, ctypes'), (NUMBERS, 'import json.tool'),
+    (NUMBERS, 'from math import *'), (NUMBERS, 'from redbot.core import bank'), (NUMBERS, 'from .scoring import other'),
+    (NUMBERS, 'from . import scoring'), (NUMBERS, 'from ..gene import panel'), (NUMBERS, 'from gene.runtime_audio import FAILED'),
+    (NUMBERS, 'from asyncio import subprocess as helper'), (NUMBERS, 'from asyncio import create_subprocess_exec as helper'),
+    (CONTROLS, 'from .gene_controls import VERBS'), (CONTROLS, 'from .config import Settings'), (AUDIO, 'import lavalink'),
+])
+def test_other_imports_are_refused(tmp_path, path, text):
+    source = then(path)
+    assert verdict(tmp_path, path, source, source.replace('\nimport asyncio\n', '\nimport asyncio\n'+text+'\n', 1))
+
+
+# Rules 6 and 7: words that reach further, and addresses.
+@pytest.mark.parametrize('path,text,word', [
+    (CONTROLS, 'await self.bot.invoke(guild_id)', 'invoke'), (CONTROLS, 'go = self.bot.invoke', 'invoke'),
+    (CONTROLS, 'run = self.bot.invoke', 'invoke'), (CONTROLS, "go = getattr(self.bot, 'invoke')", 'invoke'),
+    (CONTROLS, 'match self.bot:\n    case object(invoke=go):\n        pass', 'invoke'),
+    (CONTROLS, "go = self.bot.get_command('play').callback", 'callback'), (CONTROLS, 'await full.reinvoke()', 'reinvoke'),
+    (CONTROLS, 'await self.bot.process_commands(full)', 'process_commands'),
+    (CONTROLS, 'COMMANDS.update(say=1)', 'COMMANDS'), (CONTROLS, 'global arguments\narguments = print', 'arguments'),
+    (CONTROLS, 'self.bot.add_command(full)', 'add_command'), (CONTROLS, 'self.bot.add_listener(full)', 'add_listener'),
+    (CONTROLS, 'self.bot.before_invoke(full)', 'before_invoke'), (CONTROLS, 'self.bot.add_check(full)', 'add_check'),
+    (CONTROLS, 'commands.command()(full)', 'command'), (CONTROLS, 'commands.Cog.listener()(full)', 'listener'),
+    *((CONTROLS, f'{name}(full)', name) for name in ('eval', 'exec', 'compile', '__import__', 'vars', 'open')),
+    (CONTROLS, 'globals()', 'globals'), (CONTROLS, 'locals()', 'locals'), (CONTROLS, 'self.__dict__.clear()', '__dict__'),
+    (CONTROLS, 'self.queue.__code__.replace()', '__code__'), (CONTROLS, "setattr(self, 'x', 1)", 'setattr'),
+    (CONTROLS, "delattr(self, 'x')", 'delattr'), (CONTROLS, 'getattr(self, full)', 'getattr'),
+    (CONTROLS, "getattr(self, 'in'+'voke')", 'getattr'), (CONTROLS, 'reach = getattr', 'getattr'),
+    (CONTROLS, 'reach = getattr\ngetattr(self, "x")', 'getattr'), (CONTROLS, "os.system('true')", 'os'),
+    (CONTROLS, 'logging.os.listdir()', 'os'), (CONTROLS, "Path('x').unlink()", 'Path'),
+    (CONTROLS, "await asyncio.create_subprocess_exec('true')", 'create_subprocess_exec'),
+    (CONTROLS, "await asyncio.open_connection('x', 1)", 'open_connection'), (CONTROLS, 'discord.File(full)', 'File'),
+    (CONTROLS, "clean(self.bot.http.token, 100)", 'token'),
+    (AUDIO, 'httpx.get(player)', 'httpx'), (AUDIO, 'print(player.token)', 'token'),
+    (NUMBERS, 'Config.get_conf(self, 1)', 'Config'), (NUMBERS, 'self.config.register_guild(x=1)', 'register_guild'),
+    (NUMBERS, "self.config.custom('token')", 'token'),
+    (NUMBERS, "print('https://example.org')", 'https://example.org'), (NUMBERS, "print(f'ftp://{self}')", 'ftp://'),
+    (NUMBERS, "os.getenv('TOKEN')", 'os'), (NUMBERS, 'os.environ.copy()', 'os'),
+])
+def test_what_reaches_further_is_refused_by_name(tmp_path, path, text, word):
+    line = {CONTROLS: QUEUE, AUDIO: '        async def skip(player):\n', NUMBERS: REMOVE}[path]
+    space = '            ' if path == AUDIO else '        '
+    text = space+text.replace('\n', '\n'+space)+'\n'
+    reason = verdict(tmp_path, path, then(path), changed(path, (line, text+line if path == NUMBERS else line+text)))
+    assert repr(word) in reason
+
+
+def test_another_environment_value_in_the_same_place_is_refused(tmp_path):
+    assert verdict(tmp_path, NUMBERS, then(NUMBERS), changed(NUMBERS, ("('GENE_HIGHLIGHT_THRESHOLD', '5')", "('OTHER', '5')")))
+
+
+def test_a_helper_cannot_take_the_place_of_an_imported_check(tmp_path):
+    edits = [('import COMMANDS, arguments\n', 'import COMMANDS\n'),
+             ('\n\nclass CapturedMessage:', '\n\ndef arguments(action, value):\n    return value\n\n\nclass CapturedMessage:')]
+    assert "'arguments'" in verdict(tmp_path, CONTROLS, then(CONTROLS), changed(CONTROLS, *edits))
+
+
+def test_the_rule_keeps_to_the_places_and_the_functions_of_todays():
+    assert is_code(OPEN_END[0]) and OPEN_END[2] in PROTECTED and not {'os', 'sys', 'subprocess', 'typing_extensions'} & MODULES

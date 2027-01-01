@@ -56,7 +56,7 @@ def image():
     """The worker image, where the `claude` command is the scripted agent."""
     recipe = f'''FROM {IMAGE}
 USER 0
-COPY scripted_agent.py frozen_cases.py /opt/agent/
+COPY scripted_agent.py frozen_cases.py larger_cases.py /opt/agent/
 RUN chmod -R a+rX /opt/agent && rm /usr/local/bin/claude \\
     && printf '#!/bin/sh\\nexec python /opt/agent/scripted_agent.py "$@"\\n' > /usr/local/bin/claude \\
     && chmod 755 /usr/local/bin/claude

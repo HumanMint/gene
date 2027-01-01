@@ -35,7 +35,7 @@ def play(tmp_path, monkeypatch, caplog, name):
     assert stages.count('code') <= 2
     if outcome != 'review':
         assert branches(worker) == ['main'] and not worker.github.pulls and result['error']
-        return
+        return worker
     proposal, pull = result['proposal'], worker.github.pulls[7]
     assert proposal['sha'] == pull['head']['sha'] == git(worker.remote, 'rev-parse', proposal['branch'])
     assert hidden_test_passes(worker, tmp_path, proposal['sha'], case['hidden'])
@@ -48,7 +48,9 @@ def play(tmp_path, monkeypatch, caplog, name):
     for words in (*case['report'].replace('`', ' ').split('\n\n'), 'Changed what was asked', 'contradicts its own text'):
         assert words not in public
     assert 'codex_verdict: pending' in pull['body'] and proposal['summary'] == 'Changed what was asked.'
+    assert proposal.get('owner_only', False) is case.get('owner_only', False)
     assert not any(text in caplog.text for text in (case['report'][:40], TOKEN, 'Changed what was asked'))
+    return worker
 
 
 # One function per group: CI's shards keep a function's cases together.

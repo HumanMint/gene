@@ -3,7 +3,7 @@
 #   batch-release.sh <phase> <full gene sha> <full fri sha>
 # Phases in order: baseline stage rehearse drain gene fri evals [accept-evals] verify-off resume cleanup.
 # It upgrades from the live release, which baseline records. When G or F is already live, that half
-# is left alone. Recovery: rollback-gene (reconciles from actual state, safe to repeat), then
+# is left alone. playing and status only look. Recovery: rollback-gene (reconciles from actual state, safe to repeat), then
 # resume-old. A release that leaves Gene alone rolls back with rollback-fri instead. Last resort: free-hold.
 # Prints no secrets: env files are passed to Docker, copied or compared, never read into output.
 # Every controller DB access runs as the DB owner in a throwaway container of the old runtime
@@ -460,7 +460,7 @@ player_snapshot() {
   # and playingPlayers over every connected client, so this probe session sees Red's players too.
   local config=$ROOT/secrets/audio.yml
   docker run -i --rm --network "container:$AUDIO" --user "$(stat -c %u:%g "$config")" "${SANDBOX[@]}" \
-    -v "$config:/audio.yml:ro" "$(jget "$MANIFEST" old.runtime.id)" python - <<'PY'
+    -v "$config:/audio.yml:ro" "$(db_image)" python - <<'PY'
 import asyncio, json, aiohttp, yaml
 config = yaml.safe_load(open('/audio.yml'))
 password = config['lavalink']['server']['password']
@@ -479,12 +479,23 @@ print(json.dumps(asyncio.run(asyncio.wait_for(main(), 90))))
 PY
 }
 
+player_counts() {  # Sets the caller's players and playing
+  local snapshot
+  snapshot=$(player_snapshot) || die 'could not read the audio node player state'
+  players=$(jget <(echo "$snapshot") players); playing=$(jget <(echo "$snapshot") playing)
+  log "audio node: $players players, $playing playing"
+}
+
+playing() {  # Exits 0 when nothing plays, 3 when a song does; every failure exits 1. An idle or paused player isn't playing
+  local players playing
+  player_counts
+  (( playing == 0 )) || exit 3
+}
+
 quiet() {  # wait_seconds: Red restarts only once nothing is playing; an idle or paused player doesn't hold it
-  local deadline=$(( SECONDS + $1 )) snapshot players playing
+  local deadline=$(( SECONDS + $1 )) players playing
   while true; do
-    snapshot=$(player_snapshot) || die 'could not read the audio node player state; not restarting Red'
-    players=$(jget <(echo "$snapshot") players); playing=$(jget <(echo "$snapshot") playing)
-    log "audio node: $players players, $playing playing"
+    player_counts
     if (( playing == 0 )); then
       (( players == 0 )) || log 'Gene is idle in voice; the restart disconnects it'
       return 0
@@ -779,6 +790,13 @@ if bad:
 print('live state matches Gene', old_g[:7], 'and Fri', old_f[:7])
 PY
 }
+contains_live() {  # A Gene without the live commit would take live work away. Only baseline asks: no way back may need GitHub
+  local answer url=https://api.github.com/repos/HumanMint/gene/compare/$OLD_G...$G
+  if [[ ${ALLOW_BEHIND:-} =~ [^[:space:]][[:space:]]+[^[:space:]] ]]; then NOTE="not checked that Gene contains the live one: $ALLOW_BEHIND"; return; fi
+  answer=$(curl -fsS -m 30 "$url?per_page=1&page=2" | python3 -c 'import json, sys; print(json.load(sys.stdin)["status"])') || answer='no answer'
+  [[ $answer == ahead || $answer == identical ]] \
+    || die "Gene ${G:0:7} is not shown to contain the live ${OLD_G:0:7} (GitHub: $answer); add the live commit, or set ALLOW_BEHIND to a reason of at least two words"
+}
 baseline() {
   local tool
   [[ $TOPOLOGY != separate ]] || die 'this host has a separate controller; a release needs the controller inside Fri'
@@ -788,6 +806,7 @@ baseline() {
   for tool in docker flock python3 sha256sum tar cmp; do command -v "$tool" > /dev/null || die "$tool is missing"; done
   [[ $OLD_G =~ ^[0-9a-f]{40}$ && $OLD_F =~ ^[0-9a-f]{40}$ ]] || die 'the release.env files do not name the live Gene and Fri'
   gene_changes || fri_changes || die "Gene ${G:0:7} and Fri ${F:0:7} are already live; nothing to release"
+  ! gene_changes || contains_live
   mkdir -p "$STAGE"; chmod 700 "$ROOT/staging" "$STAGE"
   local snapshot runtime_tag fri_tag
   live_pair
@@ -1177,7 +1196,9 @@ lock_fri() {  # Fri's release lock, held until this process exits
 }
 
 embedded_input() {  # The private settings Fri's controller starts with are exactly the approved ones
-  PYTHONPATH="$ROOT/source/src" "$ROOT/venv/bin/python" - "$FRI_ROOT" "$ROOT" <<'PY'
+  local src=$ROOT/source/src  # mid-recovery the tree may sit in the backup
+  [[ -d $src ]] || src=$(backup_dir)/installed-source/src
+  PYTHONPATH=$src "$ROOT/venv/bin/python" - "$FRI_ROOT" "$ROOT" <<'PY'
 import sys
 from gene.fri_release import FriRelease
 FriRelease(*sys.argv[1:]).embedded_input()
@@ -1426,6 +1447,15 @@ fri() {
 evals() {
   need fri_switched; check_manifest
   mark evals_started  # Whatever an earlier run passed or had accepted no longer counts.
+  if [[ ${BATCH_TRIGGER:-} == fri-fix ]] && ! fri_changes; then
+    local old_id new_id
+    old_id=$(jget "$MANIFEST" old.fri.id); new_id=$(jget "$MANIFEST" new.fri.id)
+    if [[ $old_id == "$new_id" ]]; then
+      NOTE="evals not run: Fri's own fix of Gene, and Fri's image is unchanged"
+      mark evaluated
+      return
+    fi
+  fi
   local suite failed=()
   for suite in requests sass controls; do
     log "eval suite $suite"
@@ -1757,7 +1787,7 @@ since() {  # epoch: seconds from then to now, or nothing when either clock read 
 log_action() {  # rc: this command's line in the production-action log; it never changes the outcome
   trap - ERR; set +e
   local rc=$1 outcome=ok
-  [[ $PHASE == status ]] && return 0
+  [[ $PHASE =~ ^(status|playing)$ ]] && return 0
   if [[ -n $REFUSED ]]; then outcome="refused: $REFUSED"; elif (( rc )); then outcome="failed: exit $rc"; fi
   python3 - "$ACTIONS" "$(date +%s)" "$PHASE" "$(basename "$STAGE")" "$BEFORE_G" "$BEFORE_F" \
     "$(live_sha "$ROOT/release.env" GENE_RELEASE_SHA)" "$(live_sha "$FRI_ROOT/release.env" FRI_RELEASE_SHA)" \
@@ -1811,13 +1841,13 @@ batch_lock() {
 
 TOPOLOGY=$(topology_state) || die 'Fri topology requires journal-owned recovery'
 if [[ $TOPOLOGY == embedded_active_other ]] \
-   || [[ $TOPOLOGY == embedded_active_self && ! $PHASE =~ ^(fri|evals|accept-evals|verify-off|resume|rollback-gene|rollback-fri|resume-old|free-hold|status)$ ]]; then
+   || [[ $TOPOLOGY == embedded_active_self && ! $PHASE =~ ^(fri|evals|accept-evals|verify-off|resume|rollback-gene|rollback-fri|resume-old|free-hold|status|playing)$ ]]; then
   die 'Fri topology requires journal-owned recovery'  # Before anything queries Docker or logs an action.
 fi
 BEFORE_G=$(live_sha "$ROOT/release.env" GENE_RELEASE_SHA) BEFORE_F=$(live_sha "$FRI_ROOT/release.env" FRI_RELEASE_SHA)
 trap 'log_action $?' EXIT
 gate
-if [[ $PHASE != status ]]; then
+if [[ ! $PHASE =~ ^(status|playing)$ ]]; then
   batch_lock
   [[ $(topology_state) == "$TOPOLOGY" ]] || die 'Fri topology requires journal-owned recovery'  # it can change until the lock is held
 fi
@@ -1844,6 +1874,7 @@ case $PHASE in
   resume) resume ;;
   cleanup) cleanup ;;
   status) state; if [[ -f $JOURNAL ]]; then cat "$JOURNAL"; fi ;;
+  playing) playing ;;
   rollback-gene) need gene_attempted; check_manifest; rollback_gene ;;
   rollback-fri) rollback_fri ;;
   resume-old) resume_old ;;

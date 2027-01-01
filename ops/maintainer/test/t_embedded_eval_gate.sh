@@ -12,6 +12,8 @@ run 1 resume 0; output_has 'verify-off must follow the latest eval decision'
 # Failed evals, not accepted.
 MOCK_EVAL_FAIL=sass run 1 evals 0
 journal_lacks evaluated; run 1 verify-off 0; run 1 resume 0
+# Fri's own trigger skips them only when Fri stays: this release changes it.
+BATCH_TRIGGER=fri-fix MOCK_EVAL_FAIL=sass run 1 evals 0; journal_lacks evaluated
 # Accepted, but resume still waits for a verify-off that came after the decision.
 EVALS_ACCEPTED='synthetic accepted failure' run 0 accept-evals 0
 journal_has evaluated; run 1 resume 0; output_has 'verify-off must follow the latest eval decision'

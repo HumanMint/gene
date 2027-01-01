@@ -1,8 +1,9 @@
 name: checks
 # Pull requests and merges to main, except docs-only changes. A newer push cancels a pull request's older run.
+# A pull request's run tests its merge with main; the coding worker's branches also run as they are.
 on:
   push:
-    branches: [main]
+    branches: [main, 'codex/request-**']
     paths-ignore: ['**.md', 'docs/**']
   pull_request:
     paths-ignore: ['**.md', 'docs/**']

@@ -772,15 +772,18 @@ For an attempt that started by itself, the worker first:
 3. Has a separate fresh agent with a read-only checkout confirm, from the source, that an existing feature is
    really broken.
 4. Freezes the test. The coding agent should then change only the bodies of existing functions in `cogs/`,
-   `src/gene/runtime_controls.py` and `src/gene/runtime_audio.py`. Imports,
-   globals, signatures, commands, class structure, authorization helpers, new files and other tests are
-   protected. Since 2026-12-31 a change that goes further is held to a wider rule (`src/gene/larger_repair.py`)
-   instead of being thrown away at once: in the same files, up to 150 changed lines, it may add helper functions,
-   constants, parameters and imports of harmless standard modules, and statements in `ControlRunner.execute` after
-   the command has started. Protected functions, classes and decorators stay as they are, and so do the name and
-   parameters of a decorated function, such as a command or listener; its body may change. The repair may not run commands, open files or connections, or read the environment in more places than before. The rule counts such uses, so it can miss one that is swapped for
-   another of the same kind; the reviewing agent and the owner's yes come after it. All other checks are the same. The finished repair is marked `owner_only`: only the owner can say yes, and the
-   installer refuses it. These structural checks supplement review; they do not prove arbitrary Python is safe.
+   `src/gene/runtime_controls.py` and `src/gene/runtime_audio.py`. Imports, globals, signatures, commands,
+   class structure, authorization helpers, new files and other tests are protected. Since 2026-12-31 a change
+   that goes further is held to a wider rule (`src/gene/larger_repair.py`) instead of being thrown away at
+   once: in the same files, up to 150 changed lines, it may add helper functions, constants, parameters and
+   imports of harmless standard modules, and statements in `ControlRunner.execute` after the command has
+   started. Protected functions, classes and decorators stay as they are, and so do the name and parameters of
+   a decorated function, such as a command or listener; its body may change. The repair may not run commands,
+   open files or connections, or read the environment in more places than before. The rule counts such uses,
+   so it can miss one that is swapped for another of the same kind; the reviewing agent and the owner's yes
+   come after it. All other checks are the same. The finished repair is marked `owner_only`: only the owner
+   can say yes, and the installer refuses it. These structural checks supplement review; they do not prove
+   arbitrary Python is safe.
 
 Then, for every job:
 

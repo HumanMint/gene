@@ -24,6 +24,7 @@ from gene.repair_policy import PROTECTED, digest  # noqa: E402
 from ops.maintainer import fix_installer as installer  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
+DECIDES = 'Refuse it if a permission check that is still in the code no longer really decides anything'
 
 
 def old_fix(worker, folder, name, only=None):
@@ -65,6 +66,7 @@ def test_a_larger_repair_is_finished_for_the_owner_and_refused_by_the_installer(
     assert worker.docker.stages().count('code') == 1
     assert "needs the owner's yes" in body and 'installer' not in body and 'may go live' not in body
     assert 'goes past existing function bodies' in worker.docker.prompts[-1]
+    assert DECIDES in worker.docker.prompts[-1]
     installer_refuses(tmp_path, monkeypatch, worker.remote, proposal['base_sha'], proposal['sha'], name)
 
 
@@ -122,6 +124,7 @@ def test_an_ordinary_repair_is_not_marked(tmp_path, monkeypatch, caplog):
     assert 'owner_only' not in result['proposal']
     assert 'through the installer' in worker.github.pulls[7]['body']
     assert 'goes past existing function bodies' not in worker.docker.prompts[-1]
+    assert DECIDES not in worker.docker.prompts[-1]
 
 
 def test_a_small_second_try_after_a_larger_first_one_is_not_marked(tmp_path, monkeypatch):

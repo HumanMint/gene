@@ -782,10 +782,11 @@ For an attempt that started by itself, the worker first:
    command or listener. Whatever is added needs a name the file does not use yet, so it replaces nothing.
    Before the command runs, an addition to `execute` may not end it or touch its values. The repair may not
    run commands, open files or connections, or read the environment in more places than before. The rule
-   counts such uses, so it can miss one that is swapped for another of the same kind; the reviewing agent and
-   the owner's yes come after it. All other checks are the same. The finished repair is marked `owner_only`:
-   only the owner can say yes, and the installer refuses it. These structural checks supplement review; they
-   do not prove arbitrary Python is safe.
+   counts such uses, so it can miss one that is swapped for another of the same kind. Nor can it see a
+   permission check that stays in the code without really being used, so the reviewing agent is asked about
+   that each time. The owner decides after it. All other checks are the same. The finished repair is marked
+   `owner_only`: only the owner can say yes, and the installer refuses it. These structural checks supplement
+   review; they do not prove arbitrary Python is safe.
 
 Then, for every job:
 

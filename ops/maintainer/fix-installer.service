@@ -1,0 +1,13 @@
+[Unit]
+Description=Put a proven Gene fix live after Fri's yes, or take it back
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -uB /opt/gene-installer/fix_installer.py
+Environment=HOME=/root
+# After a crash at once: a switch may be half done.
+Restart=on-failure
+RestartSec=10
+# A build, half an hour for running work to end, the switch, ten minutes of watching and the way back.
+TimeoutStartSec=3h

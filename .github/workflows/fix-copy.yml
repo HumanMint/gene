@@ -1,0 +1,58 @@
+name: fix installer on a copy
+# The installer of Fri's own fixes, end to end: real release script, images and Fri controller on throwaway machines,
+# with made-up data (ops/maintainer/test/copy). Its log and summary are public.
+on:
+  pull_request:
+    paths:
+      - 'ops/maintainer/fix_installer.py'
+      - 'ops/maintainer/fix-installer.*'
+      - 'ops/maintainer/batch-release.sh'
+      - 'ops/maintainer/test/copy/**'
+      - '.github/workflows/fix-copy.yml'
+  workflow_dispatch:
+    inputs:
+      fri_ref:
+        description: Fri branch, tag, or SHA to test
+        default: main
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: fix-copy-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  copy:
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [live, minute-five, breaks, refused, waiting, song, holds,
+                kill-before-1, kill-before-2, kill-before-1-down, kill-before-2-down,
+                kill-switch-1, kill-switch-2, kill-switch-3, kill-switch-1-down, kill-switch-2-down, kill-switch-3-down,
+                kill-closing, kill-closing-down, kill-back, kill-back-down]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # The installer fetches the live commit with its history.
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: HumanMint/fri
+          ref: ${{ inputs.fri_ref || 'main' }}
+          fetch-depth: 0
+          path: fri
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install uv==0.11.30
+      - name: Set up the copy
+        run: |
+          uv=$(dirname "$(command -v uv)")
+          sudo git config --system --add safe.directory '*'
+          sudo -E -H env PATH="/usr/bin:$PATH:$uv" /usr/bin/python3 -B ops/maintainer/test/copy/world.py "$PWD" "$PWD/fri"
+      - name: Run the cases
+        env:
+          GROUP: ${{ matrix.group }}
+        run: sudo -E -H env PATH="/usr/bin:$PATH" /usr/bin/python3 -B -u ops/maintainer/test/copy/cases.py "$GROUP"

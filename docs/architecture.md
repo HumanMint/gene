@@ -107,8 +107,8 @@ repository.
 ## Coding worker
 
 `src/gene/worker.py` takes one job at a time from Fri's controller and turns it into a pull
-request on this repository. It isn't set up yet; it needs its own user and service, apart from the
-bots. An attempt at a fault in an existing feature may start by itself while the owner's coding
+request on this repository. It runs as its own user and service, apart from the bots, since
+2026-12-31, with coding off. An attempt at a fault in an existing feature may start by itself while the owner's coding
 switch is on, two a day at most. A feature starts only after the owner's tap.
 
 - It may change only `cogs/`, `tests/features/` and `docs/features/`, and the bodies of existing,
@@ -144,6 +144,11 @@ that exact Gene commit.
 - **Maintainer releases** of Gene and Fri together use
   `ops/maintainer/batch-release.sh` ([its guide](../ops/maintainer/batch-release.md)).
   It needs a host whose controller runs inside Fri.
+- **Fri's own fixes.** Since 2026-12-31 a proven repair of an existing feature may go live after
+  Fri's own yes to the exact commit, through the installer (`ops/maintainer/fix_installer.py`). It
+  is a root timer on the host with its own copies of the release script and the scope rules. It
+  checks the commit again by itself, watches Gene for ten minutes and takes the fix back if Gene
+  breaks. Features, and everything Fri is unsure of, need the owner's yes.
 - **Fixes and features.** Fri's controller queues the work, the [coding worker](#coding-worker)
   prepares a pull request, and the exact commit needs a yes as described there. Without a worker a
   maintainer builds what the owner approved.

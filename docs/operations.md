@@ -15,7 +15,7 @@ For a new installation, start with [setup](setup.md). Fri runs from
 ## Hosts and credentials
 
 The trusted checkout and service files live under `/srv/gene` on the live host. Docker
-containers run as UID 10001. The coding worker isn't set up; it needs its own user and service,
+containers run as UID 10001. The coding worker has its own user and service,
 without root. It is part of
 the control plane, never editable by its own jobs. Other applications
 on the live host are separate and aren't managed by this project.
@@ -432,7 +432,8 @@ Releases follow [the batch-release guide](../ops/maintainer/batch-release.md).
 
 ### The coding worker
 
-The worker isn't set up yet. It needs its own user and service and three sign-ins of its own: a Claude
+The worker's service has been running since 2026-12-31, with coding off: it takes no work until the owner turns
+coding on. It needs its own user and service and three sign-ins of its own: a Claude
 plan token, a GitHub App for this repository, and a key for Fri's controller. It always uses Claude
 Opus 5.6 at high effort; the coding model saved in Fri's settings has no effect on it. There is no API key
 route and no other provider: when the plan's limit is used up, the job goes back to the queue. Without a
@@ -483,7 +484,8 @@ Without a coding worker, a maintainer builds an allowed request. With one, it be
 [below](#fixes-and-features-by-the-coding-worker). Fri then asks about that pull request's full
 40-character SHA; approving another SHA, or approving as a member, fails.
 
-Nothing releases an approved commit by itself: it goes live only in a maintainer release.
+What the owner approved goes live only in a maintainer release. Fri's own yes to a repair goes to
+[the installer](#fris-own-fixes-the-installer).
 
 **Turn coding off** in Fri’s owner settings stops new work; a running job is allowed to finish. The release
 script waits while a `deploy-result.json` exists; one can only be left from the removed deployer. Inspect it
@@ -801,6 +803,67 @@ The worker releases nothing. What the owner approved goes live in a maintainer r
 alone does not prove audible music or every Discord UI path; the failing-then-passing functional
 regression provides the feature evidence. Problems that need live credentials, external-service
 changes or cannot be reproduced safely are deliberately escalated rather than guessed at.
+
+### Fri's own fixes: the installer
+
+Since 2026-12-31 a proven repair of an existing feature may go live after Fri's own yes to the exact commit,
+through the installer. Features, and everything Fri is unsure of, need the owner's yes.
+
+The installer is `ops/maintainer/fix_installer.py`, started every five minutes by a root timer. It checks the yes,
+the evidence, the pull request, its hosted checks and the scope rules again by itself, runs the new test against the
+live version and the fixed one, and then uses the release script. It switches only while no song plays, away from the
+daily backup, with no other release open, and twice in 24 hours at most. For ten minutes after the switch it watches
+Gene. If Gene restarts, stays unhealthy or logs an error in a changed file, it puts the old version back and turns
+coding off; Fri tells the owner. It never merges: the coding worker's pull request is still merged as usual, and the
+next release has to contain the live fix, or `baseline` refuses it.
+
+**Install it**, as root, from a reviewed release that is already live:
+
+```sh
+cd /srv/gene/source
+install -d -m 0700 /opt/gene-installer /opt/gene-installer/gene
+install -m 0600 ops/maintainer/fix_installer.py ops/maintainer/batch-release.sh /opt/gene-installer/
+install -m 0600 src/gene/{__init__,policy,privacy,repair_policy,reviews}.py /opt/gene-installer/gene/
+install -m 0644 ops/maintainer/fix-installer.service ops/maintainer/fix-installer.timer /etc/systemd/system/
+systemctl daemon-reload
+```
+
+Write its settings file (below), then `systemctl enable --now fix-installer.timer`. From its first run on, Fri
+decides about a finished repair before the owner is asked. It uses only these copies, so no fix can change what
+checks it, and no release updates them: repeat the steps after a release that changes one of these files. First run
+`systemctl stop fix-installer.timer` and wait until `systemctl is-active fix-installer.service` says `inactive`, so no
+run starts with half of the new files; afterwards `systemctl start fix-installer.timer`.
+
+**Settings:** `/opt/gene-installer/settings.json`, root only (0600). `backup_units` must name the services of the
+host's backup, for example `{"backup_units": ["my-backup.service"]}`: with none, or one that systemd doesn't know,
+nothing is switched. The others have defaults, at the top of the program: `closed_hours` (04:00 to 05:30
+America/Los_Angeles), `free_gb` (20), and in seconds `foreign_batch`, `watch`, `sample` and `rollback_again`.
+
+**Stop it:** turn coding off in Fri's owner settings; then nothing new is switched, and a fix that is under way still
+comes to its end. To take it out of service, run `systemctl disable --now fix-installer.timer` too. After fifteen
+minutes Fri asks the owner about every repair again. Don't stop `fix-installer.service` while it runs: Gene may be
+half switched. If that happened, or the host went down, start the service again; it first finishes or takes back what
+it had begun.
+
+**What it logs:** one line per decision, in `journalctl -u fix-installer.service`: the job, what it did or why it
+waits. It never logs member content. The release script's action log has its phases with the trigger `fri-fix`, and
+the folder `staging/batch-<fix>-<fri>-<number>` keeps the journal. Its own record is in `/var/lib/gene-installer`.
+
+**Undo a fix that stayed live**, as long as no later release followed it:
+
+1. Turn coding off, so nothing starts in between. Run `systemctl stop fix-installer.timer` and wait until
+   `systemctl is-active fix-installer.service` says `inactive`.
+2. Take the full commits and the number from the folder's name. Run
+   `BATCH_ATTEMPT=<number> bash /opt/gene-installer/batch-release.sh rollback-gene <fix> <fri>`, then the same with
+   `resume-old`.
+3. Close the fix's pull request, or revert it on `main` if it is already merged. Otherwise the fix comes back with
+   the next release. Fri still calls the fix live; tell the owner that it isn't.
+4. Run `systemctl start fix-installer.timer`.
+
+After a later release, undo it like any other change, with a new release.
+
+`.github/workflows/fix-copy.yml` tries all this on throwaway machines with the real release script and images, and
+made-up data (`ops/maintainer/test/copy`).
 
 ### Telling the reporter
 

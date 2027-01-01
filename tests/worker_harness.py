@@ -81,7 +81,8 @@ class GitHub(GitHubApp):
             if isinstance(passed, Exception):
                 raise passed
             return {'check_runs': [{'name': name, 'status': 'queued' if passed is None else 'completed',
-                                    'conclusion': 'success' if passed else 'failure'} for name in REQUIRED]}
+                                    'conclusion': 'success' if passed else 'failure', 'check_suite': {'id': suite}}
+                                   for name in REQUIRED for suite in (1, 2)]}  # The branch's run, the pull request's.
         if method == 'POST':
             return self.add(max([6, *self.pulls])+1, data['head'], git(self.bare, 'rev-parse', data['head']), data['body'], data['title'])
         if not rest:
@@ -185,7 +186,7 @@ def make_worker(folder, monkeypatch, name, *, docker=None, extra=None):
     bare, live = repository(folder, CASES[name]['plant'], extra)
 
     def wrapped(root, *arguments, **options):  # The worker's own git refuses local repositories.
-        if arguments[0] in ('clone', 'push'):
+        if arguments[0] in ('clone', 'fetch', 'push'):
             return git(root, *arguments)
         return policy.git(root, *arguments, **options)
     monkeypatch.setattr(module, 'git', wrapped)

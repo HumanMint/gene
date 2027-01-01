@@ -27,7 +27,9 @@ def describe(job, paths, test_path=None):
     if repair:
         checks.insert(0, f'`{test_path}` fails on the unchanged code and passes here')
     return title, '\n'.join([
-        'Prepared by the coding worker. It goes live only after the owner approves this exact commit.', '',
+        'Prepared by the coding worker. Since 2026-12-31 a proven repair of an existing feature may go live after Fri\'s '
+        'own yes to the exact commit, through the installer. Features, and everything Fri is unsure of, need the '
+        'owner\'s yes.', '',
         '## Changed files', *(f'- `{path}`' for path in paths), '', '## Checks', *('- '+line for line in checks), '',
         '<!-- release-notes', 'type: '+('fix' if repair else 'feature'), 'roadmap: none', 'codex_rounds: 1', PENDING,
         'items: 1', 'summary: '+title, '-->'])
@@ -92,13 +94,14 @@ class GitHubApp:
             self.call('PATCH', f'pulls/{pull["number"]}', {'body': body.replace(PENDING, verdict)})
         return True
 
-    def checked(self, sha):
-        """True once the hosted checks passed, False when one failed, None while they run or haven't started."""
+    def checked(self, sha, times=1):
+        """True once the hosted checks passed in that many separate runs, False when one failed, None until then."""
         runs = self.call('GET', f'commits/{sha}/check-runs?per_page=100')['check_runs']
         if any(run['status'] == 'completed' and run['conclusion'] not in ('success', 'neutral', 'skipped') for run in runs):
             return False
-        passed = {run['name'] for run in runs if run['conclusion'] == 'success'}
-        return True if REQUIRED <= passed and all(run['status'] == 'completed' for run in runs) else None
+        passed = {(run['name'], run['check_suite']['id']) for run in runs if run['conclusion'] == 'success'}
+        return True if all(sum(name == required for name, _ in passed) >= times for required in REQUIRED) and all(
+            run['status'] == 'completed' for run in runs) else None
 
     def contains(self, live, merged):
         """Whether the live commit includes the merged one."""

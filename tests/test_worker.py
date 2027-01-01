@@ -351,6 +351,84 @@ def test_it_waits_while_main_has_other_packages_than_the_live_bot(tmp_path, monk
     assert finish(worker)['proposal']
 
 
+def commit(worker, name, text='More.\n', to='main'):
+    """One more commit in the repository on GitHub; returns its hash."""
+    source = Path(worker.remote).parent/'source'
+    (source/name).parent.mkdir(parents=True, exist_ok=True)
+    (source/name).write_text(text)
+    git(source, 'add', '-A')
+    git(source, 'commit', '-qm', 'More work')
+    git(source, 'push', '-q', worker.remote, f'HEAD:{to}')
+    return git(source, 'rev-parse', 'HEAD')
+
+
+def test_a_repair_is_one_commit_on_the_live_version_while_main_is_ahead(tmp_path, monkeypatch):
+    worker = make_worker(tmp_path, monkeypatch, REPAIR)
+    commit(worker, 'cogs/numbers/unreleased.py', 'VALUE = 1\n')
+    worker.tick()
+    proposal = finish(worker)['proposal']
+    assert proposal['base_sha'] == proposal['repair_verification']['base_sha'] == worker.api.live
+    assert git(worker.remote, 'log', '-1', '--format=%P', proposal['sha']) == worker.api.live
+    assert git(worker.remote, 'show', '--format=', '--name-only', proposal['sha']).split() == [
+        'cogs/gene/gene.py', 'tests/features/test_repair_a1b2c3d4e5f6.py']
+    assert 'unreleased' not in git(worker.remote, 'ls-tree', '-r', '--name-only', proposal['sha'])
+
+
+def test_a_feature_still_starts_from_main(tmp_path, monkeypatch):
+    worker = make_worker(tmp_path, monkeypatch, FEATURE)
+    main = commit(worker, 'cogs/numbers/unreleased.py', 'VALUE = 1\n')
+    worker.tick()
+    assert finish(worker)['proposal']['base_sha'] == main != worker.api.live
+
+
+def test_a_repair_starts_from_main_while_the_workflow_files_differ(tmp_path, monkeypatch):
+    worker = make_worker(tmp_path, monkeypatch, REPAIR)
+    main = commit(worker, '.github/workflows/checks.yml', 'name: checks\n')
+    asked, checked = [], worker.github.checked
+    worker.github.checked = lambda sha, times: asked.append(times) or checked(sha, times)
+    worker.tick()
+    assert finish(worker)['proposal']['base_sha'] == main != worker.api.live
+    assert asked == [1]  # Today's rule for the hosted checks too.
+
+
+def test_a_repair_starts_from_a_live_fix_that_is_not_on_main_yet(tmp_path, monkeypatch):
+    worker = make_worker(tmp_path, monkeypatch, REPAIR)
+    # A clone doesn't fetch this kind of name, like the commit of an open pull request on GitHub.
+    worker.api.live = commit(worker, 'cogs/numbers/earlier.py', 'VALUE = 1\n', to='refs/pull/6/head')
+    worker.tick()
+    proposal = finish(worker)['proposal']
+    assert proposal['base_sha'] == worker.api.live
+    assert git(worker.remote, 'log', '-1', '--format=%P', proposal['sha']) == worker.api.live
+
+
+def test_it_waits_when_the_live_commit_cannot_be_fetched(tmp_path, monkeypatch):
+    worker = make_worker(tmp_path, monkeypatch, REPAIR)
+    worker.api.live = 'e'*40
+    worker.tick()
+    assert worker.rest == 600 and not worker.api.sent('claim') and not worker.docker.calls
+
+
+@pytest.mark.parametrize('second', ['success', 'failure', None])
+def test_a_repair_of_the_live_version_waits_for_its_second_hosted_run(tmp_path, monkeypatch, second):
+    worker = make_worker(tmp_path, monkeypatch, REPAIR)
+    call, looks = worker.github.call, []
+
+    def one_first(method, path, data=None):
+        if not path.startswith('commits/'):
+            return call(method, path, data)
+        looks.append(path)
+        return {'check_runs': [
+            {'name': name, 'status': 'completed', 'conclusion': conclusion, 'check_suite': {'id': suite}}
+            for suite, conclusion in ((1, 'success'), (2, second)) for name in ('images', 'tests')
+            if suite == 1 or second and len(looks) > 2]}
+    worker.github.call = one_first
+    worker.tick()
+    result = finish(worker)
+    assert bool(result.get('proposal')) is (second == 'success')
+    assert len(looks) == 3 if second else '25 minutes' in result['error']
+    assert second != 'failure' or 'test suite failed' in result['error']
+
+
 def test_the_image_is_built_once_per_set_of_packages(tmp_path, monkeypatch):
     from gene import worker as module
     worker = make_worker(tmp_path, monkeypatch, REPAIR)

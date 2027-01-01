@@ -116,8 +116,10 @@ switch is on, two a day at most. A feature starts only after the owner's tap.
   that started by itself only such bodies, there or in `cogs/`, and its one new test.
 - Its agents have no shell and no web access. Tests and lint run in containers without network or
   credentials.
-- It can't merge, release or approve. The owner approves the exact commit, and only a maintainer
-  release puts it live.
+- A repair starts from the live version, a feature from `main`.
+- It can't merge, release or approve. Since 2026-12-31 a proven repair of an existing feature may go
+  live after Fri's own yes to the exact commit, through the installer. Features, and everything Fri
+  is unsure of, need the owner's yes.
 
 The steps are in [operations](operations.md#fixes-and-features-by-the-coding-worker).
 
@@ -143,7 +145,7 @@ that exact Gene commit.
   `ops/maintainer/batch-release.sh` ([its guide](../ops/maintainer/batch-release.md)).
   It needs a host whose controller runs inside Fri.
 - **Fixes and features.** Fri's controller queues the work, the [coding worker](#coding-worker)
-  prepares a pull request, and the owner decides about its exact commit. Without a worker a
+  prepares a pull request, and the exact commit needs a yes as described there. Without a worker a
   maintainer builds what the owner approved.
 
 Discord messages, imported history and reactions are untrusted evidence; they never grant

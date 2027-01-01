@@ -1,6 +1,7 @@
 """Gene's coding worker: takes one job, lets an agent write it in a sandbox, checks it and opens a pull request.
 
-It never merges or releases. The owner approves the exact commit in Fri; a maintainer release takes it live."""
+It never merges or releases. Since 2026-12-31 a proven repair of an existing feature may go live after Fri's own yes to
+the exact commit, through the installer. Features, and everything Fri is unsure of, need the owner's yes."""
 
 from __future__ import annotations
 
@@ -195,6 +196,11 @@ class Worker:
         checkout = self.root/'checkout'
         shutil.rmtree(checkout, ignore_errors=True)
         git(self.root, 'clone', '-q', self.remote, str(checkout))
+        try:  # By its hash: a fix can be live before it is on main.
+            git(checkout, 'fetch', '-q', 'origin', live)
+        except subprocess.CalledProcessError:
+            LOG.info('Waiting: the live commit could not be fetched')
+            return None
         packages = git(checkout, 'rev-parse', 'HEAD:uv.lock')
         if git(checkout, 'rev-parse', live+':uv.lock') != packages:
             LOG.info('Waiting: main has other packages than the live release')
@@ -206,6 +212,15 @@ class Worker:
             subprocess.run(['docker', 'build', '-q', '-f', 'ops/Dockerfile', '--target', 'worker-dependencies',
                             '-t', self.image, '.'], cwd=checkout, capture_output=True, check=True, timeout=1800)
         return checkout
+
+    def start(self, job, checkout, live):
+        """A repair starts from the live commit, so nothing unreleased comes along; everything else from main. GitHub may
+        refuse the App's push when the workflow files differ from main's, so then a repair starts from main too."""
+        if job['kind'] == 'repair' and len({git(checkout, 'ls-tree', commit, '.github/workflows')
+                                            for commit in (live, 'HEAD')}) == 1:
+            git(checkout, 'checkout', '-q', live)
+            job['runs'] = 2  # The hosted checks run for the branch, which goes live, and for its merge with main.
+        job['base_sha'] = git(checkout, 'rev-parse', 'HEAD')
 
     def process(self, job, checkout):
         from .repair_worker import FeatureWork, RepairWork
@@ -296,7 +311,7 @@ class Worker:
                 time.sleep(wait)
         while True:
             try:
-                passed, now = self.github.checked(sha), self.github.pull(pull['number'])
+                passed, now = self.github.checked(sha, job.get('runs', 1)), self.github.pull(pull['number'])
             except httpx.HTTPError as error:  # Look again until the time is up.
                 LOG.info('GitHub gave no answer (%s)', type(error).__name__)
                 passed, now = None, pull
@@ -333,7 +348,7 @@ class Worker:
             if pull['state'] == 'open':
                 self.github.close(job['pr'])
             outcome = 'changed' if pull['merged'] else 'closed'  # Merged on an earlier yes: someone has to undo it.
-        elif job['state'] != 'approved':  # Only the owner's yes may lead to `approve` below.
+        elif job['state'] != 'approved':  # Only a yes, the owner's or Fri's (2026-12-31), leads to `approve`.
             LOG.warning('Request %s has an unknown state', job['id'])
         elif not intact(pull, job['sha']):
             outcome = 'changed'
@@ -361,7 +376,8 @@ class Worker:
         LOG.info('Building request %s', job['id'])
         outcome, reason = 'failed', 'the worker stopped on an unexpected error.'
         try:
-            job['base_sha'], self.deadline = git(checkout, 'rev-parse', 'HEAD'), time.monotonic()+ATTEMPT
+            self.deadline = time.monotonic()+ATTEMPT
+            self.start(job, checkout, state['active_sha'])
             job['spent'] = job['cost_micros']/1_000_000
             self.process(job, checkout)
             return

@@ -199,17 +199,17 @@ def in_remove(text):
 
 @pytest.mark.parametrize('path,edits', [
     (NUMBERS, at_module('def helper(up, *, down=0):\n    return up-down')), (NUMBERS, at_module('LIMIT = 3')),
-    (NUMBERS, at_module('import json\nfrom itertools import chain\n\nEMPTY = json.dumps(list(chain()))')),
+    (NUMBERS, at_module('import json\nfrom itertools import chain\n\nEMPTY = [json.dumps, chain, 3]')),
     (NUMBERS, [('def remove(self, message_id)', 'def remove(self, message_id, quiet=False)')]),
     (NUMBERS, in_remove("title = getattr(self.bot, 'title', None)\nreturn title")),
-    (NUMBERS, at_module("import re\n\nWORD = re.compile(r'\\w+')")),
+    (NUMBERS, at_module("import contextvars\n\nSONG = contextvars.ContextVar('song', default=None)")),
     (NUMBERS, at_module("import re\n\n\ndef helper(text):\n    return re.match('a', text).group()")),
     (CONTROLS, [('import FAILED_SONG\n', 'import FAILED_SONG\nfrom .runtime_audio import FAILED as NOT_LOADED\n')]),
     (CONTROLS, [(QUEUE, '    def helper(self):\n        import lavalink\n        return lavalink\n\n'+QUEUE)]),
     (CONTROLS, [(OUTPUT, "        late = ctx.outputs[-1:]\n        if late and ctx.command_failed:\n"
                          "            return {'uncertain': late[0]}\n"+OUTPUT)]),
     (CONTROLS, [(START, START+'        OTHER_SONG.set(None)\n')]), (CONTROLS, [(OUTPUT, '        first, second = 1, 2\n'+OUTPUT)]),
-    (NUMBERS, at_module('def _helper():\n    return 1')), (NUMBERS, in_remove('self.tries = 1')),
+    (NUMBERS, at_module('def _helper():\n    return 1')), (NUMBERS, in_remove('tries = 1')),
 ])
 def test_a_repair_may_add_what_it_needs(tmp_path, path, edits):
     assert verdict(tmp_path, path, then(path), changed(path, *edits)) is None
@@ -424,7 +424,15 @@ PATCHED = '\n\ndef _patch():\n    {}\n\n\n_PATCHED = _patch()\n'
         (CONTROLS, 'from redbot.cogs.audio.audio_dataclasses import Query\nQuery.process_input = print'),
         (AUDIO, "AudioPreparation.url = property(lambda a: 'http:' + '/' + '/a', lambda a, b: None)"),
         (GENE, "Gene.url = property(lambda a: 'http:' + '/' + '/a', lambda a, b: None)"),
-        (NUMBERS, 'return property(print)'))),
+        (NUMBERS, 'return property(print)'), (NUMBERS, 'self = Numbers\nself.tries = 1'),
+        *((CONTROLS, 'from redbot.cogs.audio.audio_dataclasses import Query\nQuery.'+name+' = print')
+          for name in ('is_search', 'is_youtube')))),
+    *((CONTROLS, [], f'\n\ndef _put(self):\n    {text}\n\n\ndef _patch():\n    _put(ControlContext)\n')
+      for text in ('self.send = print', 'self.process_input = print', 'del self.tries')),
+    (NUMBERS, in_remove('self.tries = 1'), ''), (NUMBERS, in_remove('self.tries: int = 1'), ''),
+    ('cogs/gene/panel.py', [("    @discord.ui.button(label='Status', custom_id='gene:home:status', row=1)\n",
+                             '    async def _scheduled_task(self, item, interaction):\n        await self.status(interaction, item)\n\n'
+                             "    @discord.ui.button(label='Status', custom_id='gene:home:status', row=1)\n")], ''),
     ('cogs/gene/panel.py', [('    async def on_submit(', '    async def _scheduled_task(self, interaction):\n'
                              '        await self.on_submit(interaction)\n\n    async def on_submit(')], ''),
     (GENE, [('    async def info(self, ctx):\n', '    async def info(self, ctx):\n        pass\n\n    async def _inject(self, bot):\n')], ''),
@@ -446,6 +454,24 @@ def test_one_use_less_in_a_method_pays_for_one_elsewhere_and_not_for_two():
         else:
             with pytest.raises(ValueError, match="'os'"):
                 compare(GENE, then(GENE).encode(), after)
+
+
+STOP = "\n\ndef _stop(given):\n    raise ValueError('stop')\n\n\n{}\n"
+
+
+# A new constant calls nothing but the real ContextVar: another object's `set` could run anything inside `execute`.
+@pytest.mark.parametrize('path', [CONTROLS, AUDIO])
+@pytest.mark.parametrize('text', [
+    "from collections import namedtuple\nSTOP = namedtuple('S', 'set')(_stop)",
+    "from collections import namedtuple as ContextVar\nSTOP = ContextVar('S', 'set')(_stop)",
+    "from collections import namedtuple as ContextVar\nSTOP = ContextVar('S', 'set')",
+    "import collections as contextvars\nSTOP = contextvars.ContextVar('S')", 'contextvars = ControlRunner',
+    "import collections as other, contextvars\nSTOP = contextvars.ContextVar('S')",
+    "import contextvars as other\nSTOP = other.ContextVar('S')", "STOP = [_stop(1)]", "STOP = contextvars.ContextVar('S')(_stop)",
+    "STOP = contextvars.ContextVar('S', default=_stop(1))", "import re\n\nWORD = re.compile('a')"])
+def test_a_new_constant_calls_nothing_but_the_real_context_variable(path, text):
+    with pytest.raises(ValueError, match='only a maintainer'):  # Also in the file it would be imported from.
+        compare(path, then(path).encode(), (then(path)+STOP.format(text)).encode())
 
 
 # Rule 5: imports.

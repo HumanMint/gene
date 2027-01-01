@@ -54,8 +54,6 @@ def reach(rows, text, watched):
             kind, scope = type(node).__name__, (*place, getattr(row, 'name', None))
             found.update((kind, word) for word in words(node) if SENSITIVE.fullmatch(word))
             found.update((scope, kind, name) for name in words(node, bound=True) if name in watched or name.startswith(HOOKS))
-            if kind == 'Attribute' and not isinstance(node.ctx, ast.Load) and ast.unparse(node.value) != 'self':
-                found['a new value on', ast.unparse(node.value)] += 1
             if isinstance(getattr(node, 'ctx', None), ast.Load):  # Counted down: to drop such a use is growth.
                 found.subtract((scope, 'use of', word) for word in words(node) if word in PROTECTED)
             elif kind == 'Call' and isinstance(node.func, ast.Name) and node.func.id == 'getattr':
@@ -65,8 +63,8 @@ def reach(rows, text, watched):
                 source = '.'*getattr(node, 'level', 0)+(getattr(node, 'module', '') or '')
                 names = {(source or name.name, name.name) for name in node.names if (source or name.name) not in MODULES}
                 found.update(names-found.keys())
-            elif kind in ('Global', 'Nonlocal', 'NamedExpr', 'ClassDef') or getattr(node, 'decorator_list', None):
-                found[kind, 'new'] += 1
+            elif kind in ('Attribute', 'Global', 'Nonlocal', 'NamedExpr', 'ClassDef') or getattr(node, 'decorator_list', None):
+                found[kind, 'new value on '+ast.unparse(node.value) if kind == 'Attribute' else 'new'] += 1  # Or a `del` of it.
     return found
 
 
@@ -94,9 +92,10 @@ def compare(path, before, after):
                            ast.dump(part) in tail for part in parts)
         elif hasattr(fixed, 'decorator_list'):  # A method with a leading underscore may be one the framework calls.
             fits = not (fixed.decorator_list or isinstance(fixed, ast.ClassDef) or place and fixed.name.startswith('_'))
-        else:
-            fits = not place and (isinstance(fixed, (ast.Import, ast.ImportFrom)) or isinstance(fixed, ast.Assign) and
-                                  all(isinstance(target, ast.Name) for target in fixed.targets))
+        else:  # A call here could make an object whose `set` runs anything.
+            calls = {ast.unparse(part.func) for part in parts if isinstance(part, ast.Call)}-{'contextvars.ContextVar'}
+            fits = not (place or calls or 'contextvars' in names and ast.unparse(fixed) != 'import contextvars') and (
+                isinstance(fixed, (ast.Import, ast.ImportFrom, ast.Assign)) and {*map(type, getattr(fixed, 'targets', []))} <= {ast.Name})
         if not fits or any(name in known or hasattr(builtins, name) or name.startswith(HOOKS) for name in names):
             wrong.append(ast.unparse(row)[:200])
         known |= names

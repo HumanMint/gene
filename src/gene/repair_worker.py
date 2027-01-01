@@ -53,14 +53,14 @@ class Work:
                                schema=schema, budget=STAGE_BUDGET)
         try:
             result = json.loads(summary)
-            valid = (set(result) == set(fields) and result['decision'] in DECISIONS and
-                     isinstance(result['reason'], str) and len(result['reason']) >= 10 and
+            reason = clean(result['reason'], 2000).strip()
+            valid = (set(result) == set(fields) and result['decision'] in DECISIONS and len(reason) >= 10 and
                      isinstance(result.get('personal', False), bool))
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, KeyError, AttributeError):
             valid = False
         if not valid:
             raise NeedsAttention('a checking agent gave no valid answer.')
-        return {**result, 'reason': clean(result['reason'], 2000), 'model': REVIEW_MODEL, 'effort': REVIEW_EFFORT}
+        return {**result, 'reason': reason, 'model': REVIEW_MODEL, 'effort': REVIEW_EFFORT}
 
     def test(self, name, *arguments, allow_failure=False):
         return run_sandbox(self.root, f'gene-{name}-{self.job["id"]}', self.worker.image,

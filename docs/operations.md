@@ -779,14 +779,15 @@ For an attempt that started by itself, the worker first:
    harmless standard modules, and statements in `ControlRunner.execute` after the line that runs the command.
    Everything else at the top of a file or class stays as it is and in order: imports, constants, classes,
    decorators, protected functions, and the name and parameters of a decorated function, such as a command or
-   listener. Whatever is added needs a name the file does not use yet, so it replaces nothing in the file. A new
+   listener. Whatever is added needs a name the file does not use yet, so no addition takes an existing name. A new
    method may not start with an underscore, because the framework may call it. Between the `/start` line and the
    command, `execute` only takes `SOME_NAME.set(None)`, which resets a context variable it does not use yet. The
    value of a new constant may call nothing but `contextvars.ContextVar` and look nothing up with `[...]`, so a
    new `re.compile(...)` at the top of a file is refused. The repair may not set or delete attributes in more
    places than before, not even on `self`, so it cannot store new state there. Nor may it run commands, open
    files or connections, or read the environment in more places than before. The rule counts such uses, so it
-   can miss one that is swapped for another of the same kind. Nor can it see a permission check that stays in
+   can miss one that is swapped for another of the same kind, or an unusual library helper that changes existing
+   code from outside; the known ones are refused. Nor can it see a permission check that stays in
    the code without really being used, so the reviewing agent is asked about that each time. The owner decides
    after it. All other checks are the same. The finished repair is marked `owner_only`: only the owner can say
    yes, and the installer refuses it. These structural checks supplement review; they do not prove arbitrary

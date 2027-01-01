@@ -13,7 +13,7 @@ from .repair_policy import PROTECTED, environment_reads, original, validate_sour
 # This repository's own part of the rule. The places are policy.CODE.
 OPEN_END = ('src/gene/runtime_controls.py', 'ControlRunner', 'execute', '/start')  # Open after the line that posts this.
 RUN = ast.dump(ast.parse('await self.bot.invoke(ctx)').body[0])  # The line in that end which runs the command.
-MODULES = set('asyncio collections contextlib contextvars copy dataclasses datetime enum functools itertools json math '
+MODULES = set('asyncio collections contextlib contextvars datetime functools itertools json math '
               're time typing .runtime_audio .runtime_controls'.split())
 HOOKS = ('on_', 'cog_', 'bot_', '__')  # The framework and Python call these by name.
 # Running commands and their checks; registering; Python's internals; files and processes; connections and secrets.
@@ -21,7 +21,7 @@ SENSITIVE = re.compile(r'''(?xs)(re)?invoke | can_run | call_\w+_hooks | process
     | (get|all|walk)_commands? | permissions_for | (hybrid_)?command | Command | (hybrid_g|G)roup | listener | register_\w+
     | (add|remove|load)_(command|cog|listener|check|extension) | \w*(before|after)_invoke\w* | \* | type | property | eval | exec
     | [gs]etattr | delattr | globals | vars | locals | __(?!name__)\w+__ | open | _*(os|sys) | system
-    | (create_)?subprocess\w* | update_wrapper | wraps | total_ordering | (make_)?dataclass
+    | (create_)?subprocess\w* | update_wrapper | wraps | total_ordering | (make_)?dataclass\w* | enum | _reconstruct
     | Path | File | httpx? | aiohttp | AsyncClient | \w+_(connection|server) | token | Config | .*://.*''')
 
 

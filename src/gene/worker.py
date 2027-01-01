@@ -65,8 +65,10 @@ def intact(pull, sha):
     return pull['head']['sha'] == sha and pull['base']['ref'] == 'main'
 
 
-def agent_summary(result):
+def agent_summary(result, schema=None):
     output = result.get('structured_output')
+    if schema and output is not None and not result.get('is_error'):
+        return json.dumps(output)  # Whole, or it may not parse. Only `infer` reads it, and cleans the one free text in it.
     return '' if result.get('is_error') else clean((json.dumps(output) if output is not None else
                                                     result.get('result')) or '', 3000)
 
@@ -114,7 +116,7 @@ def run_agent(worker, job, stage, root: Path, prompt, *, readonly=False, schema:
             raise NeedsAttention('claude is busy, or the plan’s limit is used up.', 'waiting')
         raise NeedsAttention('the worker’s claude sign-in no longer works.' if
                              result.get('api_error') == 'authentication_failed' else 'the agent stopped before it was done.')
-    return micros/1_000_000, agent_summary(result)
+    return micros/1_000_000, agent_summary(result, schema)
 
 
 def run_sandbox(root: Path, name: str, image: str, command: list[str], *, prompt='', token: str | None = None,

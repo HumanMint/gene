@@ -11,6 +11,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from frozen_cases import CASES  # noqa: E402
 from worker_harness import answered, git, make_worker  # noqa: E402
 
+from gene import repair_worker  # noqa: E402
+from gene.privacy import PATTERNS  # noqa: E402
 from gene.repair_policy import (  # noqa: E402
     digest,
     environment_reads,
@@ -18,6 +20,7 @@ from gene.repair_policy import (  # noqa: E402
     validate_feature_checkout,
     validate_repair_checkout,
 )
+from gene.worker import agent_summary  # noqa: E402
 
 NAME = '1-crash'
 TEST = 'tests/features/test_repair_a1b2c3d4e5f6.py'
@@ -67,6 +70,46 @@ def test_a_fault_that_is_not_shown_by_a_plain_failing_test_is_not_repaired(tmp_p
 ])
 def test_the_second_opinion_on_the_fault_decides_before_any_code_is_written(tmp_path, monkeypatch, answer, outcome):
     assert play(tmp_path, monkeypatch, 'verify', lambda root, prompt: answer)['outcome'] == outcome
+
+
+@pytest.mark.parametrize('reason,kept', [
+    ('x'*2500, 'x'*2000), ('"'*3500, '"'*2000),
+    ('The helper sets token = os.getenv("X") and then reads it.', 'The helper sets [REDACTED]"X") and then reads it.'),
+    ('It sends Authorization: Bearer abcdef', 'It sends [REDACTED]'),
+    ('It sets token="abcdef" there.', 'It sets [REDACTED]" there.'),
+])
+def test_a_valid_answer_is_kept_however_long_it_is_and_whatever_it_quotes(tmp_path, monkeypatch, reason, kept):
+    worker = make_worker(tmp_path, monkeypatch, NAME)
+    worker.docker.instead['verify'] = lambda root, prompt: decision(reason=reason)
+    worker.tick()
+    [result] = worker.api.sent('finish')
+    assert result['proposal']['repair_verification']['verification']['reason'] == kept
+
+
+@pytest.mark.parametrize('output', [
+    {'decision': 'allow'}, {'decision': 'allow', 'reason': 'Too short'}, {'decision': 'allow', 'reason': ['x'*20]},
+    {'decision': 'allow', 'reason': 'x'*20, 'more': 1}, ['allow', 'x'*20], 'allow', {}, {'decision': 'allow', 'reason': 5},
+    {'decision': ' allow ', 'reason': 'x'*20}, {'decision': 'al\x00low', 'reason': 'x'*20}, {'decision': ['allow'], 'reason': 'x'*20},
+    {'decision': 'allow', 'reason': 'Short'+' '*2995+'tail'}, {'decision': 'allow', 'reason': '\x00'+' '*10+'\x00'},
+    {'decision': 'allow', 'reason': {'token': 'ghp_'+'a'*20}}, {'decision': 'allow', 'reason': 'x'*20, 'ghp_'+'a'*20: 'x'},
+])
+def test_an_answer_that_is_not_valid_is_still_refused(tmp_path, monkeypatch, output):
+    result = play(tmp_path, monkeypatch, 'verify', lambda root, prompt: ([answered(structured_output=output)], 0))
+    assert result == {'lease': 'lease', 'outcome': 'needs_attention', 'error': 'a checking agent gave no valid answer.'}
+
+
+@pytest.mark.parametrize('pattern,text', [
+    *enumerate(['mfa.'+'a'*24, 'ghp_'+'a'*20, 'sk-'+'a'*20, 'Authorization: Bearer abcdef',
+                '-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----', 'password = "hunter22"'])])
+def test_every_kind_of_secret_is_taken_out_of_an_answer(monkeypatch, pattern, text):
+    assert len(PATTERNS) == 6 and PATTERNS[pattern].search(text)
+    answer = {'decision': 'manual', 'reason': f'Before {text} after', 'personal': False}
+    monkeypatch.setattr(repair_worker, 'run_agent', lambda *a, schema, **o: (0, agent_summary({'structured_output': answer}, schema)))
+    checked = repair_worker.Work(None, None, None).infer('review', '', personal=True)['reason']
+    for summary in (checked, agent_summary({'result': answer['reason']})):
+        assert '[REDACTED]' in summary and text not in summary and json.dumps(text)[1:-1] not in summary
+    assert agent_summary({'structured_output': {'a': ['ghp_'+'a'*20]}}) == '{"a": ["[REDACTED]"]}'  # No schema: as before.
+    assert agent_summary({'result': 'x'*3500}) == 'x'*3000 and not agent_summary({'is_error': True, 'result': 'x'})
 
 
 def test_a_repair_that_touches_its_frozen_test_is_thrown_away_twice_and_given_up(tmp_path, monkeypatch):

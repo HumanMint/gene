@@ -20,7 +20,8 @@ HOOKS = ('on_', 'cog_', 'bot_', '__')  # The framework and Python call these by 
 SENSITIVE = re.compile(r'''(?xs)(re)?invoke | can_run | call_\w+_hooks | process_commands | get_context | callback | COMMANDS
     | (get|all|walk)_commands? | permissions_for | (hybrid_)?command | Command | (hybrid_g|G)roup | listener | register_\w+
     | (add|remove|load)_(command|cog|listener|check|extension) | \w*(before|after)_invoke\w* | \* | type | property | eval | exec
-    | [gs]etattr | delattr | globals | vars | locals | __(?!name__)\w+__ | open | os | sys | system | (create_)?subprocess\w*
+    | [gs]etattr | delattr | globals | vars | locals | __(?!name__)\w+__ | open | _*(os|sys) | system
+    | (create_)?subprocess\w* | update_wrapper | wraps | total_ordering | (make_)?dataclass
     | Path | File | httpx? | aiohttp | AsyncClient | \w+_(connection|server) | token | Config | .*://.*''')
 
 
@@ -92,9 +93,9 @@ def compare(path, before, after):
                            ast.dump(part) in tail for part in parts)
         elif hasattr(fixed, 'decorator_list'):  # A method with a leading underscore may be one the framework calls.
             fits = not (fixed.decorator_list or isinstance(fixed, ast.ClassDef) or place and fixed.name.startswith('_'))
-        else:  # A call here could make an object whose `set` runs anything.
-            calls = {ast.unparse(part.func) for part in parts if isinstance(part, ast.Call)}-{'contextvars.ContextVar'}
-            fits = not (place or calls or 'contextvars' in names and ast.unparse(fixed) != 'import contextvars') and (
+        else:  # A call or a lookup here could name an object whose `set` runs anything.
+            made = {ast.unparse(getattr(part, 'func', part)) for part in parts if isinstance(part, (ast.Call, ast.Subscript))}
+            fits = not (place or made-{'contextvars.ContextVar'} or 'contextvars' in names and ast.unparse(fixed) != 'import contextvars') and (
                 isinstance(fixed, (ast.Import, ast.ImportFrom, ast.Assign)) and {*map(type, getattr(fixed, 'targets', []))} <= {ast.Name})
         if not fits or any(name in known or hasattr(builtins, name) or name.startswith(HOOKS) for name in names):
             wrong.append(ast.unparse(row)[:200])

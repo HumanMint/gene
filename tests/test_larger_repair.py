@@ -468,7 +468,9 @@ STOP = "\n\ndef _stop(given):\n    raise ValueError('stop')\n\n\n{}\n"
     "import collections as contextvars\nSTOP = contextvars.ContextVar('S')", 'contextvars = ControlRunner',
     "import collections as other, contextvars\nSTOP = contextvars.ContextVar('S')",
     "import contextvars as other\nSTOP = other.ContextVar('S')", "STOP = [_stop(1)]", "STOP = contextvars.ContextVar('S')(_stop)",
-    "STOP = contextvars.ContextVar('S', default=_stop(1))", "import re\n\nWORD = re.compile('a')"])
+    "STOP = contextvars.ContextVar('S', default=_stop(1))", "import re\n\nWORD = re.compile('a')",
+    "HELD = []\n\n\ndef _fill(given=HELD.append(_stop)):\n    return given\n\n\nSTOP = HELD[0]",
+    "HELD = []\n\n\ndef _fill() -> HELD.append(_stop):\n    return 1\n\n\nSTOP = HELD[0]", "STOP = [_stop][0]"])
 def test_a_new_constant_calls_nothing_but_the_real_context_variable(path, text):
     with pytest.raises(ValueError, match='only a maintainer'):  # Also in the file it would be imported from.
         compare(path, then(path).encode(), (then(path)+STOP.format(text)).encode())
@@ -506,6 +508,11 @@ def test_other_imports_are_refused(tmp_path, path, text):
     (CONTROLS, "getattr(self, 'in'+'voke')", 'getattr'), (CONTROLS, 'reach = getattr', 'getattr'),
     (CONTROLS, 'reach = getattr\ngetattr(self, "x")', 'getattr'), (CONTROLS, 'getattr(self, 5)', 'getattr'),
     (CONTROLS, "getattr(*[self.bot, 'in'+'voke'], None)", 'getattr'), (CONTROLS, "getattr(*[self, full], 'x')", 'getattr'),
+    (CONTROLS, "import functools\nfunctools.update_wrapper(ControlContext, full, assigned=('send',))", 'update_wrapper'),
+    (CONTROLS, 'from functools import wraps as helper', 'wraps'), (CONTROLS, 'functools.wraps(full)(self)', 'wraps'),
+    (CONTROLS, 'functools.total_ordering(ControlContext)', 'total_ordering'),
+    (CONTROLS, 'dataclasses.dataclass(ControlContext)', 'dataclass'), (CONTROLS, "dataclasses.make_dataclass('A', [])", 'make_dataclass'),
+    (CONTROLS, 'import collections\ncollections._sys.modules.clear()', '_sys'), (CONTROLS, 'full._os.listdir()', '_os'),
     (CONTROLS, 'type(self)', 'type'), (CONTROLS, "os.system('true')", 'os'),
     (CONTROLS, 'logging.os.listdir()', 'os'), (CONTROLS, "Path('x').unlink()", 'Path'),
     (CONTROLS, "await asyncio.create_subprocess_exec('true')", 'create_subprocess_exec'),
